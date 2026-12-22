@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Runtime.Loader;
 using Fray.Core;
 using Fray.Rewriter;
 using Xunit;
@@ -76,6 +77,51 @@ public class RewriterTests : IClassFixture<RewrittenAssemblyFixture>
             IterationTimeoutMs = 5_000,
         });
         Assert.True(result.BugFound == null, result.BugFound?.ToString());
+    }
+
+    /// <summary>Loads the assembly once more, so that its static constructors have not run yet.</summary>
+    private Action FreshTarget(string methodName) => Target(
+        new AssemblyLoadContext(methodName).LoadFromAssemblyPath(_fixture.Result.OutputPath),
+        "Fray.TargetCode.HardeningTargets", methodName);
+
+    [Fact]
+    public void StaticConstructorsDoNotHang()
+    {
+        for (var seed = 0; seed < 20; seed++)
+        {
+            var result = FrayTestRunner.Run(FreshTarget("StaticConstructorRace"), new FrayConfiguration
+            {
+                Iterations = 1,
+                Seed = seed,
+                IterationTimeoutMs = 5_000,
+            });
+            Assert.True(result.BugFound == null, $"Seed {seed}: {result.BugFound}");
+        }
+    }
+
+    [Fact]
+    public void ScheduleDoesNotDependOnWhetherAStaticConstructorAlreadyRan()
+    {
+        var target = FreshTarget("FailureAfterStaticConstructor");
+        var directory = Directory.CreateTempSubdirectory("fray-static-constructor-").FullName;
+        try
+        {
+            FrayConfiguration Configure() => new() { Iterations = 1, Seed = 3, IterationTimeoutMs = 5_000 };
+            var first = Configure();
+            first.ReportDirectory = Path.Combine(directory, "first");
+            Assert.Contains("after the static constructor", FrayTestRunner.Run(target, first).BugFound?.Message);
+            var second = Configure();
+            second.ReportDirectory = Path.Combine(directory, "second");
+            Assert.Contains("after the static constructor", FrayTestRunner.Run(target, second).BugFound?.Message);
+
+            string Schedule(string run) => File.ReadAllText(
+                Directory.GetFiles(Path.Combine(directory, run), "recording.json", SearchOption.AllDirectories).Single());
+            Assert.Equal(Schedule("first"), Schedule("second"));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
     }
 
     [Fact]

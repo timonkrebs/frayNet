@@ -830,6 +830,12 @@ public sealed class RunContext
         {
             if (thread.State == FrayThreadState.Runnable)
             {
+                if (thread.StaticConstructorDepth > 0)
+                {
+                    _enabledBuffer.Clear();
+                    _enabledBuffer.Add(thread);
+                    return _enabledBuffer;
+                }
                 _enabledBuffer.Add(thread);
             }
         }
@@ -878,6 +884,17 @@ public sealed class RunContext
 
         AbortIfWindingDown(currentThread);
 
+        if (currentThread.StaticConstructorDepth > 0 && currentThread.State == FrayThreadState.Runnable)
+        {
+            // There is nothing to choose. Not asking the scheduler keeps the
+            // schedule independent of whether the constructor, which runs only
+            // once per process, already ran before.
+            CountStep(currentThread);
+            currentThread.State = FrayThreadState.Running;
+            RunThread(currentThread, currentThread);
+            return;
+        }
+
         var enabledOperations = GetEnabledOperations();
 
         if (enabledOperations.Count == 0)
@@ -897,12 +914,7 @@ public sealed class RunContext
             throw deadlock;
         }
 
-        Step += 1;
-        if (Config.MaxScheduledSteps >= 1 && Step > Config.MaxScheduledSteps &&
-            !currentThread.IsExiting && currentThread.State != FrayThreadState.MainExiting)
-        {
-            throw Abort(currentThread, CutOff());
-        }
+        CountStep(currentThread);
 
         ThreadContext nextThread;
         try
@@ -936,6 +948,16 @@ public sealed class RunContext
             // parked. Being woken then does not mean that it got what it was
             // waiting for (see ForceUnblockAllBlockedThreads).
             AbortIfWindingDown(currentThread);
+        }
+    }
+
+    private void CountStep(ThreadContext currentThread)
+    {
+        Step += 1;
+        if (Config.MaxScheduledSteps >= 1 && Step > Config.MaxScheduledSteps &&
+            !currentThread.IsExiting && currentThread.State != FrayThreadState.MainExiting)
+        {
+            throw Abort(currentThread, CutOff());
         }
     }
 

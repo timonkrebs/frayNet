@@ -196,4 +196,45 @@ public static class HardeningTargets
         }
         waiter.Join();
     }
+
+    private static class Settings
+    {
+        private static readonly object Gate = new();
+        private static int _loads;
+        public static readonly int Value = Load();
+
+        private static int Load()
+        {
+            lock (Gate)
+            {
+                return ++_loads;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Two threads need a type whose static constructor uses a lock. The runtime
+    /// lets only one of them run it and blocks the other one.
+    /// </summary>
+    public static void StaticConstructorRace()
+    {
+        var first = 0;
+        var second = 0;
+        var t1 = new Thread(() => first = Settings.Value);
+        var t2 = new Thread(() => second = Settings.Value);
+        t1.Start();
+        t2.Start();
+        t1.Join();
+        t2.Join();
+        if (first != 1 || second != 1)
+        {
+            throw new InvalidOperationException($"Expected 1 and 1, got {first} and {second}.");
+        }
+    }
+
+    public static void FailureAfterStaticConstructor()
+    {
+        StaticConstructorRace();
+        throw new InvalidOperationException("after the static constructor");
+    }
 }

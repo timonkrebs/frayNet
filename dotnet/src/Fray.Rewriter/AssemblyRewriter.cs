@@ -135,6 +135,10 @@ public static class AssemblyRewriter
                     continue;
                 }
                 ProcessMethod(method, module, redirects, instrumentMemory, ref redirected, ref instrumented);
+                if (method.IsConstructor && method.IsStatic)
+                {
+                    GuardStaticConstructor(method, module);
+                }
             }
         }
         assembly.CustomAttributes.Add(new CustomAttribute(
@@ -207,6 +211,44 @@ public static class AssemblyRewriter
             }
         }
 
+        body.OptimizeMacros();
+    }
+
+    /// <summary>
+    /// Turns the body into <c>Enter(); try { body } finally { Leave(); }</c>
+    /// (see <see cref="StaticConstructorHooks"/>).
+    /// </summary>
+    private static void GuardStaticConstructor(MethodDefinition method, ModuleDefinition module)
+    {
+        var body = method.Body;
+        body.SimplifyMacros();
+        var il = body.GetILProcessor();
+        var hooks = typeof(StaticConstructorHooks);
+        var first = body.Instructions[0];
+        var leave = il.Create(OpCodes.Call, module.ImportReference(hooks.GetMethod(nameof(StaticConstructorHooks.Leave))));
+        var end = il.Create(OpCodes.Ret);
+        foreach (var instruction in body.Instructions.Where(i => i.OpCode.Code == Code.Ret))
+        {
+            instruction.OpCode = OpCodes.Leave;
+            instruction.Operand = end;
+        }
+        // Null stands for the end of the method, which moves now.
+        foreach (var handler in body.ExceptionHandlers.Where(h => h.HandlerEnd == null))
+        {
+            handler.HandlerEnd = leave;
+        }
+        il.InsertBefore(first,
+            il.Create(OpCodes.Call, module.ImportReference(hooks.GetMethod(nameof(StaticConstructorHooks.Enter)))));
+        il.Append(leave);
+        il.Append(il.Create(OpCodes.Endfinally));
+        il.Append(end);
+        body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Finally)
+        {
+            TryStart = first,
+            TryEnd = leave,
+            HandlerStart = leave,
+            HandlerEnd = end,
+        });
         body.OptimizeMacros();
     }
 

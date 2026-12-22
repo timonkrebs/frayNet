@@ -1,5 +1,6 @@
 using Fray.Core.Contexts;
 using Fray.Core.Operations;
+using Fray.Interception;
 
 namespace Fray.Core;
 
@@ -49,6 +50,9 @@ public sealed class ThreadContext
     public Operation PendingOperation { get; set; }
     public bool InterruptSignaled { get; set; }
     public bool IsExiting { get; set; }
+
+    /// <summary>In how many nested static constructors the thread is (see <see cref="StaticConstructorHooks"/>).</summary>
+    internal int StaticConstructorDepth { get; set; }
 
     /// <summary>
     /// Set once Fray unwinds this thread. Whatever its code throws afterwards is
