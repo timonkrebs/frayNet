@@ -36,10 +36,16 @@ public void CounterHasNoLostUpdate()
 }
 ```
 
+These examples use Fray's own primitives. Code with plain threads, locks, tasks and
+fields has to be [rewritten](#testing-plain-code-with-the-il-rewriter) first, which
+the build can do, so that Fray gets to see them.
+
 The method has to be synchronous and return `void`; it may start controlled
 async work and wait for it. A found bug fails the test with
 `FrayBugFoundException`, carrying the engine's report, the failing schedule and
 the seed. With `Seed` set to that value, the test fails in the same way again.
+A test also fails if its code runs on threads that Fray does not control, because
+Fray finds nothing there. The usual reason is an assembly that was not rewritten.
 
 Fray.NET explores a different thread interleaving on every iteration and
 stops at the first one that throws or deadlocks. An iteration that does not
@@ -101,11 +107,69 @@ primitive, so the same code runs normally in production-style tests.
 The JVM implementation instruments real concurrency primitives (Java agent +
 JDK instrumentation + JVMTI) so arbitrary existing code can be tested.
 Fray.NET provides the same capability through static IL rewriting with
-Mono.Cecil, the approach proven by Microsoft Coyote:
+Mono.Cecil, the approach proven by Microsoft Coyote. Plain threads, locks, tasks
+and fields are only controlled in assemblies that were rewritten.
+
+The tool for this is `fray-rewrite`. Install it in the directory of your
+solution (see [Packages](#packages); it needs the .NET 8 runtime):
 
 ```bash
-dotnet run --project src/Fray.Rewriter -- MyCode.dll -o MyCode.fray.dll
+dotnet new tool-manifest
+dotnet tool install FrayNet.Rewriter # later, on other machines: dotnet tool restore
 ```
+
+Then let the test project run it after every build:
+
+```xml
+<Target Name="RewriteForFray" AfterTargets="CopyFilesToOutputDirectory">
+  <Exec Command="dotnet fray-rewrite --in-place ." WorkingDirectory="$(OutDir)" />
+</Target>
+```
+
+This rewrites the copies of the test project and of all projects it uses in the
+output directory of the tests. Packages and the output of the other projects stay
+as they are. The tests, and the code they test, can then use plain .NET:
+
+```csharp
+[FrayFact]
+public void NeverSellsTooMuch()
+{
+    var stock = new Stock(1); // your class, with a plain lock and plain fields
+    var first = new Thread(() => stock.TakeOne());
+    var second = new Thread(() => stock.TakeOne());
+    first.Start();
+    second.Start();
+    first.Join();
+    second.Join();
+    Assert.Equal(0, stock.Count);
+}
+```
+
+### What Fray does not control
+
+`fray-rewrite` lists the concurrency APIs it does not support, with file and line.
+They appear as warnings of the build:
+
+| Warning | Meaning |
+| ------- | ------- |
+| `FRAY001` | Blocks for real or runs code on other threads, such as `Mutex`, `Parallel` or `Task.Run` with an async lambda. Tests that use it can hang, fail for no reason or miss bugs. |
+| `FRAY002` | Works, but Fray does not switch threads there, such as `ConcurrentDictionary` or `Volatile`. Bugs around it can be missed, and a loop that waits for a change can hang. |
+| `FRAY003` | One of your assemblies is used but has not been rewritten. This only happens if you name single assemblies instead of a directory. |
+
+To turn one off, add it to `NoWarn` in the test project. To let it fail the build,
+add it to `MSBuildWarningsAsErrors`.
+
+At run time, a test fails if any of its code runs on a thread that Fray does not
+control, and names your assemblies that were not rewritten. Set
+`AllowUncontrolledThreads` if such threads do not matter for the test, for
+example the one of a logger.
+
+One mistake stays unnoticed: if the test only starts `FrayThread`s and
+`fray-rewrite` never runs, Fray cannot tell that the tested library uses plain
+locks. It then treats every call into the library as a single step, and the test
+passes although the library may contain bugs.
+
+### What the rewriter changes
 
 The rewriter redirects calls into the `Fray.Interception` shims and inserts
 scheduling points around memory accesses:
@@ -147,6 +211,12 @@ scheduling points around memory accesses:
 - reads and writes of fields *declared in the rewritten assembly* get
   `MemoryHooks` scheduling points (disable with `--no-memory`), so plain
   `counter++` races are explored without any wrappers
+- static constructors are marked, because the runtime blocks every other thread
+  that needs the type while one runs: Fray does not switch threads in there unless
+  the thread has to wait itself
+
+Methods that are passed on as delegates, such as `new Thread(resetEvent.Set)`, are
+redirected as well.
 
 The shims check whether the calling thread is controlled, so a rewritten
 assembly still runs normally outside of Fray; `Fray.dll` just needs to be
@@ -156,15 +226,15 @@ code with no Fray reference), then verifies Fray finds its lost update and
 its lock-inversion deadlock — and that its correct code passes and replays
 deterministically.
 
-Known rewriter limitations: accesses to fields of value types (structs) and
-generic-typed field *stores* are not instrumented; `ldflda`-based access
-(e.g. `ref` arguments) is covered only for the intercepted `Interlocked`
-methods; constructors are not memory-instrumented. `async void`, custom
-awaiters, `IValueTaskSource`-backed ValueTasks, `ConfigureAwait` awaiters
-without an extractable task, and `ContinueWith` overloads taking options/
-scheduler/token stay uncontrolled: waiting on (or resuming through) such a
-task inside a Fray run fails fast with `NotSupportedException` instead of
-stalling the exploration.
+Known limitations that the tool does not report: accesses to fields of value
+types (structs) and generic-typed field *stores* are not instrumented;
+`ldflda`-based access (e.g. `ref` arguments) is covered only for the intercepted
+`Interlocked` methods; constructors are not memory-instrumented.
+
+Waiting for a task that Fray does not control, or resuming through one, fails
+with a `NotSupportedException` instead of stalling the exploration. That concerns
+`async void`, custom awaiters, `IValueTaskSource`-backed ValueTasks, and
+`ContinueWith` overloads taking options, a scheduler or a token, for example.
 
 ## Engine vs. instrumentation
 
@@ -179,7 +249,15 @@ native code.
 
 `dotnet pack` produces three packages (CI uploads them as artifacts):
 `FrayNet` (engine + primitives + interception shims), `FrayNet.Rewriter`
-(the `fray-rewrite` dotnet tool), and `FrayNet.Xunit` (`[FrayFact]`).
+(the `fray-rewrite` dotnet tool), and `FrayNet.Xunit` (`[FrayFact]`). To use them,
+add the directory with the packages as a package source:
+
+```bash
+dotnet pack -c Release -o "$HOME/fray-packages"
+dotnet nuget add source "$HOME/fray-packages" --name fray
+```
+
+Use the same version of all three.
 
 Intentionally not ported: `StampedLock` and `LockSupport.park/unpark` (JVM
 idioms with no BCL counterpart — .NET code uses reader-writer locks and
