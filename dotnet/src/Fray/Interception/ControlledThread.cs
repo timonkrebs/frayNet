@@ -1,6 +1,5 @@
 using System.Runtime.CompilerServices;
 using Fray.Core;
-using Fray.Core.Operations;
 
 namespace Fray.Interception;
 
@@ -70,8 +69,8 @@ public static class ControlledThread
             body();
             return;
         }
-        ControlledThreadLifecycle.RunControlledBody(runContext, context, thread, entry.Started, body,
-            () => entry.Completed = true);
+        ControlledThreadLifecycle.RunControlledBody(runContext, context, entry.Started, body,
+            () => ControlledThreadLifecycle.Complete(runContext, thread, () => entry.Completed = true));
     }
 
     public static void Start(Thread thread) => StartImpl(thread, null, hasParameter: false);
@@ -107,17 +106,7 @@ public static class ControlledThread
         }
     }
 
-    public static void Join(Thread thread)
-    {
-        var runContext = FrayRuntime.ControlledContext();
-        if (runContext != null && Entries.TryGetValue(thread, out var entry) &&
-            ReferenceEquals(entry.RunContext, runContext))
-        {
-            ControlledThreadLifecycle.Join(runContext, thread, () => entry.Completed, BlockedOperation.NotTimed);
-            return;
-        }
-        thread.Join();
-    }
+    public static void Join(Thread thread) => Join(thread, Timeout.Infinite);
 
     public static bool Join(Thread thread, int millisecondsTimeout)
     {
@@ -125,8 +114,7 @@ public static class ControlledThread
         if (runContext != null && Entries.TryGetValue(thread, out var entry) &&
             ReferenceEquals(entry.RunContext, runContext))
         {
-            return ControlledThreadLifecycle.Join(runContext, thread, () => entry.Completed,
-                runContext.DeadlineFor(millisecondsTimeout));
+            return ControlledThreadLifecycle.Join(runContext, thread, () => entry.Completed, millisecondsTimeout);
         }
         return thread.Join(millisecondsTimeout);
     }

@@ -1,6 +1,5 @@
 #if NET9_0_OR_GREATER
 using System.Runtime.CompilerServices;
-using Fray.Core.Operations;
 
 namespace Fray.Interception;
 
@@ -43,22 +42,17 @@ public static class ControlledLock
         {
             return @lock.TryEnter();
         }
-        return runContext.LockTryLock(ModelOf(@lock), canInterrupt: false, BlockedOperation.NotTimed);
+        return runContext.LockTryLock(ModelOf(@lock), millisecondsTimeout: 0);
     }
 
     public static bool TryEnter(Lock @lock, int millisecondsTimeout)
     {
-        if (millisecondsTimeout == Timeout.Infinite)
-        {
-            Enter(@lock);
-            return true;
-        }
         var runContext = FrayRuntime.ControlledContext();
         if (runContext == null)
         {
             return @lock.TryEnter(millisecondsTimeout);
         }
-        return runContext.LockTryLock(ModelOf(@lock), canInterrupt: true, runContext.DeadlineFor(millisecondsTimeout));
+        return runContext.LockTryLock(ModelOf(@lock), millisecondsTimeout);
     }
 
     public static bool TryEnter(Lock @lock, TimeSpan timeout) => TryEnter(@lock, timeout.ToMilliseconds());

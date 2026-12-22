@@ -1,5 +1,4 @@
 using Fray.Core;
-using Fray.Core.Operations;
 
 namespace Fray;
 
@@ -61,8 +60,8 @@ public sealed class FrayThread
             _body();
             return;
         }
-        ControlledThreadLifecycle.RunControlledBody(runContext, _context!, this, _started, _body,
-            () => _completed = true);
+        ControlledThreadLifecycle.RunControlledBody(runContext, _context!, _started, _body,
+            () => ControlledThreadLifecycle.Complete(runContext, this, () => _completed = true));
     }
 
     public void Join()
@@ -73,7 +72,7 @@ public sealed class FrayThread
             _thread.Join();
             return;
         }
-        ControlledThreadLifecycle.Join(runContext, this, () => _completed, BlockedOperation.NotTimed);
+        ControlledThreadLifecycle.Join(runContext, this, () => _completed, Timeout.Infinite);
     }
 
     public void Interrupt()

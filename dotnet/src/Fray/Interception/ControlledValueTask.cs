@@ -45,8 +45,9 @@ public static class ControlledValueTask
             return;
         }
         var task = BackingTask(builder.Task);
+        ControlledTask.BeforeCompletion(runContext, task);
         builder.SetResult();
-        ControlledTask.CompletePromise(runContext, task);
+        ControlledTask.HasCompleted(runContext, task);
     }
 
     public static void SetException(ref AsyncValueTaskMethodBuilder builder, Exception exception)
@@ -58,8 +59,9 @@ public static class ControlledValueTask
             return;
         }
         var task = BackingTask(builder.Task);
+        ControlledTask.BeforeCompletion(runContext, task);
         builder.SetException(exception);
-        ControlledTask.CompletePromise(runContext, task);
+        ControlledTask.HasCompleted(runContext, task);
     }
 
     public static void AwaitUnsafeOnCompleted<TAwaiter, TStateMachine>(
@@ -125,8 +127,9 @@ public static class ControlledValueTask
             return;
         }
         var task = BackingTask(builder.Task);
+        ControlledTask.BeforeCompletion(runContext, task);
         builder.SetResult(result);
-        ControlledTask.CompletePromise(runContext, task);
+        ControlledTask.HasCompleted(runContext, task);
     }
 
     public static void SetException<TResult>(ref AsyncValueTaskMethodBuilder<TResult> builder, Exception exception)
@@ -138,8 +141,9 @@ public static class ControlledValueTask
             return;
         }
         var task = BackingTask(builder.Task);
+        ControlledTask.BeforeCompletion(runContext, task);
         builder.SetException(exception);
-        ControlledTask.CompletePromise(runContext, task);
+        ControlledTask.HasCompleted(runContext, task);
     }
 
     public static void AwaitUnsafeOnCompleted<TResult, TAwaiter, TStateMachine>(

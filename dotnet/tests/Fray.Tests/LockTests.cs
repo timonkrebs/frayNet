@@ -25,8 +25,7 @@ public class LockTests : IClassFixture<RewrittenAssemblyFixture>
         Assert.True(result.BugFound == null, result.ErrorReport);
         Assert.Equal(0, result.AbortedIterations);
 
-        // The same code without Fray.
-        Target(target)();
+        WithoutFray.Run(Target(target));
     }
 
     [Fact]

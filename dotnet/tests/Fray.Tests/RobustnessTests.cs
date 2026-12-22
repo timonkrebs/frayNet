@@ -128,7 +128,6 @@ public class RobustnessTests
             });
             while (!done.Value)
             {
-                FrayThread.Yield();
             }
         }, new FrayConfiguration { Iterations = 3, Seed = 7, MaxScheduledSteps = 300, ReportLivelocks = true });
 

@@ -1,5 +1,3 @@
-using Fray.Core.Operations;
-
 namespace Fray;
 
 /// <summary>
@@ -43,22 +41,17 @@ public sealed class FrayLock
         {
             return Monitor.TryEnter(_real);
         }
-        return runContext.LockTryLock(this, canInterrupt: false, BlockedOperation.NotTimed);
+        return runContext.LockTryLock(this, millisecondsTimeout: 0);
     }
 
     public bool TryLock(int millisecondsTimeout)
     {
-        if (millisecondsTimeout == Timeout.Infinite)
-        {
-            LockInterruptibly();
-            return true;
-        }
         var runContext = FrayRuntime.ControlledContext();
         if (runContext == null)
         {
             return Monitor.TryEnter(_real, millisecondsTimeout);
         }
-        return runContext.LockTryLock(this, canInterrupt: true, runContext.DeadlineFor(millisecondsTimeout));
+        return runContext.LockTryLock(this, millisecondsTimeout);
     }
 
     public void Unlock()

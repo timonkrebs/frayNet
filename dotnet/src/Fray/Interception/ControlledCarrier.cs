@@ -8,12 +8,12 @@ namespace Fray.Interception;
 /// </summary>
 internal static class ControlledCarrier
 {
-    internal static void Start(RunContext runContext, object joinHandle, Action body, string name)
+    internal static void Start(RunContext runContext, Action body, string name)
     {
         var started = new ManualResetEventSlim(false);
         ThreadContext? context = null;
         var thread = new Thread(() => ControlledThreadLifecycle.RunControlledBody(
-            runContext, context!, joinHandle, started, body, markCompleted: () => { }))
+            runContext, context!, started, body, completed: null))
         {
             IsBackground = true,
             Name = name,

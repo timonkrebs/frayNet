@@ -9,8 +9,7 @@ namespace Fray.Tests;
 public class SemanticsTests
 {
     // -----------------------------------------------------------------
-    // Timeouts (under IgnoreTimedBlock, a timeout fires exactly when no
-    // other thread can run — deterministically)
+    // Timeouts (see also ClockTests)
     // -----------------------------------------------------------------
 
     [Fact]
@@ -311,9 +310,9 @@ public class SemanticsTests
             {
                 try
                 {
-                    // The interrupt may land before Enter (which is itself
-                    // interruptible, like .NET's Monitor.Enter) or during the
-                    // wait (which reacquires the monitor before throwing).
+                    // The interrupt may arrive before the wait, which then does
+                    // not even begin, or during the wait, which reacquires the
+                    // monitor before it throws.
                     FrayMonitor.Enter(gate);
                     try
                     {
@@ -391,7 +390,52 @@ public class SemanticsTests
             });
 
             t.Interrupt();
+            t.Join();
             FrayMonitor.Exit(gate);
+            Assert.True(caught.Value);
+        }, new FrayConfiguration { Iterations = 150, Seed = 23 });
+
+        Assert.True(result.BugFound == null, result.ErrorReport);
+    }
+
+    [Fact]
+    public void InterruptOnlyTakesEffectWhereTheThreadHasToWait()
+    {
+        // As in .NET: whatever is free can be had, and the interrupt stays pending.
+        var result = FrayTestRunner.Run(() =>
+        {
+            var gate = new object();
+            var mutex = new FrayLock();
+            var semaphore = new FraySemaphore(1);
+            var completed = FrayThread.StartNew(() => { });
+            completed.Join();
+            var caught = new FrayShared<bool>(false);
+            var interrupted = new FrayShared<bool>(false);
+            var t = FrayThread.StartNew(() =>
+            {
+                while (!interrupted.Value)
+                {
+                    FrayThread.Yield();
+                }
+                FrayMonitor.Enter(gate);
+                FrayMonitor.Exit(gate);
+                mutex.LockInterruptibly();
+                mutex.Unlock();
+                Assert.True(mutex.TryLock(10));
+                mutex.Unlock();
+                semaphore.Acquire();
+                completed.Join();
+                try
+                {
+                    FrayThread.Sleep(0);
+                }
+                catch (ThreadInterruptedException)
+                {
+                    caught.Value = true;
+                }
+            });
+            t.Interrupt();
+            interrupted.Value = true;
             t.Join();
             Assert.True(caught.Value);
         }, new FrayConfiguration { Iterations = 150, Seed = 23 });

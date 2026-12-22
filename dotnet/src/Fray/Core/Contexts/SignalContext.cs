@@ -13,6 +13,11 @@ namespace Fray.Core.Contexts;
 public abstract class SignalContext : IInterruptibleContext
 {
     public LockContext LockContext { get; }
+
+    /// <summary>
+    /// The threads that a signal can reach. A thread whose timeout has elapsed is
+    /// among them until it continues.
+    /// </summary>
     public List<ThreadContext> WaitingThreads { get; } = new();
 
     protected SignalContext(LockContext lockContext) => LockContext = lockContext;
@@ -36,7 +41,10 @@ public abstract class SignalContext : IInterruptibleContext
         {
             return false;
         }
-        WaitingThreads.Remove(threadContext);
+        if (type != InterruptionType.Timeout)
+        {
+            WaitingThreads.Remove(threadContext);
+        }
         OnUnblock(threadContext, type);
         if (type == InterruptionType.Force)
         {

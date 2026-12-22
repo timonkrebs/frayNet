@@ -19,7 +19,7 @@ public static class ControlledMonitor
             Monitor.Enter(obj);
             return;
         }
-        runContext.MonitorEnter(obj, canInterrupt: true);
+        runContext.MonitorEnter(obj);
     }
 
     public static void Enter(object obj, ref bool lockTaken)
@@ -30,7 +30,7 @@ public static class ControlledMonitor
             Monitor.Enter(obj, ref lockTaken);
             return;
         }
-        runContext.MonitorEnter(obj, canInterrupt: true);
+        runContext.MonitorEnter(obj);
         // Only set after the model acquisition succeeded, so the caller's
         // finally block skips Exit when the acquisition was aborted.
         lockTaken = true;
@@ -54,22 +54,17 @@ public static class ControlledMonitor
         {
             return Monitor.TryEnter(obj);
         }
-        return runContext.LockTryLock(obj, canInterrupt: false, BlockedOperation.NotTimed);
+        return runContext.LockTryLock(obj, millisecondsTimeout: 0);
     }
 
     public static bool TryEnter(object obj, int millisecondsTimeout)
     {
-        if (millisecondsTimeout == Timeout.Infinite)
-        {
-            Enter(obj);
-            return true;
-        }
         var runContext = FrayRuntime.ControlledContext();
         if (runContext == null)
         {
             return Monitor.TryEnter(obj, millisecondsTimeout);
         }
-        return runContext.LockTryLock(obj, canInterrupt: true, runContext.DeadlineFor(millisecondsTimeout));
+        return runContext.LockTryLock(obj, millisecondsTimeout);
     }
 
     public static bool TryEnter(object obj, TimeSpan timeout) =>

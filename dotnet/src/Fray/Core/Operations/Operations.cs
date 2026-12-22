@@ -128,6 +128,17 @@ public sealed class ObjectWaitOperation : RacingOperation
         op is ObjectWaitOperation other && other.Resource == Resource;
 }
 
+/// <summary>The thread is about to look at or to change something else that threads wait for, such as a task.</summary>
+internal sealed class ObjectOperation : RacingOperation
+{
+    public ObjectOperation(object obj, MemoryOpType type) : base(ObjectIds.Of(obj), type) { }
+
+    public override bool IsRacing(Operation op) =>
+        op is ObjectOperation other &&
+        other.Resource == Resource &&
+        (Type == MemoryOpType.MemoryWrite || other.Type == MemoryOpType.MemoryWrite);
+}
+
 /// <summary>The thread is about to use wait handles, such as a mutex or an event.</summary>
 internal sealed class HandleOperation : RacingOperation
 {
@@ -261,21 +272,6 @@ public sealed class ConditionWakeBlocked : BlockedOperation
     }
 }
 
-/// <summary>Blocked awaiting a countdown latch (<see cref="Fray.FrayCountdownEvent"/>).</summary>
-public sealed class CountDownLatchAwaitBlocked : BlockedOperation
-{
-    public CountDownLatchContext LatchContext { get; }
-
-    public CountDownLatchAwaitBlocked(long blockedUntil, CountDownLatchContext latchContext)
-        : base(new ResourceInfo(latchContext.LatchId, ResourceType.CountdownLatch), blockedUntil)
-    {
-        LatchContext = latchContext;
-    }
-
-    public override void Unblock(ThreadContext thread, InterruptionType type) =>
-        LatchContext.UnblockThread(thread, type);
-}
-
 /// <summary>Blocked in a wait for handles, such as a mutex or an event.</summary>
 internal sealed class HandleWaitBlocked : BlockedOperation
 {
@@ -288,20 +284,24 @@ internal sealed class HandleWaitBlocked : BlockedOperation
         _wait.Resume(noTimeout: type != InterruptionType.Timeout);
 }
 
-/// <summary>Blocked in a controlled sleep.</summary>
-public sealed class SleepBlocked : BlockedOperation
+/// <summary>Blocked in <see cref="RunContext.WaitUntil"/>.</summary>
+internal sealed class WaitBlocked : BlockedOperation
 {
-    private readonly ThreadContext _threadContext;
+    private readonly ObjectOperation _retry;
 
-    public SleepBlocked(ThreadContext threadContext, long blockedUntil)
-        : base(new ResourceInfo(0, ResourceType.Sleep), blockedUntil)
+    public object Resource { get; }
+
+    public WaitBlocked(object resource, ResourceType type, long blockedUntil)
+        : base(new ResourceInfo(ObjectIds.Of(resource), type), blockedUntil)
     {
-        _threadContext = threadContext;
+        Resource = resource;
+        _retry = new ObjectOperation(resource, MemoryOpType.MemoryWrite);
     }
 
     public override void Unblock(ThreadContext thread, InterruptionType type)
     {
-        _threadContext.PendingOperation = new ThreadResumeOperation(true);
-        _threadContext.State = FrayThreadState.Runnable;
+        // Another thread may still be faster.
+        thread.PendingOperation = _retry;
+        thread.State = FrayThreadState.Runnable;
     }
 }

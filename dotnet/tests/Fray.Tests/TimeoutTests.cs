@@ -106,7 +106,7 @@ public class TimeoutTests : IClassFixture<RewrittenAssemblyFixture>
         var result = FrayTestRunner.Run(target, new FrayConfiguration { Iterations = 1 });
         Assert.True(result.BugFound == null, result.ErrorReport);
 
-        target();
+        WithoutFray.Run(target);
     }
 
     [Fact]

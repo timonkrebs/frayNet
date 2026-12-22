@@ -1,5 +1,3 @@
-using Fray.Core.Operations;
-
 namespace Fray;
 
 /// <summary>
@@ -17,7 +15,7 @@ public static class FrayMonitor
             Monitor.Enter(obj);
             return;
         }
-        runContext.MonitorEnter(obj, canInterrupt: true);
+        runContext.MonitorEnter(obj);
     }
 
     public static void Exit(object obj)

@@ -142,10 +142,9 @@ public static class HardeningTargets
         var gate = new object();
         var caught = false;
 
-        Thread blocked;
         lock (gate)
         {
-            blocked = new Thread(() =>
+            var blocked = new Thread(() =>
             {
                 try
                 {
@@ -160,8 +159,8 @@ public static class HardeningTargets
             });
             blocked.Start();
             blocked.Interrupt();
+            blocked.Join();
         }
-        blocked.Join();
         if (!caught)
         {
             throw new InvalidOperationException("Interrupt did not wake the lock statement.");

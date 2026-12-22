@@ -1,4 +1,5 @@
-using Fray.Core.Operations;
+using Fray.Core;
+using Fray.Core.Contexts;
 
 namespace Fray;
 
@@ -8,6 +9,11 @@ namespace Fray;
 /// </summary>
 public sealed class FrayCountdownEvent
 {
+    private sealed class Model
+    {
+        public long Count;
+    }
+
     private readonly object _real = new();
     private readonly long _initialCount;
     private long _count;
@@ -17,6 +23,9 @@ public sealed class FrayCountdownEvent
         _initialCount = count;
         _count = count;
     }
+
+    private Model GetModel(RunContext runContext) =>
+        runContext.StateOf(this, () => new Model { Count = _initialCount });
 
     /// <summary>Blocks until the count reaches zero.</summary>
     public void Wait()
@@ -33,7 +42,7 @@ public sealed class FrayCountdownEvent
             }
             return;
         }
-        runContext.LatchAwait(this, _initialCount, BlockedOperation.NotTimed);
+        Wait(runContext, Timeout.Infinite);
     }
 
     /// <summary>Blocks until the count reaches zero; false when the timeout elapsed first.</summary>
@@ -61,7 +70,15 @@ public sealed class FrayCountdownEvent
                 return true;
             }
         }
-        return runContext.LatchAwait(this, _initialCount, runContext.DeadlineFor(millisecondsTimeout));
+        return Wait(runContext, millisecondsTimeout);
+    }
+
+    private bool Wait(RunContext runContext, int millisecondsTimeout)
+    {
+        var blockedUntil = runContext.DeadlineFor(millisecondsTimeout);
+        runContext.BeforeObjectOperation(this, MemoryOpType.MemoryRead);
+        return runContext.WaitUntil(this, ResourceType.CountdownLatch, () => GetModel(runContext).Count == 0,
+            blockedUntil);
     }
 
     /// <summary>Decrements the count, releasing waiters when it reaches zero.</summary>
@@ -79,7 +96,12 @@ public sealed class FrayCountdownEvent
             }
             return;
         }
-        runContext.LatchCountDown(this, _initialCount);
+        runContext.BeforeObjectOperation(this, MemoryOpType.MemoryWrite);
+        var model = GetModel(runContext);
+        if (model.Count > 0 && --model.Count == 0)
+        {
+            runContext.Wake(this);
+        }
     }
 
     public long CurrentCount
@@ -94,7 +116,10 @@ public sealed class FrayCountdownEvent
                     return _count;
                 }
             }
-            return runContext.LatchCount(this, _initialCount);
+            runContext.BeforeObjectOperation(this, MemoryOpType.MemoryRead);
+            var count = GetModel(runContext).Count;
+            runContext.Polled(count == 0);
+            return count;
         }
     }
 }

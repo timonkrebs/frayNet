@@ -169,8 +169,7 @@ public class UncontrolledThreadTests : IClassFixture<RewrittenAssemblyFixture>
         Assert.Contains("The test has used System.Lazy (Value), which Fray does not control.", result.ErrorReport);
         Assert.Contains("Not rewritten: ", result.ErrorReport);
 
-        // The same code without Fray.
-        target();
+        WithoutFray.Run(target);
     }
 
     /// <summary>The code is correct, but Fray does not notice the signal.</summary>
@@ -186,8 +185,7 @@ public class UncontrolledThreadTests : IClassFixture<RewrittenAssemblyFixture>
         Assert.StartsWith("This may be a false alarm. The test has used System.Threading.Timer (constructor), " +
             "which Fray does not control.", result.ErrorReport);
 
-        // The same code without Fray.
-        target();
+        WithoutFray.Run(target);
     }
 
     [Theory]
@@ -217,8 +215,7 @@ public class UncontrolledThreadTests : IClassFixture<RewrittenAssemblyFixture>
         Assert.IsType<DeadlockException>(FrayTestRunner.Run(() => target(signaled.Set)).BugFound);
         Assert.True(signaled.Wait(TimeSpan.FromSeconds(30)));
 
-        // The same code without Fray.
-        target(() => { });
+        WithoutFray.Run(() => target(() => { }));
     }
 
     private static void UsePlainThread()

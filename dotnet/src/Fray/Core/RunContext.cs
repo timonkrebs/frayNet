@@ -30,9 +30,9 @@ public sealed class RunContext
 
     private readonly ConditionalWeakTable<object, LockContext> _lockManager = new();
     private readonly ConditionalWeakTable<object, SignalContext> _signalManager = new();
-    private readonly ConditionalWeakTable<object, SemaphoreContext> _semaphoreManager = new();
-    private readonly ConditionalWeakTable<object, CountDownLatchContext> _latchManager = new();
     private readonly ConditionalWeakTable<object, Tuple<ReadLockContext, WriteLockContext>> _rwLockManager = new();
+    private readonly ConditionalWeakTable<object, object> _states = new();
+    private readonly Clock _clock;
 
     private int _currentThreadIndex = -1;
     private int _mainThreadIndex = -1;
@@ -60,13 +60,6 @@ public sealed class RunContext
     internal bool IsWindingDown =>
         BugFound != null || StepLimitReached || (_mainExiting && Config.AbortThreadsAfterMainExit);
 
-    private long _virtualNowMs;
-
-    private bool UseVirtualClock => Config.VirtualClock && !Config.IgnoreTimedBlock;
-
-    /// <summary>The execution's clock: virtual when configured, else wall time.</summary>
-    internal long NowMs => UseVirtualClock ? _virtualNowMs : Environment.TickCount64;
-
     /// <summary>
     /// When a timeout that starts now elapses; <see cref="BlockedOperation.NotTimed"/>
     /// for <see cref="Timeout.Infinite"/>. Rejects other negative values like the BCL does.
@@ -74,7 +67,9 @@ public sealed class RunContext
     internal long DeadlineFor(long millisecondsTimeout)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(millisecondsTimeout, Timeout.Infinite);
-        return millisecondsTimeout == Timeout.Infinite ? BlockedOperation.NotTimed : NowMs + millisecondsTimeout;
+        return millisecondsTimeout == Timeout.Infinite
+            ? BlockedOperation.NotTimed
+            : _clock.Now + millisecondsTimeout;
     }
 
     public RunContext(FrayConfiguration config, IScheduler scheduler, IRandomness randomness, IReadOnlyList<IScheduleObserver> observers)
@@ -83,6 +78,7 @@ public sealed class RunContext
         Scheduler = scheduler;
         Randomness = randomness;
         Observers = observers;
+        _clock = new Clock(config, randomness);
     }
 
     private static ThreadContext CurrentThread() =>
@@ -245,7 +241,10 @@ public sealed class RunContext
 
     private ThreadContext RegisterThread(Thread thread, string name, int parentIndex)
     {
-        var context = new ThreadContext(this, thread, name, _registeredThreads.Count, parentIndex);
+        var context = new ThreadContext(this, thread, name, _registeredThreads.Count, parentIndex)
+        {
+            WakesAt = _clock.Now,
+        };
         _registeredThreads.Add(context);
         return context;
     }
@@ -271,22 +270,11 @@ public sealed class RunContext
     }
 
     /// <summary>
-    /// Completion protocol of a controlled thread: wake joiners through the
-    /// thread handle's monitor, mark the thread completed, and hand execution
-    /// to the next thread without parking (the OS thread is about to die).
+    /// The last thing that a controlled thread does: hands execution to the next
+    /// thread without parking, because the OS thread is about to die.
     /// </summary>
-    public void ThreadCompleted(object threadHandle, ThreadContext context)
+    public void ThreadCompleted(ThreadContext context)
     {
-        try
-        {
-            MonitorEnter(threadHandle, shouldRetry: true);
-            ObjectPulseImpl(threadHandle, all: true, checkHolder: false);
-            MonitorExit(threadHandle);
-        }
-        catch (TargetTerminateException)
-        {
-            // The execution is winding down; joiners get force-unblocked elsewhere.
-        }
         context.State = FrayThreadState.Completed;
         try
         {
@@ -310,32 +298,119 @@ public sealed class RunContext
         }
     }
 
+    /// <summary>A scheduling point of a thread that has nothing better to do.</summary>
     public void Yield()
     {
-        CurrentThread().State = FrayThreadState.Runnable;
-        ScheduleNextOperation(true);
+        Polled(false);
+        BeforeObjectOperation(CurrentThread(), MemoryOpType.MemoryRead);
     }
 
-    public void ThreadSleep(long milliseconds) => SleepUntil(DeadlineFor(milliseconds));
-
-    /// <summary>Sleeps until the clock reaches <paramref name="deadline"/>, forever if it is NotTimed.</summary>
-    internal void SleepUntil(long deadline)
+    public void ThreadSleep(long milliseconds)
     {
         var context = CurrentThread();
+        // Even the shortest sleep lets the others go first.
+        var deadline = DeadlineFor(milliseconds == 0 ? 1 : milliseconds);
         context.CheckInterrupt();
         // An infinite sleep must not return, so it cannot be modeled as a yield.
         if (Config.SleepAsYield && deadline != BlockedOperation.NotTimed)
         {
-            context.State = FrayThreadState.Runnable;
+            context.WakesAt = deadline;
+            BeforeObjectOperation(context, MemoryOpType.MemoryRead);
+            context.CheckInterrupt();
+            return;
         }
-        else
-        {
-            context.PendingOperation = new SleepBlocked(context, deadline);
-            context.State = FrayThreadState.Blocked;
-        }
-        ScheduleNextOperation(true);
-        context.CheckInterrupt();
+        WaitUntil(context, ResourceType.Sleep, () => false, deadline);
     }
+
+    // ---------------------------------------------------------------------
+    // Waiting
+    // ---------------------------------------------------------------------
+
+    /// <summary>What this execution knows about an object. Every iteration starts anew.</summary>
+    internal TState StateOf<TState>(object obj, Func<TState> create) where TState : class =>
+        (TState)_states.GetValue(obj, _ => create());
+
+    /// <summary>
+    /// A scheduling point: the current thread is about to look at or to change
+    /// an object that threads wait for.
+    /// </summary>
+    internal void BeforeObjectOperation(object obj, MemoryOpType type)
+    {
+        var context = CurrentThread();
+        context.PendingOperation = new ObjectOperation(obj, type);
+        context.State = FrayThreadState.Runnable;
+        ScheduleNextOperation(true);
+    }
+
+    /// <summary>
+    /// Returns the answer to a question that the current thread has asked. If it
+    /// is no, the thread may ask again until it changes (see <see cref="Clock"/>).
+    /// </summary>
+    internal bool Polled(bool answer)
+    {
+        CurrentThread().HasPolled |= !answer;
+        return answer;
+    }
+
+    /// <summary>
+    /// Blocks the current thread until <paramref name="attempt"/> succeeds. It is
+    /// repeated whenever somebody calls <see cref="Wake"/> for the resource, and a
+    /// last time once the timeout has elapsed. Returns whether it succeeded. This
+    /// is no scheduling point unless the thread has to block.
+    /// </summary>
+    internal bool WaitUntil(object resource, ResourceType type, Func<bool> attempt,
+        long blockedUntil = BlockedOperation.NotTimed)
+    {
+        var context = CurrentThread();
+        while (!attempt())
+        {
+            if (_clock.HasPassed(blockedUntil))
+            {
+                return Polled(false);
+            }
+            Block(context, new WaitBlocked(resource, type, blockedUntil), canInterrupt: true);
+        }
+        return true;
+    }
+
+    /// <summary>Lets the threads that wait for the resource try again.</summary>
+    internal void Wake(object resource)
+    {
+        foreach (var thread in _registeredThreads)
+        {
+            if (thread.State == FrayThreadState.Blocked &&
+                thread.PendingOperation is WaitBlocked wait && wait.Resource == resource)
+            {
+                thread.WakesAt = _clock.Now;
+                wait.Unblock(thread, InterruptionType.ResourceAvailable);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Parks the current thread until something wakes it. An interrupt only takes
+    /// effect here: a thread that does not have to block keeps it for later.
+    /// </summary>
+    private void Block(ThreadContext context, BlockedOperation operation, bool canInterrupt)
+    {
+        if (canInterrupt)
+        {
+            context.CheckInterrupt();
+        }
+        context.PendingOperation = operation;
+        context.State = FrayThreadState.Blocked;
+        ScheduleNextOperation(true);
+        if (canInterrupt)
+        {
+            context.CheckInterrupt();
+        }
+    }
+
+    /// <summary>
+    /// Calls <paramref name="elapsed"/> at the deadline, on whatever thread is
+    /// about to be suspended then: it must not contain a scheduling point.
+    /// </summary>
+    internal ModelTimer StartTimer(long deadline, Action elapsed) => _clock.StartTimer(deadline, elapsed);
 
     // ---------------------------------------------------------------------
     // Monitor / lock operations
@@ -354,11 +429,8 @@ public sealed class RunContext
         });
 
     // Unlike Java's synchronized, .NET's Monitor.Enter (and thus the C# lock
-    // statement) responds to Thread.Interrupt; callers modeling .NET monitors
-    // pass canInterrupt: true.
-    public void MonitorEnter(object lockObject, bool shouldRetry = false, bool canInterrupt = false) =>
-        LockImpl(GetLockContext(lockObject), lockObject, shouldBlock: true, canInterrupt: canInterrupt,
-            blockedUntil: BlockedOperation.NotTimed, shouldRetry: shouldRetry);
+    // statement) responds to Thread.Interrupt if it has to wait.
+    public void MonitorEnter(object lockObject) => LockLock(lockObject, canInterrupt: true);
 
     public void MonitorExit(object lockObject)
     {
@@ -391,16 +463,10 @@ public sealed class RunContext
     }
 
     public void LockLock(object lockObject, bool canInterrupt) =>
-        LockImpl(GetLockContext(lockObject), lockObject, shouldBlock: true, canInterrupt: canInterrupt,
-            blockedUntil: BlockedOperation.NotTimed, shouldRetry: false);
+        LockImpl(GetLockContext(lockObject), lockObject, canInterrupt, BlockedOperation.NotTimed);
 
-    public bool LockTryLock(object lockObject, bool canInterrupt, long blockedUntil)
-    {
-        var lockContext = GetLockContext(lockObject);
-        LockImpl(lockContext, lockObject, shouldBlock: false, canInterrupt: canInterrupt,
-            blockedUntil: blockedUntil, shouldRetry: false);
-        return lockContext.IsLockHolder(CurrentThread());
-    }
+    public bool LockTryLock(object lockObject, int millisecondsTimeout) =>
+        LockImpl(GetLockContext(lockObject), lockObject, canInterrupt: true, DeadlineFor(millisecondsTimeout));
 
     public void LockUnlock(object lockObject)
     {
@@ -500,9 +566,13 @@ public sealed class RunContext
         {
             // Unwound in the middle of the wait: this thread will not reacquire
             // the lock anymore, so the lock must not keep track of it either.
-            signalContext.WaitingThreads.Remove(context);
             lockContext.WakingThreads.Remove(context.Index);
             throw;
+        }
+        finally
+        {
+            // Until now, a signal could still reach it, even after the timeout.
+            signalContext.WaitingThreads.Remove(context);
         }
 
         var pendingOperation = context.PendingOperation;
@@ -519,48 +589,30 @@ public sealed class RunContext
         {
             context.CheckInterrupt();
         }
-        return (pendingOperation as ThreadResumeOperation)?.NoTimeout ?? true;
+        return Polled((pendingOperation as ThreadResumeOperation)?.NoTimeout ?? true);
     }
 
-    private void LockImpl(LockContext lockContext, object lockObject, bool shouldBlock, bool canInterrupt,
-        long blockedUntil, bool shouldRetry)
+    private bool LockImpl(LockContext lockContext, object lockObject, bool canInterrupt, long blockedUntil)
     {
         var context = CurrentThread();
         context.PendingOperation = new LockLockOperation(lockObject);
         context.State = FrayThreadState.Runnable;
         ScheduleNextOperation(true);
 
-        if (canInterrupt)
-        {
-            context.CheckInterrupt();
-        }
-
-        var blockingWait = shouldBlock || blockedUntil != BlockedOperation.NotTimed;
         // A loop is required: even when an unlock made this thread runnable, a
         // third thread may have acquired the lock before this thread ran.
-        while (!lockContext.Lock(context, blockingWait, false, canInterrupt) && blockingWait)
+        while (true)
         {
-            context.State = FrayThreadState.Blocked;
-            context.PendingOperation = new LockBlocked(blockedUntil, (Acquirable)lockContext);
-            if (shouldRetry)
+            var canWait = !_clock.HasPassed(blockedUntil);
+            if (lockContext.Lock(context, canWait, lockBecauseOfWait: false, canInterrupt && canWait))
             {
-                ScheduleNextOperationAndCheckDeadlock(true);
+                return true;
             }
-            else
+            if (!canWait)
             {
-                ScheduleNextOperation(true);
+                return Polled(false);
             }
-            if (canInterrupt)
-            {
-                context.CheckInterrupt();
-            }
-            var pendingOperation = context.PendingOperation;
-            VerifyOrReport(pendingOperation is ThreadResumeOperation, "Lock acquisition resumed with unexpected operation.");
-            if (pendingOperation is ThreadResumeOperation { NoTimeout: false } &&
-                blockedUntil != BlockedOperation.NotTimed)
-            {
-                break;
-            }
+            Block(context, new LockBlocked(blockedUntil, lockContext), canInterrupt);
         }
     }
 
@@ -596,8 +648,7 @@ public sealed class RunContext
                 "The write lock cannot be acquired while the current thread holds the read lock. " +
                 "Release the read lock first.");
         }
-        LockImpl(isWrite ? write : read, rwLock, shouldBlock: true, canInterrupt: false,
-            blockedUntil: BlockedOperation.NotTimed, shouldRetry: false);
+        LockImpl(isWrite ? write : read, rwLock, canInterrupt: false, BlockedOperation.NotTimed);
     }
 
     public void RwLockUnlock(object rwLock, bool isWrite)
@@ -616,137 +667,6 @@ public sealed class RunContext
         var (read, write) = GetRwLockContexts(rwLock);
         return isWrite ? write : (LockContext)read;
     }
-
-    // ---------------------------------------------------------------------
-    // Semaphores
-    // ---------------------------------------------------------------------
-
-    private SemaphoreContext GetSemaphoreContext(object semaphore, int initialPermits) =>
-        _semaphoreManager.GetValue(semaphore, o => new SemaphoreContext(initialPermits, o));
-
-    public bool SemaphoreAcquire(object semaphore, int initialPermits, int permits, bool shouldBlock,
-        bool canInterrupt, long blockedUntil)
-    {
-        var context = CurrentThread();
-        context.PendingOperation = new LockLockOperation(semaphore);
-        context.State = FrayThreadState.Runnable;
-        ScheduleNextOperation(true);
-
-        var semaphoreContext = GetSemaphoreContext(semaphore, initialPermits);
-        var blockingWait = shouldBlock || blockedUntil != BlockedOperation.NotTimed;
-        while (!semaphoreContext.Acquire(permits, blockingWait, canInterrupt, context))
-        {
-            if (!blockingWait)
-            {
-                return false;
-            }
-            context.PendingOperation = new LockBlocked(blockedUntil, semaphoreContext);
-            context.State = FrayThreadState.Blocked;
-            ScheduleNextOperation(true);
-            if (canInterrupt)
-            {
-                context.CheckInterrupt();
-            }
-            var pendingOperation = context.PendingOperation;
-            VerifyOrReport(pendingOperation is ThreadResumeOperation, "Semaphore acquire resumed with unexpected operation.");
-            if (pendingOperation is ThreadResumeOperation { NoTimeout: false } &&
-                blockedUntil != BlockedOperation.NotTimed)
-            {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    public void SemaphoreRelease(object semaphore, int initialPermits, int permits) =>
-        GetSemaphoreContext(semaphore, initialPermits).Release(permits);
-
-    public int SemaphorePermits(object semaphore, int initialPermits) =>
-        GetSemaphoreContext(semaphore, initialPermits).TotalPermits;
-
-    // ---------------------------------------------------------------------
-    // Countdown latches
-    // ---------------------------------------------------------------------
-
-    private CountDownLatchContext GetLatchContext(object latch, long initialCount) =>
-        _latchManager.GetValue(latch, o => new CountDownLatchContext(initialCount, o));
-
-    public bool LatchAwait(object latch, long initialCount, long blockedUntil)
-    {
-        var context = CurrentThread();
-        var latchContext = GetLatchContext(latch, initialCount);
-
-        context.PendingOperation = new ObjectWaitOperation(ObjectIds.Of(latch));
-        context.State = FrayThreadState.Runnable;
-        ScheduleNextOperation(true);
-
-        if (latchContext.Await(true, context))
-        {
-            context.PendingOperation = new CountDownLatchAwaitBlocked(blockedUntil, latchContext);
-            context.State = FrayThreadState.Blocked;
-            CheckDeadlock(() =>
-            {
-                latchContext.UnblockThread(context, InterruptionType.ResourceAvailable);
-                context.State = FrayThreadState.Running;
-            });
-            ScheduleNextOperation(true);
-            context.CheckInterrupt();
-            return (context.PendingOperation as ThreadResumeOperation)?.NoTimeout ?? true;
-        }
-        context.PendingOperation = new ThreadResumeOperation(true);
-        return true;
-    }
-
-    public void LatchCountDown(object latch, long initialCount) =>
-        GetLatchContext(latch, initialCount).CountDown();
-
-    public long LatchCount(object latch, long initialCount) =>
-        GetLatchContext(latch, initialCount).Count;
-
-    // ---------------------------------------------------------------------
-    // Manual-reset events
-    // ---------------------------------------------------------------------
-
-    private readonly ConditionalWeakTable<object, ManualResetEventContext> _eventManager = new();
-
-    private ManualResetEventContext GetEventContext(object eventObject, bool initialState) =>
-        _eventManager.GetValue(eventObject, o => new ManualResetEventContext(initialState, o));
-
-    public bool EventWait(object eventObject, bool initialState, long blockedUntil)
-    {
-        var context = CurrentThread();
-        var eventContext = GetEventContext(eventObject, initialState);
-
-        context.PendingOperation = new ObjectWaitOperation(ObjectIds.Of(eventObject));
-        context.State = FrayThreadState.Runnable;
-        ScheduleNextOperation(true);
-
-        var blockingWait = true;
-        while (!eventContext.Wait(blockingWait, canInterrupt: true, context))
-        {
-            context.PendingOperation = new LockBlocked(blockedUntil, eventContext);
-            context.State = FrayThreadState.Blocked;
-            ScheduleNextOperation(true);
-            context.CheckInterrupt();
-            var pendingOperation = context.PendingOperation;
-            VerifyOrReport(pendingOperation is ThreadResumeOperation, "Event wait resumed with unexpected operation.");
-            if (pendingOperation is ThreadResumeOperation { NoTimeout: false } &&
-                blockedUntil != BlockedOperation.NotTimed)
-            {
-                return eventContext.IsSet;
-            }
-        }
-        return true;
-    }
-
-    public void EventSet(object eventObject, bool initialState) =>
-        GetEventContext(eventObject, initialState).Set();
-
-    public void EventReset(object eventObject, bool initialState) =>
-        GetEventContext(eventObject, initialState).Reset();
-
-    public bool EventIsSet(object eventObject, bool initialState) =>
-        GetEventContext(eventObject, initialState).IsSet;
 
     // ---------------------------------------------------------------------
     // Wait handles
@@ -778,17 +698,16 @@ public sealed class RunContext
         var blockedUntil = DeadlineFor(millisecondsTimeout);
         context.CheckInterrupt();
         var wait = new HandleWait(context, handles, all);
-        if (wait.CanEnd)
+        while (!wait.TryEnd())
         {
-            wait.End();
-            return wait;
-        }
-        if (millisecondsTimeout == 0)
-        {
-            return null;
-        }
-        while (true)
-        {
+            if (_clock.HasPassed(blockedUntil))
+            {
+                Polled(false);
+                return null;
+            }
+            // Unlike Block, because a signal that has arrived must not get lost:
+            // an interrupt that came too late stays pending.
+            context.CheckInterrupt();
             wait.Block();
             context.PendingOperation = new HandleWaitBlocked(wait, blockedUntil);
             context.State = FrayThreadState.Blocked;
@@ -800,17 +719,12 @@ public sealed class RunContext
             {
                 wait.Leave();
             }
-            if (wait.HasEnded)
+            if (!wait.HasEnded)
             {
-                // An interrupt that came too late stays pending.
-                return wait;
-            }
-            context.CheckInterrupt();
-            if (context.PendingOperation is ThreadResumeOperation { NoTimeout: false })
-            {
-                return null;
+                context.CheckInterrupt();
             }
         }
+        return wait;
     }
 
     /// <summary>Lets others have the mutexes that the thread still owns at its end.</summary>
@@ -820,9 +734,10 @@ public sealed class RunContext
         {
             return;
         }
+        var mutexes = thread.OwnedMutexes.ToArray();
         // Others may notice that it still owns them after its last operation.
-        Yield();
-        foreach (var mutex in thread.OwnedMutexes.ToArray())
+        BeforeHandleOperation(mutexes);
+        foreach (var mutex in mutexes)
         {
             mutex.Abandon();
         }
@@ -903,36 +818,14 @@ public sealed class RunContext
         }
     }
 
-    private long UnblockTimedBlocking()
-    {
-        long blockingTime = 0;
-        if (Config.IgnoreTimedBlock && _registeredThreads.Any(t => t.State == FrayThreadState.Runnable))
-        {
-            return 0;
-        }
-        var currentTime = NowMs;
-        foreach (var thread in _registeredThreads)
-        {
-            if (thread.PendingOperation is BlockedOperation { IsTimed: true } operation)
-            {
-                if (Config.IgnoreTimedBlock || operation.BlockedUntil <= currentTime)
-                {
-                    operation.Unblock(thread, InterruptionType.Timeout);
-                }
-                else
-                {
-                    var remaining = operation.BlockedUntil - currentTime;
-                    blockingTime = blockingTime == 0 ? remaining : Math.Min(blockingTime, remaining);
-                }
-            }
-        }
-        return Config.IgnoreTimedBlock ? 0 : blockingTime;
-    }
-
     public IReadOnlyList<ThreadContext> GetEnabledOperations()
     {
+        // At the end, threads do not have to wait anymore: they are unwound.
+        if (!IsWindingDown)
+        {
+            _clock.Advance(_registeredThreads);
+        }
         _enabledBuffer.Clear();
-        var blockingTime = UnblockTimedBlocking();
         foreach (var thread in _registeredThreads)
         {
             if (thread.State == FrayThreadState.Runnable)
@@ -944,34 +837,6 @@ public sealed class RunContext
                     return _enabledBuffer;
                 }
                 _enabledBuffer.Add(thread);
-            }
-        }
-        if (_enabledBuffer.Count == 0 && blockingTime > 0)
-        {
-            // Everything is blocked on timed operations: advance time to the
-            // earliest deadline — virtually when configured, else for real.
-            if (UseVirtualClock)
-            {
-                _virtualNowMs += blockingTime;
-            }
-            else
-            {
-                // The clock is coarse and may lag behind the sleep: wait until
-                // the clock itself has reached the deadline, or the threads
-                // would still look blocked and be reported as a deadlock.
-                var deadline = NowMs + blockingTime;
-                while (NowMs < deadline)
-                {
-                    Thread.Sleep((int)Math.Clamp(deadline - NowMs, 1, int.MaxValue));
-                }
-            }
-            UnblockTimedBlocking();
-            foreach (var thread in _registeredThreads)
-            {
-                if (thread.State == FrayThreadState.Runnable)
-                {
-                    _enabledBuffer.Add(thread);
-                }
             }
         }
         // _registeredThreads is in index order, so the buffer already is too.
@@ -1040,6 +905,7 @@ public sealed class RunContext
         }
         _currentThreadIndex = nextThread.Index;
         nextThread.State = FrayThreadState.Running;
+        _clock.MoveTo(nextThread.WakesAt);
         if (currentThread != nextThread)
         {
             foreach (var observer in Observers)
@@ -1085,7 +951,7 @@ public sealed class RunContext
     private LivenessException CutOff()
     {
         var reason = new LivenessException(Config.MaxScheduledSteps);
-        var timeoutPending = _registeredThreads.Any(t =>
+        var timeoutPending = _clock.HasTimers || _registeredThreads.Any(t =>
             t.State == FrayThreadState.Blocked && t.PendingOperation is BlockedOperation { IsTimed: true });
         if (Config.ReportLivelocks && !timeoutPending)
         {

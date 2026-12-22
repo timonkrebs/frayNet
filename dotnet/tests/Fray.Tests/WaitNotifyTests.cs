@@ -203,8 +203,8 @@ public class WaitNotifyTests
             });
 
             blocked.Interrupt();
-            mutex.Unlock();
             blocked.Join();
+            mutex.Unlock();
             Assert.True(interrupted.Value);
         }, new FrayConfiguration { Iterations = 150, Seed = 31 });
 

@@ -73,16 +73,16 @@ public sealed class FrayConfiguration
     public bool SleepAsYield { get; set; }
 
     /// <summary>
-    /// Treat timeouts of timed operations as schedulable only when no other
-    /// thread can run (keeps executions independent of wall-clock time).
+    /// Lets timeouts that are up to half a second apart elapse in any order,
+    /// because threads are not punctual in reality either, and does not wait for
+    /// them. Time only passes while no thread has anything else to do.
     /// </summary>
     public bool IgnoreTimedBlock { get; set; } = true;
 
     /// <summary>
-    /// With <see cref="IgnoreTimedBlock"/> disabled: advance a virtual clock
-    /// to the earliest deadline instead of sleeping, so relative timeout
-    /// ordering (Sleep(50) before Sleep(100)) is preserved deterministically
-    /// without consuming wall-clock time.
+    /// With <see cref="IgnoreTimedBlock"/> disabled, timeouts elapse in their
+    /// order: Sleep(50) ends before Sleep(100). This skips the time until the next
+    /// one instead of waiting for it.
     /// </summary>
     public bool VirtualClock { get; set; }
 

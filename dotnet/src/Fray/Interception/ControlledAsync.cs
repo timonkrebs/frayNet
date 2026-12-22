@@ -46,10 +46,9 @@ public static class ControlledAsync
             return;
         }
         var task = builder.Task;
-        // Real state first so the fast path (real IsCompleted) never runs
-        // ahead of the model.
+        ControlledTask.BeforeCompletion(runContext, task);
         builder.SetResult();
-        ControlledTask.CompletePromise(runContext, task);
+        ControlledTask.HasCompleted(runContext, task);
     }
 
     public static void SetException(ref AsyncTaskMethodBuilder builder, Exception exception)
@@ -61,8 +60,9 @@ public static class ControlledAsync
             return;
         }
         var task = builder.Task;
+        ControlledTask.BeforeCompletion(runContext, task);
         builder.SetException(exception);
-        ControlledTask.CompletePromise(runContext, task);
+        ControlledTask.HasCompleted(runContext, task);
     }
 
     public static void AwaitUnsafeOnCompleted<TAwaiter, TStateMachine>(
@@ -120,8 +120,9 @@ public static class ControlledAsync
             return;
         }
         var task = builder.Task;
+        ControlledTask.BeforeCompletion(runContext, task);
         builder.SetResult(result);
-        ControlledTask.CompletePromise(runContext, task);
+        ControlledTask.HasCompleted(runContext, task);
     }
 
     public static void SetException<TResult>(ref AsyncTaskMethodBuilder<TResult> builder, Exception exception)
@@ -133,8 +134,9 @@ public static class ControlledAsync
             return;
         }
         var task = builder.Task;
+        ControlledTask.BeforeCompletion(runContext, task);
         builder.SetException(exception);
-        ControlledTask.CompletePromise(runContext, task);
+        ControlledTask.HasCompleted(runContext, task);
     }
 
     public static void AwaitUnsafeOnCompleted<TResult, TAwaiter, TStateMachine>(
@@ -236,7 +238,7 @@ public static class ControlledAsync
         // the copy carries everything needed to resume — the same effect as
         // the real builder boxing it once.
         var continuation = stateMachine;
-        ControlledCarrier.Start(runContext, new object(), () =>
+        ControlledCarrier.Start(runContext, () =>
         {
             if (awaited != null)
             {

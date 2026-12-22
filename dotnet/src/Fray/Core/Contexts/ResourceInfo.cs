@@ -11,6 +11,8 @@ public enum ResourceType
     ReaderWriterLock,
     Event,
     Sleep,
+    Thread,
+    Task,
 }
 
 /// <summary>Identifies the resource a thread is blocked on, for reports.</summary>

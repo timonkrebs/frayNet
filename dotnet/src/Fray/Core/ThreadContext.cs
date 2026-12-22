@@ -51,6 +51,12 @@ public sealed class ThreadContext
     public bool InterruptSignaled { get; set; }
     public bool IsExiting { get; set; }
 
+    /// <summary>When the thread was woken. By the time it continues, the <see cref="Clock"/> has got there.</summary>
+    internal long WakesAt { get; set; }
+
+    /// <summary>Whether the thread has looked for something in vain since the last time the <see cref="Clock"/> moved.</summary>
+    internal bool HasPolled { get; set; }
+
     /// <summary>In how many nested static constructors the thread is (see <see cref="StaticConstructorHooks"/>).</summary>
     internal int StaticConstructorDepth { get; set; }
 

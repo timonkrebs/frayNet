@@ -1,3 +1,6 @@
+using Fray.Core;
+using Fray.Core.Contexts;
+
 namespace Fray.Interception;
 
 /// <summary>
@@ -9,17 +12,25 @@ namespace Fray.Interception;
 [Replaces(typeof(SemaphoreSlim))]
 public static class ControlledSemaphoreSlim
 {
-    public static void Wait(SemaphoreSlim semaphore)
+    private sealed class Model
     {
-        var runContext = FrayRuntime.ControlledContext();
-        if (runContext == null)
+        public int Count;
+
+        public bool TryTake()
         {
-            semaphore.Wait();
-            return;
+            if (Count == 0)
+            {
+                return false;
+            }
+            Count--;
+            return true;
         }
-        runContext.SemaphoreAcquire(semaphore, semaphore.CurrentCount, permits: 1, shouldBlock: true,
-            canInterrupt: true, Core.Operations.BlockedOperation.NotTimed);
     }
+
+    private static Model GetModel(RunContext runContext, SemaphoreSlim semaphore) =>
+        runContext.StateOf(semaphore, () => new Model { Count = semaphore.CurrentCount });
+
+    public static void Wait(SemaphoreSlim semaphore) => Wait(semaphore, Timeout.Infinite);
 
     public static bool Wait(SemaphoreSlim semaphore, int millisecondsTimeout)
     {
@@ -28,8 +39,10 @@ public static class ControlledSemaphoreSlim
         {
             return semaphore.Wait(millisecondsTimeout);
         }
-        return runContext.SemaphoreAcquire(semaphore, semaphore.CurrentCount, permits: 1, shouldBlock: true,
-            canInterrupt: true, runContext.DeadlineFor(millisecondsTimeout));
+        var blockedUntil = runContext.DeadlineFor(millisecondsTimeout);
+        runContext.BeforeObjectOperation(semaphore, MemoryOpType.MemoryWrite);
+        return runContext.WaitUntil(semaphore, ResourceType.Semaphore, GetModel(runContext, semaphore).TryTake,
+            blockedUntil);
     }
 
     public static int Release(SemaphoreSlim semaphore) => Release(semaphore, 1);
@@ -39,10 +52,13 @@ public static class ControlledSemaphoreSlim
         var runContext = FrayRuntime.ControlledContext();
         if (runContext == null)
         {
-            return Core.UncontrolledCode.Signal(() => semaphore.Release(releaseCount));
+            return UncontrolledCode.Signal(() => semaphore.Release(releaseCount));
         }
-        var previousCount = runContext.SemaphorePermits(semaphore, semaphore.CurrentCount);
-        runContext.SemaphoreRelease(semaphore, semaphore.CurrentCount, releaseCount);
+        runContext.BeforeObjectOperation(semaphore, MemoryOpType.MemoryWrite);
+        var model = GetModel(runContext, semaphore);
+        var previousCount = model.Count;
+        model.Count += releaseCount;
+        runContext.Wake(semaphore);
         return previousCount;
     }
 
@@ -53,7 +69,10 @@ public static class ControlledSemaphoreSlim
         {
             return semaphore.CurrentCount;
         }
-        return runContext.SemaphorePermits(semaphore, semaphore.CurrentCount);
+        runContext.BeforeObjectOperation(semaphore, MemoryOpType.MemoryRead);
+        var count = GetModel(runContext, semaphore).Count;
+        runContext.Polled(count > 0);
+        return count;
     }
 }
 
@@ -65,16 +84,15 @@ public static class ControlledSemaphoreSlim
 [Replaces(typeof(ManualResetEventSlim))]
 public static class ControlledManualResetEventSlim
 {
-    public static void Wait(ManualResetEventSlim resetEvent)
+    private sealed class Model
     {
-        var runContext = FrayRuntime.ControlledContext();
-        if (runContext == null)
-        {
-            resetEvent.Wait();
-            return;
-        }
-        runContext.EventWait(resetEvent, resetEvent.IsSet, Core.Operations.BlockedOperation.NotTimed);
+        public bool IsSet;
     }
+
+    private static Model GetModel(RunContext runContext, ManualResetEventSlim resetEvent) =>
+        runContext.StateOf(resetEvent, () => new Model { IsSet = resetEvent.IsSet });
+
+    public static void Wait(ManualResetEventSlim resetEvent) => Wait(resetEvent, Timeout.Infinite);
 
     public static bool Wait(ManualResetEventSlim resetEvent, int millisecondsTimeout)
     {
@@ -83,7 +101,10 @@ public static class ControlledManualResetEventSlim
         {
             return resetEvent.Wait(millisecondsTimeout);
         }
-        return runContext.EventWait(resetEvent, resetEvent.IsSet, runContext.DeadlineFor(millisecondsTimeout));
+        var blockedUntil = runContext.DeadlineFor(millisecondsTimeout);
+        var model = GetModel(runContext, resetEvent);
+        runContext.BeforeObjectOperation(resetEvent, MemoryOpType.MemoryRead);
+        return runContext.WaitUntil(resetEvent, ResourceType.Event, () => model.IsSet, blockedUntil);
     }
 
     public static void Set(ManualResetEventSlim resetEvent)
@@ -94,7 +115,9 @@ public static class ControlledManualResetEventSlim
             resetEvent.Set();
             return;
         }
-        runContext.EventSet(resetEvent, resetEvent.IsSet);
+        runContext.BeforeObjectOperation(resetEvent, MemoryOpType.MemoryWrite);
+        GetModel(runContext, resetEvent).IsSet = true;
+        runContext.Wake(resetEvent);
     }
 
     public static void Reset(ManualResetEventSlim resetEvent)
@@ -105,7 +128,8 @@ public static class ControlledManualResetEventSlim
             resetEvent.Reset();
             return;
         }
-        runContext.EventReset(resetEvent, resetEvent.IsSet);
+        runContext.BeforeObjectOperation(resetEvent, MemoryOpType.MemoryWrite);
+        GetModel(runContext, resetEvent).IsSet = false;
     }
 
     public static bool GetIsSet(ManualResetEventSlim resetEvent)
@@ -115,6 +139,7 @@ public static class ControlledManualResetEventSlim
         {
             return resetEvent.IsSet;
         }
-        return runContext.EventIsSet(resetEvent, resetEvent.IsSet);
+        runContext.BeforeObjectOperation(resetEvent, MemoryOpType.MemoryRead);
+        return runContext.Polled(GetModel(runContext, resetEvent).IsSet);
     }
 }

@@ -1,4 +1,5 @@
-using Fray.Core.Operations;
+using Fray.Core;
+using Fray.Core.Contexts;
 
 namespace Fray;
 
@@ -7,6 +8,21 @@ namespace Fray;
 /// </summary>
 public sealed class FraySemaphore
 {
+    private sealed class Model
+    {
+        public int Permits;
+
+        public bool TryAcquire(int permits)
+        {
+            if (Permits < permits)
+            {
+                return false;
+            }
+            Permits -= permits;
+            return true;
+        }
+    }
+
     private readonly object _real = new();
     private readonly int _initialPermits;
     private int _permits;
@@ -16,6 +32,9 @@ public sealed class FraySemaphore
         _initialPermits = permits;
         _permits = permits;
     }
+
+    private Model GetModel(RunContext runContext) =>
+        runContext.StateOf(this, () => new Model { Permits = _initialPermits });
 
     public void Acquire(int permits = 1)
     {
@@ -32,8 +51,8 @@ public sealed class FraySemaphore
             }
             return;
         }
-        runContext.SemaphoreAcquire(this, _initialPermits, permits, shouldBlock: true,
-            canInterrupt: true, BlockedOperation.NotTimed);
+        runContext.BeforeObjectOperation(this, MemoryOpType.MemoryWrite);
+        runContext.WaitUntil(this, ResourceType.Semaphore, () => GetModel(runContext).TryAcquire(permits));
     }
 
     public bool TryAcquire(int permits = 1)
@@ -51,8 +70,8 @@ public sealed class FraySemaphore
                 return true;
             }
         }
-        return runContext.SemaphoreAcquire(this, _initialPermits, permits, shouldBlock: false,
-            canInterrupt: false, BlockedOperation.NotTimed);
+        runContext.BeforeObjectOperation(this, MemoryOpType.MemoryWrite);
+        return runContext.Polled(GetModel(runContext).TryAcquire(permits));
     }
 
     public void Release(int permits = 1)
@@ -67,7 +86,9 @@ public sealed class FraySemaphore
             }
             return;
         }
-        runContext.SemaphoreRelease(this, _initialPermits, permits);
+        runContext.BeforeObjectOperation(this, MemoryOpType.MemoryWrite);
+        GetModel(runContext).Permits += permits;
+        runContext.Wake(this);
     }
 
     public int AvailablePermits
@@ -82,7 +103,10 @@ public sealed class FraySemaphore
                     return _permits;
                 }
             }
-            return runContext.SemaphorePermits(this, _initialPermits);
+            runContext.BeforeObjectOperation(this, MemoryOpType.MemoryRead);
+            var permits = GetModel(runContext).Permits;
+            runContext.Polled(permits > 0);
+            return permits;
         }
     }
 }

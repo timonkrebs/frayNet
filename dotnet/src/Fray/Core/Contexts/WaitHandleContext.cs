@@ -177,6 +177,16 @@ internal sealed class HandleWait
         ? _handles.All(handle => handle.IsAvailableTo(_thread))
         : _handles.Any(handle => handle.IsAvailableTo(_thread));
 
+    /// <summary>Whether the wait has ended or can do so right now.</summary>
+    public bool TryEnd()
+    {
+        if (!HasEnded && CanEnd)
+        {
+            End();
+        }
+        return HasEnded;
+    }
+
     /// <summary>Takes what the thread was waiting for and lets it continue.</summary>
     public void End()
     {

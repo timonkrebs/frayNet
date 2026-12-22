@@ -270,14 +270,15 @@ internal class FrayFactTargets
     }
 
     [FrayFact(Iterations = 3, MaxScheduledSteps = StepLimit, Scheduler = SchedulerKind.Fifo)]
-    public void StarvedSpinWait() => SpinUntilSetByAnotherThread(prepare: () => { });
+    public void StarvedSpinWait() => SpinUntilSetByAnotherThread(FrayThread.Yield);
 
     // This seed starves the other thread in the first iteration only.
     [FrayFact(Iterations = 20, Seed = 3, MaxScheduledSteps = StepLimit, Scheduler = SchedulerKind.Pct)]
-    public void SometimesStarvedSpinWait() => SpinUntilSetByAnotherThread(prepare: () => { });
+    public void SometimesStarvedSpinWait() => SpinUntilSetByAnotherThread(FrayThread.Yield);
 
     [FrayFact(Iterations = 3, MaxScheduledSteps = StepLimit)]
-    public void SpinWaitForASleepingThread() => SpinUntilSetByAnotherThread(prepare: () => FrayThread.Sleep(1));
+    public void SpinWaitForASleepingThread() =>
+        SpinUntilSetByAnotherThread(spin: () => { }, prepare: () => FrayThread.Sleep(1));
 
     [FrayFact(Iterations = 1)]
     public void PlainThread()
@@ -324,17 +325,17 @@ internal class FrayFactTargets
         return count;
     }
 
-    private static void SpinUntilSetByAnotherThread(Action prepare)
+    private static void SpinUntilSetByAnotherThread(Action spin, Action? prepare = null)
     {
         var done = new FrayShared<bool>(false);
         FrayThread.StartNew(() =>
         {
-            prepare();
+            prepare?.Invoke();
             done.Value = true;
         });
         while (!done.Value)
         {
-            FrayThread.Yield();
+            spin();
         }
     }
 

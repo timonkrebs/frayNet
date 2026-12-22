@@ -1,5 +1,5 @@
 using Fray.Core;
-using Fray.Core.Operations;
+using Fray.Core.Contexts;
 
 namespace Fray;
 
@@ -7,12 +7,15 @@ namespace Fray;
 /// The lifecycle protocol shared by every kind of controlled thread
 /// (<see cref="FrayThread"/> and rewritten <see cref="Thread"/> instances):
 /// registration handshake, body execution with bug reporting, completion, and
-/// Java-style join on the thread's handle monitor.
+/// join.
 /// </summary>
 internal static class ControlledThreadLifecycle
 {
-    internal static void RunControlledBody(RunContext runContext, ThreadContext context, object joinHandle,
-        ManualResetEventSlim started, Action body, Action markCompleted)
+    /// <param name="completed">
+    /// Called when the thread is about to end; null if nobody can wait for that.
+    /// </param>
+    internal static void RunControlledBody(RunContext runContext, ThreadContext context,
+        ManualResetEventSlim started, Action body, Action? completed)
     {
         runContext.ThreadRun(context, started);
         try
@@ -34,36 +37,29 @@ internal static class ControlledThreadLifecycle
         {
             context.IsExiting = true;
             runContext.AbandonMutexes(context);
-            markCompleted();
-            runContext.ThreadCompleted(joinHandle, context);
+            completed?.Invoke();
+            runContext.ThreadCompleted(context);
         }
     }
 
-    /// <summary>Waits on the handle's monitor until <paramref name="completed"/>; Java's join.</summary>
-    internal static bool Join(RunContext runContext, object joinHandle, Func<bool> completed, long blockedUntil)
+    /// <summary>Lets the threads continue that wait in <see cref="Join"/>.</summary>
+    internal static void Complete(RunContext runContext, object thread, Action markCompleted)
     {
-        runContext.MonitorEnter(joinHandle, canInterrupt: true);
-        try
+        // Others may notice that it is still running after its last operation.
+        runContext.BeforeObjectOperation(thread, MemoryOpType.MemoryWrite);
+        markCompleted();
+        runContext.Wake(thread);
+    }
+
+    /// <summary>Returns whether the thread has ended in time.</summary>
+    internal static bool Join(RunContext runContext, object thread, Func<bool> isCompleted, int millisecondsTimeout)
+    {
+        var blockedUntil = runContext.DeadlineFor(millisecondsTimeout);
+        if (!isCompleted() && millisecondsTimeout != Timeout.Infinite)
         {
-            while (!completed())
-            {
-                var noTimeout = runContext.ObjectWait(joinHandle, blockedUntil, canInterrupt: true);
-                // A forced wakeup during wind-down means the awaited completion
-                // will never arrive: unwind instead of re-waiting forever.
-                if (!completed() && runContext.IsWindingDown)
-                {
-                    throw new TargetTerminateException();
-                }
-                if (!noTimeout && blockedUntil != BlockedOperation.NotTimed)
-                {
-                    return completed();
-                }
-            }
-            return true;
+            // It depends on the others whether the thread ends in time.
+            runContext.BeforeObjectOperation(thread, MemoryOpType.MemoryRead);
         }
-        finally
-        {
-            runContext.MonitorExit(joinHandle);
-        }
+        return runContext.WaitUntil(thread, ResourceType.Thread, isCompleted, blockedUntil);
     }
 }

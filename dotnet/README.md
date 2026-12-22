@@ -295,12 +295,6 @@ This runs the tests on every supported version of .NET that the SDK can build fo
 so all of them have to be installed. `dotnet test --framework net10.0` runs them on
 a single one.
 
-Timed operations are deterministic by default (`IgnoreTimedBlock`: timeouts
-fire only when nothing else can run). With `IgnoreTimedBlock = false` and
-`VirtualClock = true`, a virtual clock advances to the earliest deadline
-instead of sleeping, so relative timeout ordering (`Sleep(50)` before
-`Sleep(100)`) is preserved deterministically without wall-clock cost.
-
 With `TrackTimelineCoverage` enabled, the runner counts distinct
 thread-ordering behaviors across iterations (upstream's timeline coverage):
 racing operations are identified by their call sites, and
@@ -325,6 +319,23 @@ background threads behind. Replay tests verify for every scheduler and many
 seeds that a saved failing schedule reproduces the identical bug, and that
 seeded runs are deterministic.
 
+## Time
+
+Tests do not wait for timeouts: while threads have something to do, time stands
+still, and then it jumps to the next one.
+
+- Timeouts that are up to half a second apart elapse in any order, because threads
+  are not punctual in reality either. So Fray finds tests that rely on `Sleep(50)`
+  ending before `Sleep(100)`, but nobody gives up after five seconds only because
+  another thread sleeps for a moment.
+- A loop that keeps asking for something that has not happened yet, like
+  `task.IsCompleted`, `resetEvent.IsSet` or `Monitor.TryEnter(gate)`, has nothing
+  else to do, and neither has a loop that calls `Thread.Yield()`. If that goes for
+  all the threads that do not wait, a millisecond passes with every round.
+
+With `IgnoreTimedBlock = false`, timeouts always elapse in their order. This takes
+as long as in reality, unless `VirtualClock = true`.
+
 ## Endless loops
 
 An iteration that takes more than `MaxScheduledSteps` steps (100,000 by
@@ -335,16 +346,16 @@ default) is cut off, because it is probably stuck in an endless loop:
   spin-wait ends long before the limit.
 - The limit proves nothing with a scheduler that can starve the thread a
   spin-wait is waiting for (FIFO always does, PCT and POS sometimes), nor while
-  a thread waits for a timeout: timeouts only elapse once no other thread can
-  run, so a loop that runs until then never ends. In these cases `[FrayFact]`
-  only fails if no iteration finished; otherwise the test output says how many
-  were cut off.
+  a thread waits for a timeout: a loop that only reads a field until then never
+  ends, because no time passes. `Thread.Yield()` in the loop helps. In these cases
+  `[FrayFact]` only fails if no iteration finished; otherwise the test output says
+  how many were cut off.
 - `FrayTestRunner.Run` counts such iterations in `FrayResult.AbortedIterations`,
   and with `ReportLivelocks` it reports them like `[FrayFact]` does.
 
 If the test simply needs more steps, raise the limit. If it uses `Thread.Sleep`
-to give a background loop time to work, run it through `FrayTestRunner.Run` with
-`SleepAsYield`.
+to give a background loop time to work, and the loop never yields, run the test
+through `FrayTestRunner.Run` with `SleepAsYield`.
 
 ## Reports and replay
 

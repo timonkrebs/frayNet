@@ -49,8 +49,7 @@ public class WaitHandleTests : IClassFixture<RewrittenAssemblyFixture>
         Assert.True(result.BugFound == null, result.ErrorReport);
         Assert.Equal(0, result.AbortedIterations);
 
-        // The same code without Fray.
-        Target(method)();
+        WithoutFray.Run(Target(method));
     }
 
     [Theory]
