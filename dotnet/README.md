@@ -36,12 +36,15 @@ public void CounterHasNoLostUpdate()
 }
 ```
 
-A found bug fails the test with `FrayBugFoundException`, carrying the
-engine's report and the failing schedule.
+The method has to be synchronous and return `void`; it may start controlled
+async work and wait for it. A found bug fails the test with
+`FrayBugFoundException`, carrying the engine's report, the failing schedule and
+the seed. With `Seed` set to that value, the test fails in the same way again.
 
 Fray.NET explores a different thread interleaving on every iteration and
-stops at the first one that throws, deadlocks, or violates liveness. The
-result carries the failing schedule; `FrayConfiguration.Replay(path)` re-runs
+stops at the first one that throws or deadlocks. An iteration that does not
+come to an end is cut off, see [Endless loops](#endless-loops). The result
+carries the failing schedule; `FrayConfiguration.Replay(path)` re-runs
 it deterministically for debugging.
 
 ## Layout
@@ -221,6 +224,27 @@ background threads behind. Replay tests verify for every scheduler and many
 seeds that a saved failing schedule reproduces the identical bug, and that
 seeded runs are deterministic.
 
+## Endless loops
+
+An iteration that takes more than `MaxScheduledSteps` steps (100,000 by
+default) is cut off, because it is probably stuck in an endless loop:
+
+- `[FrayFact]` with the default `Random` scheduler fails and shows where the
+  loop is. `Random` lets every thread run sooner or later, so a correct
+  spin-wait ends long before the limit.
+- The limit proves nothing with a scheduler that can starve the thread a
+  spin-wait is waiting for (FIFO always does, PCT and POS sometimes), nor while
+  a thread waits for a timeout: timeouts only elapse once no other thread can
+  run, so a loop that runs until then never ends. In these cases `[FrayFact]`
+  only fails if no iteration finished; otherwise the test output says how many
+  were cut off.
+- `FrayTestRunner.Run` counts such iterations in `FrayResult.AbortedIterations`,
+  and with `ReportLivelocks` it reports them like `[FrayFact]` does.
+
+If the test simply needs more steps, raise the limit. If it uses `Thread.Sleep`
+to give a background loop time to work, run it through `FrayTestRunner.Run` with
+`SleepAsYield`.
+
 ## Reports and replay
 
 With `ReportDirectory` set, the first failing iteration writes:
@@ -233,9 +257,13 @@ With `ReportDirectory` set, the first failing iteration writes:
 
 `FrayConfiguration.Replay(reportPath)` restores the saved scheduler and feeds
 it the recorded random values, so that it takes the same decisions again. Every
-step is compared with the recording; if the execution takes a different path,
-`FrayResult.ReplayDivergence` says where. Without a `schedule.json`, a
-`ReplayScheduler` follows the recording instead.
+step is compared with the recording; if the execution takes a different path or
+ends early, `FrayResult.ReplayDivergence` says where. Without a `schedule.json`,
+a `ReplayScheduler` follows the recording instead.
+
+`[FrayFact]` has the properties `ReportDirectory`, below which every test gets
+its own folder, and `Replay`. A replay that diverges fails the test, because it
+cannot tell whether the bug is gone.
 
 Two things to know when a replay diverges:
 
@@ -246,4 +274,5 @@ Two things to know when a replay diverges:
   time it runs in a process. The compiler generates such a field for a method
   group like `new Thread(StaticMethod)`. A failure of rewritten code that was
   found in a later iteration can therefore diverge when it is replayed in a new
-  process.
+  process. Setting `Seed` instead avoids that, because it starts over with the
+  first iteration.

@@ -7,7 +7,11 @@ namespace Fray.Xunit;
 /// Marks a test that runs under Fray's controlled concurrency exploration:
 /// the test body is executed once per iteration with a different schedule
 /// until a bug is found or the iteration budget is exhausted. On failure the
-/// thrown <see cref="FrayBugFoundException"/> carries the engine's report.
+/// thrown <see cref="FrayBugFoundException"/> carries the engine's report and
+/// the seed that finds the same bug again.
+///
+/// The method must be synchronous and return void. It may start controlled
+/// async work and wait for it.
 ///
 /// The xUnit counterpart of the JVM implementation's
 /// <c>@ConcurrencyTest</c> (fray-junit).
@@ -26,4 +30,23 @@ public class FrayFactAttribute : FactAttribute
     public int Seed { get; set; } = NoSeed;
 
     public SchedulerKind Scheduler { get; set; } = SchedulerKind.Random;
+
+    /// <summary>
+    /// Cuts an iteration off after this many scheduling steps; 0 disables the
+    /// limit. With the Random scheduler this fails the test as a possible endless
+    /// loop. It proves nothing with a scheduler that can starve a correct
+    /// spin-wait, or while a thread waits for a timeout: then the test only fails
+    /// if no iteration finished, and otherwise its output says how many were cut
+    /// off.
+    /// </summary>
+    public int MaxScheduledSteps { get; set; } = 100_000;
+
+    /// <summary>
+    /// Saves the failing schedule in a folder named after the test below this
+    /// directory, which is relative to the working directory of the test process.
+    /// </summary>
+    public string? ReportDirectory { get; set; }
+
+    /// <summary>Path of a saved schedule to run instead of exploring.</summary>
+    public string? Replay { get; set; }
 }

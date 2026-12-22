@@ -1,0 +1,321 @@
+using System.Text.RegularExpressions;
+using Fray.Core;
+using Fray.Xunit;
+using Xunit;
+using Xunit.Abstractions;
+using Xunit.Sdk;
+
+namespace Fray.Tests;
+
+/// <summary>
+/// What xUnit gets to see from a <c>[FrayFact]</c>: a test that fails, or that
+/// could not check anything, must not pass. Runs the methods of
+/// <see cref="FrayFactTargets"/> through the real discovery and execution.
+/// </summary>
+public class FrayFactOutcomeTests
+{
+    [Theory]
+    [InlineData(nameof(FrayFactTargets.AsyncTask))]
+    [InlineData(nameof(FrayFactTargets.AsyncValueTask))]
+    [InlineData(nameof(FrayFactTargets.AsyncValueTaskWithResult))]
+    [InlineData(nameof(FrayFactTargets.AsyncVoid))]
+    [InlineData(nameof(FrayFactTargets.Iterator))]
+    [InlineData(nameof(FrayFactTargets.AsyncIterator))]
+    public async Task BodyThatMayReturnBeforeItIsDoneIsRejected(string target)
+    {
+        var failure = await Fails(target);
+
+        Assert.Equal(typeof(NotSupportedException).FullName, failure.ExceptionTypes[0]);
+    }
+
+    [Fact]
+    public async Task FailureNamesTheSeedThatFindsItAgain()
+    {
+        var failure = await Fails(nameof(FrayFactTargets.LostUpdate));
+
+        Assert.Equal(typeof(FrayBugFoundException).FullName, failure.ExceptionTypes[0]);
+        Assert.Contains("Lost update", failure.Messages[0]);
+        var headline = Regex.Match(failure.Messages[0], @"after (\d+) iteration\(s\) with Seed = (\d+):");
+        Assert.True(headline.Success, failure.Messages[0]);
+
+        var again = FrayTestRunner.Run(new FrayFactTargets().LostUpdate, new FrayConfiguration
+        {
+            Iterations = 500,
+            Seed = int.Parse(headline.Groups[2].Value),
+        });
+        Assert.NotNull(again.BugFound);
+        Assert.Equal(int.Parse(headline.Groups[1].Value), again.Iterations);
+    }
+
+    [Theory]
+    [InlineData(nameof(FrayFactTargets.EndlessLoop))]
+    [InlineData(nameof(FrayFactTargets.EndlessLoopInAThread))]
+    [InlineData(nameof(FrayFactTargets.EndlessLoopAfterALostUpdate))]
+    public async Task EndlessLoopFailsAndIsLocated(string target)
+    {
+        var failure = await Fails(target);
+
+        Assert.Equal(typeof(FrayBugFoundException).FullName, failure.ExceptionTypes[0]);
+        Assert.Equal(typeof(LivenessException).FullName, failure.ExceptionTypes[1]);
+        Assert.Contains($"{FrayFactTargets.StepLimit} scheduling steps", failure.Messages[0]);
+        Assert.Contains(target, failure.Messages[0]);
+    }
+
+    [Theory]
+    [InlineData(nameof(FrayFactTargets.StarvedSpinWait))]
+    [InlineData(nameof(FrayFactTargets.SpinWaitForASleepingThread))]
+    public async Task TestThatNeverGetsToItsEndFails(string target)
+    {
+        // These programs are correct, so no bug may be claimed. But whatever
+        // comes after the loop was never executed.
+        var failure = await Fails(target);
+
+        Assert.Equal(typeof(InvalidOperationException).FullName, failure.ExceptionTypes[0]);
+        Assert.Contains("None of the 3 iterations", failure.Messages[0]);
+    }
+
+    [Fact]
+    public async Task SingleCutOffIterationsAreOnlyMentioned()
+    {
+        var passed = await Passes(nameof(FrayFactTargets.SometimesStarvedSpinWait));
+
+        Assert.Contains("1 of 20 iterations", passed.Output);
+    }
+
+    [Fact]
+    public async Task SavedFailureCanBeReplayed()
+    {
+        try
+        {
+            var failure = await Fails(nameof(FrayFactTargets.SavesItsFailure));
+            Assert.Contains(Path.GetFullPath(FrayFactTargets.SavedFailure), failure.Messages[0]);
+
+            var replayed = await Fails(nameof(FrayFactTargets.ReplaysTheFailure));
+            Assert.Equal(typeof(FrayBugFoundException).FullName, replayed.ExceptionTypes[0]);
+            Assert.Contains("Always fails", replayed.Messages[0]);
+            Assert.DoesNotContain("did not follow", replayed.Messages[0]);
+
+            await Passes(nameof(FrayFactTargets.ReplaysFixedCode));
+
+            // Passing would claim that the recorded schedule is fine now.
+            foreach (var target in new[] { nameof(FrayFactTargets.ReplaysOtherCode), nameof(FrayFactTargets.ReplaysShorterCode) })
+            {
+                var diverged = await Fails(target);
+                Assert.Contains("did not follow the recorded schedule", diverged.Messages[0]);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(FrayFactTargets.Reports))
+            {
+                Directory.Delete(FrayFactTargets.Reports, recursive: true);
+            }
+        }
+    }
+
+    private static async Task<ITestFailed> Fails(string target)
+    {
+        var result = await Run(target);
+        return Assert.IsAssignableFrom<ITestFailed>(result);
+    }
+
+    private static async Task<ITestPassed> Passes(string target)
+    {
+        var result = await Run(target);
+        Assert.True(result is ITestPassed, (result as ITestFailed)?.Messages[0]);
+        return (ITestPassed)result;
+    }
+
+    private static async Task<ITestResultMessage> Run(string target)
+    {
+        var type = Reflector.Wrap(typeof(FrayFactTargets));
+        var testClass = new TestClass(new TestCollection(new TestAssembly(type.Assembly), null, "targets"), type);
+        var testMethod = new TestMethod(testClass, type.GetMethod(target, includePrivateMethod: false));
+        var attribute = testMethod.Method.GetCustomAttributes(typeof(FrayFactAttribute)).Single();
+        var discovered = new FrayFactDiscoverer(new NullMessageSink())
+            .Discover(new DefaultOptions(), testMethod, attribute)
+            .Single();
+        // Some runners hand over discovered tests in serialized form.
+        var testCase = SerializationHelper.Deserialize<IXunitTestCase>(SerializationHelper.Serialize(discovered));
+
+        using var results = new ResultRecorder();
+        await testCase.RunAsync(new NullMessageSink(), results, Array.Empty<object>(),
+            new ExceptionAggregator(), new CancellationTokenSource());
+        return Assert.Single(results.Messages);
+    }
+
+    private sealed class DefaultOptions : ITestFrameworkDiscoveryOptions
+    {
+        public TValue GetValue<TValue>(string name) => default!;
+
+        public void SetValue<TValue>(string name, TValue value) { }
+    }
+
+    private sealed class ResultRecorder : IMessageBus
+    {
+        public List<ITestResultMessage> Messages { get; } = new();
+
+        public bool QueueMessage(IMessageSinkMessage message)
+        {
+            if (message is ITestResultMessage result)
+            {
+                Messages.Add(result);
+            }
+            return true;
+        }
+
+        public void Dispose() { }
+    }
+}
+
+#pragma warning disable xUnit1000 // Internal, so that xUnit does not run these tests on its own.
+#pragma warning disable xUnit1028 // Unsupported return types are the point.
+#pragma warning disable CS1998 // Some bodies do not need to await anything.
+internal class FrayFactTargets
+{
+    public const int StepLimit = 300;
+
+    // Relative to the working directory of the test process.
+    public const string Reports = "frayfact-reports";
+    public const string SavedFailure = Reports + "/Fray.Tests.FrayFactTargets." + nameof(SavesItsFailure) + "/recording_0";
+
+    [FrayFact(Iterations = 1)]
+    public async Task AsyncTask()
+    {
+        await Task.Yield();
+        Fail();
+    }
+
+    [FrayFact(Iterations = 1)]
+    public async ValueTask AsyncValueTask()
+    {
+        await Task.Yield();
+        Fail();
+    }
+
+    [FrayFact(Iterations = 1)]
+    public async ValueTask<int> AsyncValueTaskWithResult()
+    {
+        Fail();
+        return 1;
+    }
+
+    [FrayFact(Iterations = 1)]
+    public async void AsyncVoid()
+    {
+        await Task.Yield();
+        Fail();
+    }
+
+    [FrayFact(Iterations = 1)]
+    public IEnumerable<int> Iterator()
+    {
+        Fail();
+        yield return 1;
+    }
+
+    [FrayFact(Iterations = 1)]
+    public async IAsyncEnumerable<int> AsyncIterator()
+    {
+        Fail();
+        yield return 1;
+    }
+
+    [FrayFact(Iterations = 500)]
+    public void LostUpdate()
+    {
+        var count = IncrementTwice(out var threads);
+        threads.ForEach(t => t.Join());
+        if (count.Value != 2)
+        {
+            throw new InvalidOperationException("Lost update.");
+        }
+    }
+
+    [FrayFact(Iterations = 3, MaxScheduledSteps = StepLimit)]
+    public void EndlessLoop()
+    {
+        while (true)
+        {
+            FrayThread.Yield();
+        }
+    }
+
+    [FrayFact(Iterations = 3, MaxScheduledSteps = StepLimit)]
+    public void EndlessLoopInAThread() => FrayThread.StartNew(() =>
+    {
+        while (true)
+        {
+            FrayThread.Yield();
+        }
+    }).Join();
+
+    [FrayFact(Iterations = 200, Seed = 1, MaxScheduledSteps = StepLimit)]
+    public void EndlessLoopAfterALostUpdate()
+    {
+        var count = IncrementTwice(out _);
+        while (count.Value != 2)
+        {
+            FrayThread.Yield();
+        }
+    }
+
+    [FrayFact(Iterations = 3, MaxScheduledSteps = StepLimit, Scheduler = SchedulerKind.Fifo)]
+    public void StarvedSpinWait() => SpinUntilSetByAnotherThread(prepare: () => { });
+
+    // This seed starves the other thread in the first iteration only.
+    [FrayFact(Iterations = 20, Seed = 3, MaxScheduledSteps = StepLimit, Scheduler = SchedulerKind.Pct)]
+    public void SometimesStarvedSpinWait() => SpinUntilSetByAnotherThread(prepare: () => { });
+
+    [FrayFact(Iterations = 3, MaxScheduledSteps = StepLimit)]
+    public void SpinWaitForASleepingThread() => SpinUntilSetByAnotherThread(prepare: () => FrayThread.Sleep(1));
+
+    [FrayFact(Iterations = 1, ReportDirectory = Reports)]
+    public void SavesItsFailure()
+    {
+        LostUpdateIsIgnored();
+        throw new InvalidOperationException("Always fails.");
+    }
+
+    [FrayFact(Replay = SavedFailure)]
+    public void ReplaysTheFailure() => SavesItsFailure();
+
+    [FrayFact(Replay = SavedFailure)]
+    public void ReplaysFixedCode() => LostUpdateIsIgnored();
+
+    [FrayFact(Replay = SavedFailure)]
+    public void ReplaysOtherCode() => EndlessLoopInAThread();
+
+    [FrayFact(Replay = SavedFailure)]
+    public void ReplaysShorterCode() { }
+
+    private static void LostUpdateIsIgnored()
+    {
+        IncrementTwice(out var threads);
+        threads.ForEach(t => t.Join());
+    }
+
+    private static FrayShared<int> IncrementTwice(out List<FrayThread> threads)
+    {
+        var count = new FrayShared<int>(0);
+        void Increment() => count.Value = count.Value + 1;
+        threads = new List<FrayThread> { FrayThread.StartNew(Increment), FrayThread.StartNew(Increment) };
+        return count;
+    }
+
+    private static void SpinUntilSetByAnotherThread(Action prepare)
+    {
+        var done = new FrayShared<bool>(false);
+        FrayThread.StartNew(() =>
+        {
+            prepare();
+            done.Value = true;
+        });
+        while (!done.Value)
+        {
+            FrayThread.Yield();
+        }
+    }
+
+    private static void Fail() => throw new InvalidOperationException("Must not go unnoticed.");
+}

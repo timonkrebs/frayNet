@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using Xunit.Abstractions;
 using Xunit.Sdk;
@@ -20,9 +21,7 @@ public class FrayFactDiscoverer : IXunitTestCaseDiscoverer
             discoveryOptions.MethodDisplayOrDefault(),
             discoveryOptions.MethodDisplayOptionsOrDefault(),
             testMethod,
-            factAttribute.GetNamedArgument<int>(nameof(FrayFactAttribute.Iterations)),
-            factAttribute.GetNamedArgument<int>(nameof(FrayFactAttribute.Seed)),
-            factAttribute.GetNamedArgument<SchedulerKind>(nameof(FrayFactAttribute.Scheduler)));
+            factAttribute);
     }
 }
 
@@ -31,19 +30,24 @@ public class FrayTestCase : XunitTestCase
     private int _iterations;
     private int _seed;
     private SchedulerKind _scheduler;
+    private int _maxScheduledSteps;
+    private string? _reportDirectory;
+    private string? _replay;
 
     [EditorBrowsable(EditorBrowsableState.Never)]
     [Obsolete("Called by the de-serializer; should only be called by deriving classes for de-serialization purposes")]
     public FrayTestCase() { }
 
     public FrayTestCase(IMessageSink diagnosticMessageSink, TestMethodDisplay defaultMethodDisplay,
-        TestMethodDisplayOptions defaultMethodDisplayOptions, ITestMethod testMethod,
-        int iterations, int seed, SchedulerKind scheduler)
+        TestMethodDisplayOptions defaultMethodDisplayOptions, ITestMethod testMethod, IAttributeInfo factAttribute)
         : base(diagnosticMessageSink, defaultMethodDisplay, defaultMethodDisplayOptions, testMethod)
     {
-        _iterations = iterations;
-        _seed = seed;
-        _scheduler = scheduler;
+        _iterations = factAttribute.GetNamedArgument<int>(nameof(FrayFactAttribute.Iterations));
+        _seed = factAttribute.GetNamedArgument<int>(nameof(FrayFactAttribute.Seed));
+        _scheduler = factAttribute.GetNamedArgument<SchedulerKind>(nameof(FrayFactAttribute.Scheduler));
+        _maxScheduledSteps = factAttribute.GetNamedArgument<int>(nameof(FrayFactAttribute.MaxScheduledSteps));
+        _reportDirectory = factAttribute.GetNamedArgument<string?>(nameof(FrayFactAttribute.ReportDirectory));
+        _replay = factAttribute.GetNamedArgument<string?>(nameof(FrayFactAttribute.Replay));
     }
 
     public override void Serialize(IXunitSerializationInfo data)
@@ -52,6 +56,9 @@ public class FrayTestCase : XunitTestCase
         data.AddValue("FrayIterations", _iterations);
         data.AddValue("FraySeed", _seed);
         data.AddValue("FrayScheduler", (int)_scheduler);
+        data.AddValue("FrayMaxScheduledSteps", _maxScheduledSteps);
+        data.AddValue("FrayReportDirectory", _reportDirectory);
+        data.AddValue("FrayReplay", _replay);
     }
 
     public override void Deserialize(IXunitSerializationInfo data)
@@ -60,99 +67,114 @@ public class FrayTestCase : XunitTestCase
         _iterations = data.GetValue<int>("FrayIterations");
         _seed = data.GetValue<int>("FraySeed");
         _scheduler = (SchedulerKind)data.GetValue<int>("FrayScheduler");
+        _maxScheduledSteps = data.GetValue<int>("FrayMaxScheduledSteps");
+        _reportDirectory = data.GetValue<string?>("FrayReportDirectory");
+        _replay = data.GetValue<string?>("FrayReplay");
     }
 
     public override Task<RunSummary> RunAsync(IMessageSink diagnosticMessageSink, IMessageBus messageBus,
         object[] constructorArguments, ExceptionAggregator aggregator,
         CancellationTokenSource cancellationTokenSource) =>
         new FrayTestCaseRunner(this, DisplayName, SkipReason, constructorArguments, TestMethodArguments,
-            messageBus, aggregator, cancellationTokenSource, _iterations, _seed, _scheduler).RunAsync();
+            messageBus, aggregator, cancellationTokenSource, CreateConfiguration()).RunAsync();
+
+    private FrayConfiguration CreateConfiguration() => new()
+    {
+        Iterations = _iterations,
+        Seed = _seed == FrayFactAttribute.NoSeed ? null : _seed,
+        Scheduler = _scheduler,
+        MaxScheduledSteps = _maxScheduledSteps,
+        ReportLivelocks = _scheduler == SchedulerKind.Random,
+        // Tests may share a directory without overwriting each other's reports.
+        ReportDirectory = _reportDirectory == null
+            ? null
+            : Path.Combine(_reportDirectory, $"{TestMethod.TestClass.Class.Name}.{TestMethod.Method.Name}"),
+        ReplayFrom = _replay,
+    };
 }
 
 public class FrayTestCaseRunner : XunitTestCaseRunner
 {
-    private readonly int _iterations;
-    private readonly int _seed;
-    private readonly SchedulerKind _scheduler;
+    private readonly FrayConfiguration _configuration;
 
     public FrayTestCaseRunner(IXunitTestCase testCase, string displayName, string? skipReason,
         object[] constructorArguments, object[] testMethodArguments, IMessageBus messageBus,
         ExceptionAggregator aggregator, CancellationTokenSource cancellationTokenSource,
-        int iterations, int seed, SchedulerKind scheduler)
+        FrayConfiguration configuration)
         : base(testCase, displayName, skipReason, constructorArguments, testMethodArguments, messageBus,
             aggregator, cancellationTokenSource)
     {
-        _iterations = iterations;
-        _seed = seed;
-        _scheduler = scheduler;
+        _configuration = configuration;
     }
 
     protected override Task<RunSummary> RunTestAsync() =>
         new FrayXunitTestRunner(new XunitTest(TestCase, DisplayName), MessageBus, TestClass,
             ConstructorArguments, TestMethod, TestMethodArguments, SkipReason, BeforeAfterAttributes,
-            new ExceptionAggregator(Aggregator), CancellationTokenSource,
-            _iterations, _seed, _scheduler).RunAsync();
+            new ExceptionAggregator(Aggregator), CancellationTokenSource, _configuration).RunAsync();
 }
 
 public class FrayXunitTestRunner : XunitTestRunner
 {
-    private readonly int _iterations;
-    private readonly int _seed;
-    private readonly SchedulerKind _scheduler;
+    private readonly FrayConfiguration _configuration;
+    private string? _note;
 
     public FrayXunitTestRunner(ITest test, IMessageBus messageBus, Type testClass,
         object[] constructorArguments, MethodInfo testMethod, object[] testMethodArguments,
         string? skipReason, IReadOnlyList<BeforeAfterTestAttribute> beforeAfterAttributes,
         ExceptionAggregator aggregator, CancellationTokenSource cancellationTokenSource,
-        int iterations, int seed, SchedulerKind scheduler)
+        FrayConfiguration configuration)
         : base(test, messageBus, testClass, constructorArguments, testMethod, testMethodArguments,
             skipReason, beforeAfterAttributes, aggregator, cancellationTokenSource)
     {
-        _iterations = iterations;
-        _seed = seed;
-        _scheduler = scheduler;
+        _configuration = configuration;
     }
 
-    protected override Task<decimal> InvokeTestMethodAsync(ExceptionAggregator aggregator) =>
-        new FrayTestInvoker(Test, MessageBus, TestClass, ConstructorArguments, TestMethod,
-            TestMethodArguments, BeforeAfterAttributes, aggregator, CancellationTokenSource,
-            _iterations, _seed, _scheduler).RunAsync();
+    protected override async Task<Tuple<decimal, string>> InvokeTestAsync(ExceptionAggregator aggregator)
+    {
+        var (executionTime, output) = await base.InvokeTestAsync(aggregator);
+        return Tuple.Create(executionTime, output + _note);
+    }
+
+    protected override async Task<decimal> InvokeTestMethodAsync(ExceptionAggregator aggregator)
+    {
+        var invoker = new FrayTestInvoker(Test, MessageBus, TestClass, ConstructorArguments, TestMethod,
+            TestMethodArguments, BeforeAfterAttributes, aggregator, CancellationTokenSource, _configuration);
+        var executionTime = await invoker.RunAsync();
+        _note = invoker.Note;
+        return executionTime;
+    }
 }
 
 public class FrayTestInvoker : XunitTestInvoker
 {
-    private readonly int _iterations;
-    private readonly int _seed;
-    private readonly SchedulerKind _scheduler;
+    private readonly FrayConfiguration _configuration;
 
     public FrayTestInvoker(ITest test, IMessageBus messageBus, Type testClass,
         object[] constructorArguments, MethodInfo testMethod, object[] testMethodArguments,
         IReadOnlyList<BeforeAfterTestAttribute> beforeAfterAttributes, ExceptionAggregator aggregator,
         CancellationTokenSource cancellationTokenSource,
-        int iterations, int seed, SchedulerKind scheduler)
+        FrayConfiguration configuration)
         : base(test, messageBus, testClass, constructorArguments, testMethod, testMethodArguments,
             beforeAfterAttributes, aggregator, cancellationTokenSource)
     {
-        _iterations = iterations;
-        _seed = seed;
-        _scheduler = scheduler;
+        _configuration = configuration;
     }
+
+    /// <summary>Something worth knowing about a test that passed; shown in its output.</summary>
+    internal string? Note { get; private set; }
 
     protected override object? CallTestMethod(object testClassInstance)
     {
-        if (typeof(Task).IsAssignableFrom(TestMethod.ReturnType))
+        // Async methods and iterators return before they are done, so what they
+        // do after that would go unnoticed. That includes any type that can be
+        // awaited, hence no list of unsupported types.
+        if (TestMethod.ReturnType != typeof(void) || TestMethod.IsDefined(typeof(AsyncStateMachineAttribute)))
         {
             throw new NotSupportedException(
-                "[FrayFact] does not support async test methods; use a synchronous test " +
+                "[FrayFact] only supports synchronous test methods that return void. Use a synchronous test " +
                 "body (it may start controlled async work and Wait for it).");
         }
 
-        var configuration = new FrayConfiguration
-        {
-            Iterations = _iterations,
-            Seed = _seed == FrayFactAttribute.NoSeed ? null : _seed,
-            Scheduler = _scheduler,
-        };
         var result = FrayTestRunner.Run(() =>
         {
             try
@@ -163,8 +185,29 @@ public class FrayTestInvoker : XunitTestInvoker
             {
                 ExceptionDispatchInfo.Capture(e.InnerException).Throw();
             }
-        }, configuration);
+        }, _configuration);
+
         result.ThrowIfBugFound();
+        if (result.ReplayDivergence != null)
+        {
+            throw new InvalidOperationException(
+                "The replay did not follow the recorded schedule, so it cannot tell whether the bug is gone: " +
+                result.ReplayDivergence);
+        }
+        if (result.AbortedIterations == result.Iterations)
+        {
+            throw new InvalidOperationException(
+                $"None of the {result.Iterations} iterations finished within {_configuration.MaxScheduledSteps} " +
+                "scheduling steps, so the test checked nothing beyond that point. Typical causes are a loop that " +
+                "runs until a timeout or a Sleep of another thread elapses (which only happens once no other " +
+                "thread can run), a spin-wait that never sees the other thread run (use the Random scheduler), " +
+                "or a test that needs a higher MaxScheduledSteps.");
+        }
+        if (result.AbortedIterations > 0)
+        {
+            Note = $"Fray cut off {result.AbortedIterations} of {result.Iterations} iterations after " +
+                   $"{_configuration.MaxScheduledSteps} scheduling steps.\n";
+        }
         return null;
     }
 }
