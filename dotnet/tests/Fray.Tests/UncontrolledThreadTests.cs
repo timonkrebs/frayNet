@@ -1,3 +1,4 @@
+using System.Runtime.Loader;
 using Fray.Core;
 using Xunit;
 
@@ -81,6 +82,22 @@ public class UncontrolledThreadTests : IClassFixture<RewrittenAssemblyFixture>
         Assert.DoesNotContain(Path.GetFileName(_fixture.Assembly.Location), names);
         Assert.DoesNotContain("Fray.dll", names);
         Assert.DoesNotContain("Fray.Xunit.dll", names);
+    }
+
+    [Fact]
+    public void AssemblyWhoseDirectoryIsGoneDoesNotHideTheFinding()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // Loaded assemblies cannot be deleted there.
+        }
+        var directory = Directory.CreateTempSubdirectory("fray-gone-").FullName;
+        var path = Path.Combine(directory, "Fray.TargetCode.dll");
+        File.Copy(_fixture.Assembly.Location, path);
+        new AssemblyLoadContext("gone").LoadFromAssemblyPath(path);
+        Directory.Delete(directory, recursive: true);
+
+        Assert.IsType<UncontrolledThreadException>(FrayTestRunner.Run(UsePlainThread).BugFound);
     }
 
     [Fact]

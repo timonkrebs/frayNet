@@ -82,25 +82,41 @@ public static class AssemblyRewriter
         };
     }
 
+    /// <summary>The assemblies in <paramref name="directory"/> that were built from source, unlike packages.</summary>
+    public static IReadOnlyList<string> FindOwnAssemblies(string directory) =>
+        OwnAssemblies.In(directory).Where(IsManaged).Order().ToArray();
+
     /// <summary>
     /// The assemblies used by the one at <paramref name="path"/> that were built
-    /// from source as well (their symbols are next to them) but have not been
-    /// rewritten. Fray does not see their threads, locks and fields.
+    /// from source as well but have not been rewritten. Fray does not see their
+    /// threads, locks and fields.
     /// </summary>
     public static IReadOnlyList<string> FindForgottenReferences(string path)
     {
         using var assembly = AssemblyFile.Read(path);
         var directory = Path.GetDirectoryName(Path.GetFullPath(path))!;
         return assembly.MainModule.AssemblyReferences
-            .Where(reference => reference.Name is not ("Fray" or "Fray.Xunit" or "Fray.Rewriter"))
             .Select(reference => Path.Combine(directory, reference.Name + ".dll"))
-            .Where(file => File.Exists(file) && File.Exists(Path.ChangeExtension(file, ".pdb")))
+            .Where(OwnAssemblies.In(directory).Contains)
             .Where(file =>
             {
                 using var reference = AssemblyFile.Read(file);
                 return !IsRewritten(reference);
             })
             .ToArray();
+    }
+
+    private static bool IsManaged(string file)
+    {
+        try
+        {
+            System.Reflection.AssemblyName.GetAssemblyName(file);
+            return true;
+        }
+        catch (BadImageFormatException)
+        {
+            return false;
+        }
     }
 
     private static void RequireRewritable(AssemblyDefinition assembly, string path)

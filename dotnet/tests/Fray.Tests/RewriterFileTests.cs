@@ -1,4 +1,5 @@
 using System.Runtime.Loader;
+using System.Text.RegularExpressions;
 using Fray.Rewriter;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
@@ -12,7 +13,17 @@ public sealed class RewriterFileTests : IDisposable
     private readonly string _directory =
         Directory.CreateTempSubdirectory("fray-rewriter-files-").FullName;
 
-    public void Dispose() => Directory.Delete(_directory, recursive: true);
+    public void Dispose()
+    {
+        try
+        {
+            Directory.Delete(_directory, recursive: true);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // Windows does not delete assemblies that are loaded.
+        }
+    }
 
     /// <summary>Copies the plain target assembly and its symbols into the test's directory.</summary>
     private string CopyTarget()
@@ -235,6 +246,55 @@ public sealed class RewriterFileTests : IDisposable
             RunCommand("--in-place", library).Output);
 
         Assert.DoesNotContain("FRAY003", RunCommand("--in-place", library, dependency).Output);
+    }
+
+    [Fact]
+    public void CommandRewritesTheOwnAssembliesOfADirectory()
+    {
+        var (library, dependency) = CreateLibraryWithDependency();
+        var directory = Path.GetDirectoryName(library)!;
+        string PathOf(string file) => Path.Combine(directory, file);
+        File.Copy(dependency, PathOf("Package.dll"));
+        File.Copy(typeof(FrayRuntime).Assembly.Location, PathOf("Fray.dll"));
+        File.WriteAllText(PathOf("Native.dll"), "not a .NET assembly");
+
+        // So far, everything looks like a package.
+        var (exitCode, _, error) = RunCommand("--in-place", directory);
+        Assert.Equal(1, exitCode);
+        Assert.Contains("contains no assembly that was built from source", error);
+
+        File.WriteAllText(PathOf("Library.pdb"), "");
+        File.WriteAllText(PathOf("Fray.pdb"), "");
+        File.WriteAllText(PathOf("Native.pdb"), "");
+        File.WriteAllText(PathOf("Other.deps.json"), "{}");
+        File.WriteAllText(PathOf("Library.deps.json"), """
+            {
+              "targets": {
+                ".NETCoreApp,Version=v8.0": {
+                  "Dependency/1.0.0": { "runtime": { "Dependency.dll": {} } },
+                  "Package/1.0.0": { "runtime": { "Package.dll": {} } },
+                  "WithoutAssembly/1.0.0": {}
+                }
+              },
+              "libraries": {
+                "Dependency/1.0.0": { "type": "project" },
+                "Package/1.0.0": { "type": "package" },
+                "WithoutAssembly/1.0.0": { "type": "project" }
+              }
+            }
+            """);
+        Assert.Contains("FRAY003: Dependency.dll is used here", RunCommand("--in-place", library).Output);
+
+        (exitCode, var output, error) = RunCommand("--in-place", directory, dependency);
+        Assert.Equal("", error);
+        Assert.Equal(0, exitCode);
+        Assert.Contains($"Rewrote {dependency}", output);
+        Assert.DoesNotContain($"{dependency} has already been rewritten", output);
+        Assert.Contains($"{library} has already been rewritten", output);
+        Assert.DoesNotContain("Package.dll", output);
+        Assert.DoesNotContain("FRAY003", output);
+
+        Assert.Contains("only be rewritten with --in-place", RunCommand(directory).Error);
     }
 
     [Theory]

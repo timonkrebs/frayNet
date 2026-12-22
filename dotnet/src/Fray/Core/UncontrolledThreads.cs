@@ -43,17 +43,26 @@ internal sealed class UncontrolledThreads
     /// <summary>Why Fray may not control something, with the assemblies that were probably forgotten.</summary>
     public static string RewritingHint()
     {
-        var hint = "Fray controls plain threads, tasks and locks only in assemblies that were rewritten with " +
-                   "fray-rewrite, which also warns about calls that it cannot control.\n";
-        var forgotten = AppDomain.CurrentDomain.GetAssemblies().Where(IsForgotten)
+        var forgotten = AppDomain.CurrentDomain.GetAssemblies()
+            .Where(assembly => !assembly.IsDynamic && assembly.Location.Length > 0)
+            .GroupBy(assembly => Path.GetDirectoryName(assembly.Location)!)
+            .SelectMany(directory =>
+            {
+                try
+                {
+                    var own = OwnAssemblies.In(directory.Key);
+                    return directory.Where(assembly => own.Contains(assembly.Location));
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    // Such as a temporary directory that has been deleted since.
+                    return Enumerable.Empty<System.Reflection.Assembly>();
+                }
+            })
+            .Where(assembly => !assembly.IsDefined(typeof(FrayRewrittenAttribute), inherit: false))
             .Select(assembly => Path.GetFileName(assembly.Location)).Distinct().Order().ToList();
-        return forgotten.Count == 0 ? hint : $"{hint}Not rewritten: {string.Join(", ", forgotten)}\n";
+        return "Fray controls plain threads, tasks and locks only in assemblies that were rewritten with " +
+               "fray-rewrite, which also warns about calls that it cannot control.\n" +
+               (forgotten.Count == 0 ? "" : $"Not rewritten: {string.Join(", ", forgotten)}\n");
     }
-
-    /// <summary>Assemblies without symbols next to them are taken for packages, like fray-rewrite does.</summary>
-    private static bool IsForgotten(System.Reflection.Assembly assembly) =>
-        !assembly.IsDynamic && assembly.Location.Length > 0 &&
-        assembly.GetName().Name is not ("Fray" or "Fray.Xunit" or "Fray.Rewriter") &&
-        File.Exists(Path.ChangeExtension(assembly.Location, ".pdb")) &&
-        !assembly.IsDefined(typeof(FrayRewrittenAttribute), inherit: false);
 }

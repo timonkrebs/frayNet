@@ -7,11 +7,12 @@ namespace Fray.Rewriter;
 public static class RewriterCommand
 {
     private const string Usage = """
-        Usage: fray-rewrite <assembly.dll>... [options]
+        Usage: fray-rewrite <assembly.dll or directory>... [options]
 
         Redirects threads, locks, tasks and field accesses of the assemblies to Fray,
         so that plain .NET code can be tested. The rewritten assemblies need Fray.dll
-        next to them at run time.
+        next to them at run time. A directory stands for all assemblies in it that
+        were built from source, but not for packages.
 
           --in-place         Replace the assemblies themselves. Use this for the copies
                              in the output directory of the test project.
@@ -86,6 +87,21 @@ public static class RewriterCommand
         {
             return Fail("--in-place and --output exclude each other.");
         }
+        foreach (var directory in inputs.Where(Directory.Exists).ToArray())
+        {
+            if (!inPlace)
+            {
+                return Fail("A directory can only be rewritten with --in-place.");
+            }
+            var assemblies = AssemblyRewriter.FindOwnAssemblies(directory);
+            if (assemblies.Count == 0)
+            {
+                return Fail($"{directory} contains no assembly that was built from source: no project in a .deps.json " +
+                    "file and none with symbols (.pdb) next to it. Name the assemblies instead.");
+            }
+            inputs.Remove(directory);
+            inputs.AddRange(assemblies);
+        }
         if (inputs.Count > 1 && (outputPath ?? name) != null)
         {
             return Fail("--output and --name can only be used with a single assembly.");
@@ -93,7 +109,7 @@ public static class RewriterCommand
 
         var exitCode = 0;
         var rewritten = new List<string>();
-        foreach (var input in inputs)
+        foreach (var input in inputs.DistinctBy(Path.GetFullPath))
         {
             try
             {

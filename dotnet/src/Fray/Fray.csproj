@@ -9,4 +9,8 @@
     <Description>Deterministic concurrency testing for .NET: a controlled scheduler explores thread interleavings (Random/PCT/POS/SURW), finds races, deadlocks and liveness violations, and replays failing schedules exactly. C# port of the Fray framework for the JVM.</Description>
   </PropertyGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="Fray.Rewriter" />
+  </ItemGroup>
+
 </Project>
