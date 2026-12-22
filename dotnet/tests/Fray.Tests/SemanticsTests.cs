@@ -177,6 +177,30 @@ public class SemanticsTests
     // -----------------------------------------------------------------
 
     [Fact]
+    public void ReaderCannotUpgradeToWriter()
+    {
+        static void Body()
+        {
+            var rwLock = new FrayReaderWriterLock();
+            rwLock.EnterReadLock();
+            Assert.Throws<LockRecursionException>(rwLock.EnterWriteLock);
+            rwLock.ExitReadLock();
+
+            // The rejected attempt left nothing behind.
+            rwLock.EnterWriteLock();
+            rwLock.EnterWriteLock();
+            rwLock.ExitWriteLock();
+            rwLock.ExitWriteLock();
+        }
+
+        // The real ReaderWriterLockSlim sets the standard.
+        Body();
+        var result = FrayTestRunner.Run(Body, new FrayConfiguration { Iterations = 1 });
+
+        Assert.True(result.BugFound == null, result.ErrorReport);
+    }
+
+    [Fact]
     public void UnlockWithoutHoldingIsReported()
     {
         var result = FrayTestRunner.Run(() => new FrayLock().Unlock(),

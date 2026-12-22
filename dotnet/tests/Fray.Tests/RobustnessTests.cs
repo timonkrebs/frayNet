@@ -46,6 +46,53 @@ public class RobustnessTests
         Assert.Equal(3, result.Iterations);
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-5)]
+    public void RunWithoutIterationsIsRejected(int iterations)
+    {
+        // It would pass without ever executing the test body.
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            FrayTestRunner.Run(() => { }, new FrayConfiguration { Iterations = iterations }));
+    }
+
+    [Fact]
+    public void NestedRunIsRejectedInsteadOfHanging()
+    {
+        var result = FrayTestRunner.Run(() => FrayTestRunner.Run(() => { }),
+            new FrayConfiguration { Iterations = 1, IterationTimeoutMs = 10_000 });
+
+        Assert.IsType<InvalidOperationException>(result.BugFound);
+    }
+
+    [Fact]
+    public void SecondStartIsRejectedAndLeavesTheThreadUsable()
+    {
+        var result = FrayTestRunner.Run(() =>
+        {
+            var neverSignaled = new FrayCountdownEvent(1);
+            var thread = FrayThread.StartNew(() =>
+            {
+                try
+                {
+                    neverSignaled.Wait();
+                }
+                catch (ThreadInterruptedException)
+                {
+                    // Expected: the only way out.
+                }
+            });
+
+            Assert.Throws<ThreadStateException>(thread.Start);
+
+            // Must still reach the thread that was started first.
+            thread.Interrupt();
+            thread.Join();
+        }, new FrayConfiguration { Iterations = 50, Seed = 1 });
+
+        Assert.True(result.BugFound == null, result.ErrorReport);
+    }
+
     [Fact]
     public void StepLimitIsNotReportedAsTheExceptionItLeadsTo()
     {

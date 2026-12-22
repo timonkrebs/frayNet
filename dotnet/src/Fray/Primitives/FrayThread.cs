@@ -38,8 +38,10 @@ public sealed class FrayThread
     public void Start()
     {
         var runContext = FrayRuntime.ControlledContext();
-        if (runContext == null)
+        var alreadyStarted = !_thread.ThreadState.HasFlag(ThreadState.Unstarted);
+        if (runContext == null || alreadyStarted)
         {
+            // A second start throws here, before it could register the thread again.
             _thread.Start();
             return;
         }

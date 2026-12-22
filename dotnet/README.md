@@ -204,10 +204,13 @@ racing operations are identified by their call sites, and
 event/pair states the exploration reached — useful for judging whether more
 iterations still find new behavior.
 
-One deliberate semantic difference from the JVM implementation: monitor
-acquisition (`Monitor.Enter`, the C# `lock` statement, `FrayMonitor.Enter`)
-is modeled as *interruptible*, because .NET's `Monitor.Enter` responds to
-`Thread.Interrupt` — unlike Java's `synchronized`.
+Two deliberate semantic differences from the JVM implementation follow .NET.
+Monitor acquisition (`Monitor.Enter`, the C# `lock` statement,
+`FrayMonitor.Enter`) is modeled as *interruptible*, because .NET's
+`Monitor.Enter` responds to `Thread.Interrupt` — unlike Java's `synchronized`.
+And a thread that holds only the read lock of a `FrayReaderWriterLock` gets a
+`LockRecursionException` when it asks for the write lock, as with
+`ReaderWriterLockSlim`.
 
 The suite checks both directions: seeded explorations *find*
 known bugs (lost updates, ABBA deadlocks, lost wakeups, `if`-instead-of-

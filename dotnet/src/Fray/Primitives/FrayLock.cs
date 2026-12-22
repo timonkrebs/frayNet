@@ -48,6 +48,11 @@ public sealed class FrayLock
 
     public bool TryLock(int millisecondsTimeout)
     {
+        if (millisecondsTimeout == Timeout.Infinite)
+        {
+            LockInterruptibly();
+            return true;
+        }
         var runContext = FrayRuntime.ControlledContext();
         if (runContext == null)
         {

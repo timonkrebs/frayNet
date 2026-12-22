@@ -39,6 +39,11 @@ public sealed class FrayCountdownEvent
     /// <summary>Blocks until the count reaches zero; false when the timeout elapsed first.</summary>
     public bool Wait(int millisecondsTimeout)
     {
+        if (millisecondsTimeout == Timeout.Infinite)
+        {
+            Wait();
+            return true;
+        }
         var runContext = FrayRuntime.ControlledContext();
         if (runContext == null)
         {

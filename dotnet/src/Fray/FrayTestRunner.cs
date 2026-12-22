@@ -75,6 +75,16 @@ public static class FrayTestRunner
 
     public static FrayResult Run(Action body, FrayConfiguration config)
     {
+        if (!config.IsReplay)
+        {
+            // Without any iteration, every test would pass.
+            ArgumentOutOfRangeException.ThrowIfLessThan(config.Iterations, 1);
+        }
+        if (FrayRuntime.IsControlled)
+        {
+            // The enclosing run holds the gate until this thread is done.
+            throw new InvalidOperationException("A Fray run cannot be started from within another Fray run.");
+        }
         lock (Gate)
         {
             // SURW samples by racing-operation call site, so it needs the

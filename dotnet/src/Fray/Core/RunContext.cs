@@ -60,8 +60,15 @@ public sealed class RunContext
     /// <summary>The execution's clock: virtual when configured, else wall time.</summary>
     internal long NowMs => UseVirtualClock ? _virtualNowMs : Environment.TickCount64;
 
-    internal long DeadlineFor(int millisecondsTimeout) =>
-        millisecondsTimeout < 0 ? BlockedOperation.NotTimed : NowMs + millisecondsTimeout;
+    /// <summary>
+    /// When a timeout that starts now elapses; <see cref="BlockedOperation.NotTimed"/>
+    /// for <see cref="Timeout.Infinite"/>. Rejects other negative values like the BCL does.
+    /// </summary>
+    internal long DeadlineFor(long millisecondsTimeout)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(millisecondsTimeout, Timeout.Infinite);
+        return millisecondsTimeout == Timeout.Infinite ? BlockedOperation.NotTimed : NowMs + millisecondsTimeout;
+    }
 
     public RunContext(FrayConfiguration config, IScheduler scheduler, IRandomness randomness, IReadOnlyList<IScheduleObserver> observers)
     {
@@ -295,21 +302,24 @@ public sealed class RunContext
         ScheduleNextOperation(true);
     }
 
-    public void ThreadSleep(long milliseconds)
+    public void ThreadSleep(long milliseconds) => SleepUntil(DeadlineFor(milliseconds));
+
+    /// <summary>Sleeps until the clock reaches <paramref name="deadline"/>, forever if it is NotTimed.</summary>
+    internal void SleepUntil(long deadline)
     {
         var context = CurrentThread();
         context.CheckInterrupt();
-        if (Config.SleepAsYield)
+        // An infinite sleep must not return, so it cannot be modeled as a yield.
+        if (Config.SleepAsYield && deadline != BlockedOperation.NotTimed)
         {
             context.State = FrayThreadState.Runnable;
-            ScheduleNextOperation(true);
         }
         else
         {
-            context.PendingOperation = new SleepBlocked(context, NowMs + milliseconds);
+            context.PendingOperation = new SleepBlocked(context, deadline);
             context.State = FrayThreadState.Blocked;
-            ScheduleNextOperation(true);
         }
+        ScheduleNextOperation(true);
         context.CheckInterrupt();
     }
 
@@ -557,9 +567,21 @@ public sealed class RunContext
         return (pair.Item1, pair.Item2);
     }
 
-    public void RwLockLock(object rwLock, bool isWrite) =>
-        LockImpl(GetRwLockContext(rwLock, isWrite), rwLock, shouldBlock: true, canInterrupt: false,
+    public void RwLockLock(object rwLock, bool isWrite)
+    {
+        var context = CurrentThread();
+        var (read, write) = GetRwLockContexts(rwLock);
+        if (isWrite && read.IsHeldBy(context) && !write.IsHeldBy(context))
+        {
+            // As in .NET: two readers upgrading at the same time would wait
+            // for each other forever.
+            throw new LockRecursionException(
+                "The write lock cannot be acquired while the current thread holds the read lock. " +
+                "Release the read lock first.");
+        }
+        LockImpl(isWrite ? write : read, rwLock, shouldBlock: true, canInterrupt: false,
             blockedUntil: BlockedOperation.NotTimed, shouldRetry: false);
+    }
 
     public void RwLockUnlock(object rwLock, bool isWrite)
     {

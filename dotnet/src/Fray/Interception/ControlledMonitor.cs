@@ -58,6 +58,11 @@ public static class ControlledMonitor
 
     public static bool TryEnter(object obj, int millisecondsTimeout)
     {
+        if (millisecondsTimeout == Timeout.Infinite)
+        {
+            Enter(obj);
+            return true;
+        }
         var runContext = FrayRuntime.ControlledContext();
         if (runContext == null)
         {

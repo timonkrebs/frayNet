@@ -82,7 +82,10 @@ public sealed class ReadLockContext : LockContext
     }
 
     public override bool IsLockHolder(ThreadContext thread) =>
-        WriteLockContext.IsLockHolderInternal(thread) || LockHolders.Contains(thread.Index);
+        WriteLockContext.IsHeldBy(thread) || IsHeldBy(thread);
+
+    /// <summary>Whether the thread holds this side of the lock.</summary>
+    internal bool IsHeldBy(ThreadContext thread) => LockHolders.Contains(thread.Index);
 
     public override bool UnblockThread(ThreadContext thread, InterruptionType type)
     {
@@ -182,9 +185,10 @@ public sealed class WriteLockContext : LockContext
     }
 
     public override bool IsLockHolder(ThreadContext thread) =>
-        IsLockHolderInternal(thread) || ReadLockContext.LockHolders.Contains(thread.Index);
+        IsHeldBy(thread) || ReadLockContext.IsHeldBy(thread);
 
-    internal bool IsLockHolderInternal(ThreadContext thread) => _lockHolder == thread;
+    /// <summary>Whether the thread holds this side of the lock.</summary>
+    internal bool IsHeldBy(ThreadContext thread) => _lockHolder == thread;
 
     public override bool UnblockThread(ThreadContext thread, InterruptionType type)
     {

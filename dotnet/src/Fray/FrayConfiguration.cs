@@ -28,7 +28,7 @@ public enum SchedulerKind
 /// </summary>
 public sealed class FrayConfiguration
 {
-    /// <summary>Maximum number of schedules to explore.</summary>
+    /// <summary>Maximum number of schedules to explore, at least 1.</summary>
     public int Iterations { get; set; } = 100;
 
     public SchedulerKind Scheduler { get; set; } = SchedulerKind.Random;
@@ -45,7 +45,10 @@ public sealed class FrayConfiguration
     /// <summary>Do not treat unhandled exceptions in controlled threads as bugs.</summary>
     public bool IgnoreUnhandledExceptions { get; set; }
 
-    /// <summary>Model <see cref="FrayThread.Sleep"/> as a yield instead of a timed block.</summary>
+    /// <summary>
+    /// Model <see cref="FrayThread.Sleep"/> as a yield instead of a timed block.
+    /// Infinite sleeps still block.
+    /// </summary>
     public bool SleepAsYield { get; set; }
 
     /// <summary>

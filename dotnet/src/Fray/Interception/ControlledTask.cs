@@ -20,10 +20,10 @@ public static class ControlledTask
         public volatile bool Completed;
         public Exception? Exception;
 
-        // Set for tasks created by Delay: the completion deadline instead of
-        // a carrier thread.
-        public long DelayDeadline = -1;
-        public bool IsDelay => DelayDeadline >= 0;
+        // Set for tasks created by Delay, which have no carrier thread: when
+        // the delay elapses, or NotTimed if it never does.
+        public long? DelayDeadline;
+        public bool IsDelay => DelayDeadline.HasValue;
     }
 
     private static readonly ConditionalWeakTable<Task, Entry> Entries = new();
@@ -61,7 +61,7 @@ public static class ControlledTask
         {
             if (entry.IsDelay)
             {
-                DelayJoin(runContext, entry);
+                DelayJoin(runContext, entry, BlockedOperation.NotTimed);
             }
             else
             {
@@ -170,16 +170,29 @@ public static class ControlledTask
         {
             return Task.Delay(millisecondsDelay);
         }
-        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var entry = new Entry
-        {
-            DelayDeadline = runContext.DeadlineFor(Math.Max(0, millisecondsDelay)),
-        };
-        Entries.Add(completion.Task, entry);
-        return completion.Task;
+        return DelayCore(runContext, millisecondsDelay);
     }
 
-    public static Task Delay(TimeSpan delay) => Delay((int)delay.TotalMilliseconds);
+    public static Task Delay(TimeSpan delay)
+    {
+        var runContext = FrayRuntime.ControlledContext();
+        if (runContext == null)
+        {
+            return Task.Delay(delay);
+        }
+        return DelayCore(runContext, (long)delay.TotalMilliseconds);
+    }
+
+    private static Task DelayCore(RunContext runContext, long millisecondsDelay)
+    {
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Entries.Add(completion.Task, new Entry
+        {
+            DelayDeadline = runContext.DeadlineFor(millisecondsDelay),
+            Completed = millisecondsDelay == 0,
+        });
+        return completion.Task;
+    }
 
     public static void Wait(Task task)
     {
@@ -226,8 +239,7 @@ public static class ControlledTask
     {
         if (entry.IsDelay)
         {
-            DelayJoin(runContext, entry);
-            return true;
+            return DelayJoin(runContext, entry, blockedUntil);
         }
         var completed = ControlledThreadLifecycle.Join(runContext, task, () => entry.Completed, blockedUntil);
         if (completed && entry.Exception != null)
@@ -237,17 +249,21 @@ public static class ControlledTask
         return completed;
     }
 
-    private static void DelayJoin(RunContext runContext, Entry entry)
+    /// <summary>
+    /// Waits for a delay to elapse, but not beyond <paramref name="blockedUntil"/>.
+    /// Returns whether the delay has elapsed.
+    /// </summary>
+    private static bool DelayJoin(RunContext runContext, Entry entry, long blockedUntil)
     {
         if (!entry.Completed)
         {
-            var remaining = entry.DelayDeadline - runContext.NowMs;
-            if (remaining > 0)
-            {
-                runContext.ThreadSleep(remaining);
-            }
-            entry.Completed = true;
+            var deadline = entry.DelayDeadline!.Value;
+            var elapsesInTime = deadline != BlockedOperation.NotTimed &&
+                (blockedUntil == BlockedOperation.NotTimed || deadline <= blockedUntil);
+            runContext.SleepUntil(elapsesInTime ? deadline : blockedUntil);
+            entry.Completed |= elapsesInTime;
         }
+        return entry.Completed;
     }
 
     public static TResult Result<TResult>(Task<TResult> task)
@@ -453,7 +469,8 @@ public static class ControlledTask
         }
         if (entry.IsDelay)
         {
-            if (!entry.Completed && runContext.NowMs >= entry.DelayDeadline)
+            if (!entry.Completed && entry.DelayDeadline != BlockedOperation.NotTimed &&
+                runContext.NowMs >= entry.DelayDeadline)
             {
                 entry.Completed = true;
             }
