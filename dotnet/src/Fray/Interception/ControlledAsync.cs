@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using Fray.Core;
 
 namespace Fray.Interception;
@@ -203,6 +204,12 @@ public static class ControlledAsync
 
     public static void SetException(ref AsyncVoidMethodBuilder builder, Exception exception)
     {
+        if (exception is TargetTerminateException)
+        {
+            // Fray is ending this thread. The caller has to end as well, or it
+            // could go on forever, for example in a loop that raises an event.
+            ExceptionDispatchInfo.Throw(exception);
+        }
         var runContext = FrayRuntime.ControlledContext();
         if (runContext == null)
         {
@@ -211,7 +218,7 @@ public static class ControlledAsync
         }
         // The real SetException rethrows on the thread pool and kills the
         // process; under control the exception is the finding itself.
-        runContext.ReportError(exception);
+        runContext.ReportUnhandled(exception);
     }
 
     // -----------------------------------------------------------------

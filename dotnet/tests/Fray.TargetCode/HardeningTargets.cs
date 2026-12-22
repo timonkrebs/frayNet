@@ -44,6 +44,39 @@ public static class HardeningTargets
         }
     }
 
+    /// <summary>
+    /// A background thread that keeps calling an async void event handler, also
+    /// when the caller is done.
+    /// </summary>
+    public static void EventHandlingThreadOutlivesTheTest()
+    {
+        var gate = new object();
+        var handled = 0;
+
+        async void OnEvent()
+        {
+            lock (gate)
+            {
+                handled++;
+            }
+            await Task.CompletedTask;
+        }
+
+        new Thread(() =>
+        {
+            while (true)
+            {
+                OnEvent();
+            }
+        })
+        { IsBackground = true }.Start();
+
+        lock (gate)
+        {
+            handled++;
+        }
+    }
+
     /// <summary>A background consumer that is still waiting for work when the caller is done.</summary>
     public static void BackgroundConsumerOutlivesTheTest()
     {

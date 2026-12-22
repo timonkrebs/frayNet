@@ -14,19 +14,28 @@ public sealed class RewrittenAssemblyFixture
     public Assembly Assembly { get; }
     public RewriteResult Result { get; }
 
+    /// <summary>Has fewer scheduling points: field accesses are not instrumented.</summary>
+    public Assembly CallsOnlyAssembly { get; }
+
     public RewrittenAssemblyFixture()
     {
-        var input = Path.Combine(AppContext.BaseDirectory, "Fray.TargetCode.dll");
+        Result = Rewrite("Fray.TargetCode.Rewritten", instrumentMemoryAccesses: true);
+        Assembly = Assembly.LoadFrom(Result.OutputPath);
+        CallsOnlyAssembly = Assembly.LoadFrom(
+            Rewrite("Fray.TargetCode.CallsOnly", instrumentMemoryAccesses: false).OutputPath);
+    }
+
+    private static RewriteResult Rewrite(string assemblyName, bool instrumentMemoryAccesses)
+    {
         var directory = Path.Combine(Path.GetTempPath(), $"fray-rewrite-{Guid.NewGuid():N}");
         Directory.CreateDirectory(directory);
-        var output = Path.Combine(directory, "Fray.TargetCode.Rewritten.dll");
-        Result = AssemblyRewriter.Rewrite(new RewriterOptions
+        return AssemblyRewriter.Rewrite(new RewriterOptions
         {
-            InputPath = input,
-            OutputPath = output,
-            NewAssemblyName = "Fray.TargetCode.Rewritten",
+            InputPath = Path.Combine(AppContext.BaseDirectory, "Fray.TargetCode.dll"),
+            OutputPath = Path.Combine(directory, $"{assemblyName}.dll"),
+            NewAssemblyName = assemblyName,
+            InstrumentMemoryAccesses = instrumentMemoryAccesses,
         });
-        Assembly = Assembly.LoadFrom(output);
     }
 }
 
@@ -38,11 +47,11 @@ public class RewriterTests : IClassFixture<RewrittenAssemblyFixture>
 
     private Action Target(string methodName) => Target("Fray.TargetCode.PlainTargets", methodName);
 
-    private Action Target(string typeName, string methodName)
-    {
-        var type = _fixture.Assembly.GetType(typeName)!;
-        return (Action)type.GetMethod(methodName)!.CreateDelegate(typeof(Action));
-    }
+    private Action Target(string typeName, string methodName) =>
+        Target(_fixture.Assembly, typeName, methodName);
+
+    private static Action Target(Assembly assembly, string typeName, string methodName) =>
+        (Action)assembly.GetType(typeName)!.GetMethod(methodName)!.CreateDelegate(typeof(Action));
 
     private Action TaskTarget(string methodName) => Target("Fray.TargetCode.TaskTargets", methodName);
 
@@ -387,13 +396,18 @@ public class RewriterTests : IClassFixture<RewrittenAssemblyFixture>
         Assert.True(result.BugFound == null, result.ErrorReport);
     }
 
-    [Fact]
-    public void PlainBackgroundConsumerMayOutliveTheTest()
+    [Theory]
+    [InlineData("BackgroundConsumerOutlivesTheTest", true)]
+    [InlineData("BackgroundConsumerOutlivesTheTest", false)]
+    [InlineData("EventHandlingThreadOutlivesTheTest", true)]
+    [InlineData("EventHandlingThreadOutlivesTheTest", false)]
+    public void PlainBackgroundThreadMayOutliveTheTest(string target, bool instrumentMemoryAccesses)
     {
+        var assembly = instrumentMemoryAccesses ? _fixture.Assembly : _fixture.CallsOnlyAssembly;
         for (var seed = 0; seed < 5; seed++)
         {
             var result = FrayTestRunner.Run(
-                Target("Fray.TargetCode.HardeningTargets", "BackgroundConsumerOutlivesTheTest"),
+                Target(assembly, "Fray.TargetCode.HardeningTargets", target),
                 new FrayConfiguration { Iterations = 100, Seed = seed, IterationTimeoutMs = 10_000 });
 
             Assert.True(result.BugFound == null, result.ErrorReport);
