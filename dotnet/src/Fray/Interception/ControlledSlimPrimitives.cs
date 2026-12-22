@@ -6,6 +6,7 @@ namespace Fray.Interception;
 /// real count on first controlled contact. <c>WaitAsync</c> is not redirected:
 /// awaiting its task fails fast like any uncontrolled task.
 /// </summary>
+[Replaces(typeof(SemaphoreSlim))]
 public static class ControlledSemaphoreSlim
 {
     public static void Wait(SemaphoreSlim semaphore)
@@ -45,7 +46,7 @@ public static class ControlledSemaphoreSlim
         return previousCount;
     }
 
-    public static int CurrentCount(SemaphoreSlim semaphore)
+    public static int GetCurrentCount(SemaphoreSlim semaphore)
     {
         var runContext = FrayRuntime.ControlledContext();
         if (runContext == null)
@@ -61,6 +62,7 @@ public static class ControlledSemaphoreSlim
 /// rewriter. The model state is created from the instance's real
 /// <c>IsSet</c> on first controlled contact.
 /// </summary>
+[Replaces(typeof(ManualResetEventSlim))]
 public static class ControlledManualResetEventSlim
 {
     public static void Wait(ManualResetEventSlim resetEvent)
@@ -106,7 +108,7 @@ public static class ControlledManualResetEventSlim
         runContext.EventReset(resetEvent, resetEvent.IsSet);
     }
 
-    public static bool IsSet(ManualResetEventSlim resetEvent)
+    public static bool GetIsSet(ManualResetEventSlim resetEvent)
     {
         var runContext = FrayRuntime.ControlledContext();
         if (runContext == null)

@@ -54,13 +54,12 @@ public static class AssemblyRewriter
         using var assembly = AssemblyFile.Read(options.InputPath);
         RequireRewritable(assembly, options.InputPath);
 
-        var redirects = BuildRedirectMap();
+        using var redirections = Redirections.For(options.InputPath);
         var alreadyRewritten = IsRewritten(assembly);
         var (redirected, instrumented) = alreadyRewritten
             ? (0, 0)
-            : Instrument(assembly, redirects, options.InstrumentMemoryAccesses);
-        var redirectedMembers = redirects.Keys.Select(signature => signature[..signature.IndexOf('(')]).ToHashSet();
-        var uncontrolledApis = new UncontrolledApiScanner(redirectedMembers).Scan(assembly.MainModule);
+            : Instrument(assembly, redirections, options.InstrumentMemoryAccesses);
+        var uncontrolledApis = new UncontrolledApiScanner(redirections).Scan(assembly.MainModule);
         if (options.NewAssemblyName != null)
         {
             assembly.Name.Name = options.NewAssemblyName;
@@ -137,7 +136,7 @@ public static class AssemblyRewriter
         assembly.CustomAttributes.Any(a => a.AttributeType.FullName == typeof(FrayRewrittenAttribute).FullName);
 
     private static (int Redirected, int Instrumented) Instrument(AssemblyDefinition assembly,
-        IReadOnlyDictionary<string, System.Reflection.MethodBase> redirects, bool instrumentMemory)
+        Redirections redirections, bool instrumentMemory)
     {
         var module = assembly.MainModule;
         var redirected = 0;
@@ -150,16 +149,16 @@ public static class AssemblyRewriter
                 {
                     continue;
                 }
-                ProcessMethod(method, module, redirects, instrumentMemory, ref redirected, ref instrumented);
+                ProcessMethod(method, module, redirections, instrumentMemory, ref redirected, ref instrumented);
                 if (method.IsConstructor && method.IsStatic)
                 {
-                    GuardStaticConstructor(method, module);
+                    GuardStaticConstructor(method, module, redirections);
                 }
             }
         }
         assembly.CustomAttributes.Add(new CustomAttribute(
-            module.ImportReference(typeof(FrayRewrittenAttribute).GetConstructor(Type.EmptyTypes))));
-        module.Mvid = RewrittenId(module.Mvid, instrumentMemory);
+            redirections.FindHelper(typeof(FrayRewrittenAttribute), ".ctor", module)));
+        module.Mvid = RewrittenId(module.Mvid, redirections.Id, instrumentMemory);
         return (redirected, instrumented);
     }
 
@@ -169,16 +168,15 @@ public static class AssemblyRewriter
     /// of its own, or tests would keep running the original unnoticed; rewriting
     /// the same input in the same way again yields the same id.
     /// </summary>
-    private static Guid RewrittenId(Guid original, bool instrumentMemory)
+    private static Guid RewrittenId(Guid original, Guid redirections, bool instrumentMemory)
     {
         var rewriter = typeof(AssemblyRewriter).Module.ModuleVersionId;
-        var hash = SHA256.HashData(Encoding.UTF8.GetBytes($"{original}/{rewriter}/{instrumentMemory}"));
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes($"{original}/{rewriter}/{redirections}/{instrumentMemory}"));
         return new Guid(hash.AsSpan(0, 16));
     }
 
-    private static void ProcessMethod(MethodDefinition method, ModuleDefinition module,
-        IReadOnlyDictionary<string, System.Reflection.MethodBase> redirects, bool instrumentMemory,
-        ref int redirected, ref int instrumented)
+    private static void ProcessMethod(MethodDefinition method, ModuleDefinition module, Redirections redirections,
+        bool instrumentMemory, ref int redirected, ref int instrumented)
     {
         var body = method.Body;
         body.SimplifyMacros();
@@ -191,9 +189,7 @@ public static class AssemblyRewriter
             {
                 continue;
             }
-            var redirection = redirects.TryGetValue(SignatureKey(target), out var shim)
-                ? module.ImportReference(shim)
-                : FindGenericRedirection(target, module);
+            var redirection = redirections.Find(target, module);
             if (redirection == null)
             {
                 continue;
@@ -220,7 +216,7 @@ public static class AssemblyRewriter
         {
             foreach (var instruction in body.Instructions.ToList())
             {
-                if (TryInstrumentFieldAccess(body, il, module, instruction))
+                if (TryInstrumentFieldAccess(body, il, module, redirections, instruction))
                 {
                     instrumented++;
                 }
@@ -234,14 +230,14 @@ public static class AssemblyRewriter
     /// Turns the body into <c>Enter(); try { body } finally { Leave(); }</c>
     /// (see <see cref="StaticConstructorHooks"/>).
     /// </summary>
-    private static void GuardStaticConstructor(MethodDefinition method, ModuleDefinition module)
+    private static void GuardStaticConstructor(MethodDefinition method, ModuleDefinition module, Redirections redirections)
     {
         var body = method.Body;
         body.SimplifyMacros();
         var il = body.GetILProcessor();
         var hooks = typeof(StaticConstructorHooks);
         var first = body.Instructions[0];
-        var leave = il.Create(OpCodes.Call, module.ImportReference(hooks.GetMethod(nameof(StaticConstructorHooks.Leave))));
+        var leave = il.Create(OpCodes.Call, redirections.FindHelper(hooks, nameof(StaticConstructorHooks.Leave), module));
         var end = il.Create(OpCodes.Ret);
         foreach (var instruction in body.Instructions.Where(i => i.OpCode.Code == Code.Ret))
         {
@@ -254,7 +250,7 @@ public static class AssemblyRewriter
             handler.HandlerEnd = leave;
         }
         il.InsertBefore(first,
-            il.Create(OpCodes.Call, module.ImportReference(hooks.GetMethod(nameof(StaticConstructorHooks.Enter)))));
+            il.Create(OpCodes.Call, redirections.FindHelper(hooks, nameof(StaticConstructorHooks.Enter), module)));
         il.Append(leave);
         il.Append(il.Create(OpCodes.Endfinally));
         il.Append(end);
@@ -268,192 +264,8 @@ public static class AssemblyRewriter
         body.OptimizeMacros();
     }
 
-    private static System.Reflection.MethodInfo ShimMethod(Type type, string name, int genericArity,
-        Func<System.Reflection.MethodInfo, bool>? filter = null) =>
-        type.GetMethods().Single(m =>
-            m.Name == name &&
-            m.GetGenericArguments().Length == genericArity &&
-            (filter == null || filter(m)));
-
-    /// <summary>
-    /// Redirects the generic Task/async members that the exact-signature map
-    /// cannot express. Shim generic arguments are the declaring type's
-    /// arguments followed by the call's own method arguments.
-    /// </summary>
-    private static MethodReference? FindGenericRedirection(MethodReference target, ModuleDefinition module)
-    {
-        var genericType = target.DeclaringType as GenericInstanceType;
-        var elementName = genericType?.ElementType.FullName ?? target.DeclaringType.FullName;
-        var genericCall = target as GenericInstanceMethod;
-
-        System.Reflection.MethodInfo? shim = null;
-        var genericArguments = new List<TypeReference>();
-
-        switch (elementName)
-        {
-            case "System.Threading.Tasks.Task`1"
-                when target.Name == "get_Result" && target.Parameters.Count == 0:
-                shim = ShimMethod(typeof(Interception.ControlledTask), nameof(Interception.ControlledTask.Result), 1);
-                genericArguments.Add(genericType!.GenericArguments[0]);
-                break;
-
-            // Task.Run<TResult>(Func<TResult>) — but not the Func<Task<TResult>>
-            // unwrapping overload (async lambdas are handled by the builder shims).
-            case "System.Threading.Tasks.Task"
-                when target.Name == "Run" &&
-                     genericCall is { GenericArguments.Count: 1 } &&
-                     genericCall.ElementMethod.Parameters.Count == 1 &&
-                     genericCall.ElementMethod.Parameters[0].ParameterType is GenericInstanceType funcType &&
-                     funcType.ElementType.FullName == "System.Func`1" &&
-                     funcType.GenericArguments[0] is GenericParameter:
-                shim = ShimMethod(typeof(Interception.ControlledTask), nameof(Interception.ControlledTask.Run), 1);
-                genericArguments.Add(genericCall.GenericArguments[0]);
-                break;
-
-            // Task.ContinueWith<TResult>(Func<Task, TResult>)
-            case "System.Threading.Tasks.Task"
-                when target.Name == "ContinueWith" &&
-                     genericCall is { GenericArguments.Count: 1 } &&
-                     genericCall.ElementMethod.Parameters.Count == 1:
-                shim = ShimMethod(typeof(Interception.ControlledTask), "ContinueWith", 1,
-                    m => m.GetParameters()[1].ParameterType.GetGenericTypeDefinition() == typeof(Func<,>));
-                genericArguments.Add(genericCall.GenericArguments[0]);
-                break;
-
-            // Task<T>.ContinueWith(Action<Task<T>>) and
-            // Task<T>.ContinueWith<TResult>(Func<Task<T>, TResult>)
-            case "System.Threading.Tasks.Task`1"
-                when target.Name == "ContinueWith" && target.Parameters.Count == 1:
-                if (genericCall == null)
-                {
-                    shim = ShimMethod(typeof(Interception.ControlledTask), "ContinueWith", 1,
-                        m => m.GetParameters()[1].ParameterType.GetGenericTypeDefinition() == typeof(Action<>));
-                    genericArguments.Add(genericType!.GenericArguments[0]);
-                }
-                else if (genericCall.GenericArguments.Count == 1)
-                {
-                    shim = ShimMethod(typeof(Interception.ControlledTask), "ContinueWith", 2);
-                    genericArguments.Add(genericType!.GenericArguments[0]);
-                    genericArguments.Add(genericCall.GenericArguments[0]);
-                }
-                break;
-
-            case "System.Runtime.CompilerServices.AsyncTaskMethodBuilder"
-                when target.Name is "AwaitUnsafeOnCompleted" or "AwaitOnCompleted" &&
-                     genericCall is { GenericArguments.Count: 2 }:
-                shim = ShimMethod(typeof(Interception.ControlledAsync), target.Name, 2,
-                    m => m.GetParameters()[0].ParameterType.FullName!.Contains("AsyncTaskMethodBuilder"));
-                genericArguments.AddRange(genericCall.GenericArguments);
-                break;
-
-            case "System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1":
-                if (target.Name is "AwaitUnsafeOnCompleted" or "AwaitOnCompleted" &&
-                    genericCall is { GenericArguments.Count: 2 })
-                {
-                    shim = ShimMethod(typeof(Interception.ControlledAsync), target.Name, 3);
-                    genericArguments.Add(genericType!.GenericArguments[0]);
-                    genericArguments.AddRange(genericCall.GenericArguments);
-                }
-                else if (target.Name == "get_Task" && target.Parameters.Count == 0)
-                {
-                    shim = ShimMethod(typeof(Interception.ControlledAsync), "GetTask", 1);
-                    genericArguments.Add(genericType!.GenericArguments[0]);
-                }
-                else if (target.Name == "SetResult" && target.Parameters.Count == 1)
-                {
-                    shim = ShimMethod(typeof(Interception.ControlledAsync), "SetResult", 1);
-                    genericArguments.Add(genericType!.GenericArguments[0]);
-                }
-                else if (target.Name == "SetException" && target.Parameters.Count == 1)
-                {
-                    shim = ShimMethod(typeof(Interception.ControlledAsync), "SetException", 1);
-                    genericArguments.Add(genericType!.GenericArguments[0]);
-                }
-                break;
-
-            case "System.Runtime.CompilerServices.AsyncValueTaskMethodBuilder"
-                when target.Name is "AwaitUnsafeOnCompleted" or "AwaitOnCompleted" &&
-                     genericCall is { GenericArguments.Count: 2 }:
-                shim = ShimMethod(typeof(Interception.ControlledValueTask), target.Name, 2);
-                genericArguments.AddRange(genericCall.GenericArguments);
-                break;
-
-            // async void suspensions fail fast under control.
-            case "System.Runtime.CompilerServices.AsyncVoidMethodBuilder"
-                when target.Name is "AwaitUnsafeOnCompleted" or "AwaitOnCompleted" &&
-                     genericCall is { GenericArguments.Count: 2 }:
-                shim = ShimMethod(typeof(Interception.ControlledAsync), target.Name, 2,
-                    m => m.GetParameters()[0].ParameterType.FullName!.Contains("AsyncVoidMethodBuilder"));
-                genericArguments.AddRange(genericCall.GenericArguments);
-                break;
-
-            case "System.Runtime.CompilerServices.AsyncValueTaskMethodBuilder`1":
-                if (target.Name is "AwaitUnsafeOnCompleted" or "AwaitOnCompleted" &&
-                    genericCall is { GenericArguments.Count: 2 })
-                {
-                    shim = ShimMethod(typeof(Interception.ControlledValueTask), target.Name, 3);
-                    genericArguments.Add(genericType!.GenericArguments[0]);
-                    genericArguments.AddRange(genericCall.GenericArguments);
-                }
-                else if (target.Name == "get_Task" && target.Parameters.Count == 0)
-                {
-                    shim = ShimMethod(typeof(Interception.ControlledValueTask), "GetTask", 1);
-                    genericArguments.Add(genericType!.GenericArguments[0]);
-                }
-                else if (target.Name == "SetResult" && target.Parameters.Count == 1)
-                {
-                    shim = ShimMethod(typeof(Interception.ControlledValueTask), "SetResult", 1);
-                    genericArguments.Add(genericType!.GenericArguments[0]);
-                }
-                else if (target.Name == "SetException" && target.Parameters.Count == 1)
-                {
-                    shim = ShimMethod(typeof(Interception.ControlledValueTask), "SetException", 1);
-                    genericArguments.Add(genericType!.GenericArguments[0]);
-                }
-                break;
-
-            case "System.Threading.Tasks.ValueTask`1"
-                when target.Name == "get_Result" && target.Parameters.Count == 0:
-                shim = ShimMethod(typeof(Interception.ControlledValueTask), "Result", 1);
-                genericArguments.Add(genericType!.GenericArguments[0]);
-                break;
-
-            case "System.Threading.Tasks.TaskCompletionSource`1":
-                if (target.Name == "get_Task" && target.Parameters.Count == 0)
-                {
-                    shim = ShimMethod(typeof(Interception.ControlledTask), "GetTask", 1);
-                    genericArguments.Add(genericType!.GenericArguments[0]);
-                }
-                else if (target.Name is "SetResult" or "TrySetResult" && target.Parameters.Count == 1)
-                {
-                    shim = ShimMethod(typeof(Interception.ControlledTask), target.Name, 1);
-                    genericArguments.Add(genericType!.GenericArguments[0]);
-                }
-                else if (target.Name is "SetException" or "TrySetException" &&
-                         target.Parameters.Count == 1 &&
-                         target.Parameters[0].ParameterType.FullName == "System.Exception")
-                {
-                    shim = ShimMethod(typeof(Interception.ControlledTask), target.Name, 1,
-                        m => m.GetParameters()[1].ParameterType == typeof(Exception));
-                    genericArguments.Add(genericType!.GenericArguments[0]);
-                }
-                break;
-        }
-
-        if (shim == null)
-        {
-            return null;
-        }
-        var redirection = new GenericInstanceMethod(module.ImportReference(shim));
-        foreach (var argument in genericArguments)
-        {
-            redirection.GenericArguments.Add(argument);
-        }
-        return redirection;
-    }
-
     private static bool TryInstrumentFieldAccess(MethodBody body, ILProcessor il, ModuleDefinition module,
-        Instruction instruction)
+        Redirections redirections, Instruction instruction)
     {
         var code = instruction.OpCode.Code;
         if (code is not (Code.Ldfld or Code.Stfld or Code.Ldsfld or Code.Stsfld))
@@ -500,7 +312,7 @@ public static class AssemblyRewriter
             case Code.Ldfld:
             {
                 // [obj] -> dup, push id, hook(obj, id) -> [obj]
-                var onFieldRead = module.ImportReference(typeof(MemoryHooks).GetMethod(nameof(MemoryHooks.OnFieldRead))!);
+                var onFieldRead = redirections.FindHelper(typeof(MemoryHooks), nameof(MemoryHooks.OnFieldRead), module);
                 hook = new List<Instruction>
                 {
                     il.Create(OpCodes.Dup),
@@ -512,7 +324,7 @@ public static class AssemblyRewriter
             case Code.Stfld:
             {
                 // [obj, value] -> stash value, dup obj, hook, restore value.
-                var onFieldWrite = module.ImportReference(typeof(MemoryHooks).GetMethod(nameof(MemoryHooks.OnFieldWrite))!);
+                var onFieldWrite = redirections.FindHelper(typeof(MemoryHooks), nameof(MemoryHooks.OnFieldWrite), module);
                 var temporary = new VariableDefinition(module.ImportReference(fieldReference.FieldType));
                 body.Variables.Add(temporary);
                 body.InitLocals = true;
@@ -528,7 +340,7 @@ public static class AssemblyRewriter
             }
             case Code.Ldsfld:
             {
-                var onStaticRead = module.ImportReference(typeof(MemoryHooks).GetMethod(nameof(MemoryHooks.OnStaticFieldRead))!);
+                var onStaticRead = redirections.FindHelper(typeof(MemoryHooks), nameof(MemoryHooks.OnStaticFieldRead), module);
                 hook = new List<Instruction>
                 {
                     il.Create(OpCodes.Ldc_I4, fieldId),
@@ -538,7 +350,7 @@ public static class AssemblyRewriter
             }
             default:
             {
-                var onStaticWrite = module.ImportReference(typeof(MemoryHooks).GetMethod(nameof(MemoryHooks.OnStaticFieldWrite))!);
+                var onStaticWrite = redirections.FindHelper(typeof(MemoryHooks), nameof(MemoryHooks.OnStaticFieldWrite), module);
                 hook = new List<Instruction>
                 {
                     il.Create(OpCodes.Ldc_I4, fieldId),
@@ -606,161 +418,5 @@ public static class AssemblyRewriter
                 handler.FilterStart = first;
             }
         }
-    }
-
-    private static string SignatureKey(MethodReference method) =>
-        $"{method.DeclaringType.FullName}::{method.Name}({string.Join(",", method.Parameters.Select(p => p.ParameterType.FullName))})";
-
-    private static string SignatureKey(System.Reflection.MethodBase method) =>
-        $"{method.DeclaringType!.FullName}::{method.Name}({string.Join(",", method.GetParameters().Select(p => CecilStyleName(p.ParameterType)))})";
-
-    /// <summary>
-    /// Renders a reflection type the way Cecil's <c>FullName</c> does —
-    /// notably generic instances as <c>Ns.Type`1&lt;Arg&gt;</c> instead of
-    /// reflection's assembly-qualified <c>Ns.Type`1[[Arg, Assembly, ...]]</c>.
-    /// </summary>
-    private static string CecilStyleName(Type type)
-    {
-        if (type.IsByRef)
-        {
-            return CecilStyleName(type.GetElementType()!) + "&";
-        }
-        if (type.IsArray)
-        {
-            return CecilStyleName(type.GetElementType()!) + "[]";
-        }
-        if (type.IsGenericType)
-        {
-            var arguments = string.Join(",", type.GetGenericArguments().Select(CecilStyleName));
-            return $"{type.GetGenericTypeDefinition().FullName}<{arguments}>";
-        }
-        return type.FullName!;
-    }
-
-    private static Dictionary<string, System.Reflection.MethodBase> BuildRedirectMap()
-    {
-        var map = new Dictionary<string, System.Reflection.MethodBase>();
-
-        void Redirect(System.Reflection.MethodBase? from, Type shimType, string shimName, Type[] shimParameters)
-        {
-            var shim = shimType.GetMethod(shimName, shimParameters)
-                ?? throw new InvalidOperationException($"Shim {shimType.Name}.{shimName} not found.");
-            map[SignatureKey(from ?? throw new InvalidOperationException("BCL method not found."))] = shim;
-        }
-
-        var obj = typeof(object);
-        var objRef = typeof(object).MakeByRefType();
-        var boolRef = typeof(bool).MakeByRefType();
-        var intRef = typeof(int).MakeByRefType();
-        var longRef = typeof(long).MakeByRefType();
-        var span = typeof(TimeSpan);
-        var monitor = typeof(Monitor);
-        var thread = typeof(Thread);
-        var interlocked = typeof(Interlocked);
-        var cm = typeof(ControlledMonitor);
-        var ct = typeof(ControlledThread);
-        var ci = typeof(ControlledInterlocked);
-
-        // Monitor (covers the C# `lock` statement pattern).
-        Redirect(monitor.GetMethod("Enter", new[] { obj }), cm, "Enter", new[] { obj });
-        Redirect(monitor.GetMethod("Enter", new[] { obj, boolRef }), cm, "Enter", new[] { obj, boolRef });
-        Redirect(monitor.GetMethod("Exit", new[] { obj }), cm, "Exit", new[] { obj });
-        Redirect(monitor.GetMethod("TryEnter", new[] { obj }), cm, "TryEnter", new[] { obj });
-        Redirect(monitor.GetMethod("TryEnter", new[] { obj, typeof(int) }), cm, "TryEnter", new[] { obj, typeof(int) });
-        Redirect(monitor.GetMethod("TryEnter", new[] { obj, span }), cm, "TryEnter", new[] { obj, span });
-        Redirect(monitor.GetMethod("TryEnter", new[] { obj, boolRef }), cm, "TryEnter", new[] { obj, boolRef });
-        Redirect(monitor.GetMethod("TryEnter", new[] { obj, typeof(int), boolRef }), cm, "TryEnter", new[] { obj, typeof(int), boolRef });
-        Redirect(monitor.GetMethod("Wait", new[] { obj }), cm, "Wait", new[] { obj });
-        Redirect(monitor.GetMethod("Wait", new[] { obj, typeof(int) }), cm, "Wait", new[] { obj, typeof(int) });
-        Redirect(monitor.GetMethod("Wait", new[] { obj, span }), cm, "Wait", new[] { obj, span });
-        Redirect(monitor.GetMethod("Pulse", new[] { obj }), cm, "Pulse", new[] { obj });
-        Redirect(monitor.GetMethod("PulseAll", new[] { obj }), cm, "PulseAll", new[] { obj });
-
-        // Thread constructors and lifecycle.
-        Redirect(thread.GetConstructor(new[] { typeof(ThreadStart) }), ct, "Create", new[] { typeof(ThreadStart) });
-        Redirect(thread.GetConstructor(new[] { typeof(ThreadStart), typeof(int) }), ct, "Create", new[] { typeof(ThreadStart), typeof(int) });
-        Redirect(thread.GetConstructor(new[] { typeof(ParameterizedThreadStart) }), ct, "Create", new[] { typeof(ParameterizedThreadStart) });
-        Redirect(thread.GetConstructor(new[] { typeof(ParameterizedThreadStart), typeof(int) }), ct, "Create", new[] { typeof(ParameterizedThreadStart), typeof(int) });
-        Redirect(thread.GetMethod("Start", Type.EmptyTypes), ct, "Start", new[] { thread });
-        Redirect(thread.GetMethod("Start", new[] { obj }), ct, "Start", new[] { thread, obj });
-        Redirect(thread.GetMethod("Join", Type.EmptyTypes), ct, "Join", new[] { thread });
-        Redirect(thread.GetMethod("Join", new[] { typeof(int) }), ct, "Join", new[] { thread, typeof(int) });
-        Redirect(thread.GetMethod("Interrupt", Type.EmptyTypes), ct, "Interrupt", new[] { thread });
-        Redirect(thread.GetMethod("Sleep", new[] { typeof(int) }), ct, "Sleep", new[] { typeof(int) });
-        Redirect(thread.GetMethod("Sleep", new[] { span }), ct, "Sleep", new[] { span });
-        Redirect(thread.GetMethod("Yield", Type.EmptyTypes), ct, "Yield", Type.EmptyTypes);
-
-        // Task-parallel subset (async/await stays real and fails fast on waits).
-        var task = typeof(System.Threading.Tasks.Task);
-        var cta = typeof(ControlledTask);
-        Redirect(task.GetMethod("Run", new[] { typeof(Action) }), cta, "Run", new[] { typeof(Action) });
-        Redirect(task.GetMethod("Wait", Type.EmptyTypes), cta, "Wait", new[] { task });
-        Redirect(task.GetMethod("Wait", new[] { typeof(int) }), cta, "Wait", new[] { task, typeof(int) });
-        Redirect(task.GetMethod("WaitAll", new[] { typeof(System.Threading.Tasks.Task[]) }), cta, "WaitAll", new[] { typeof(System.Threading.Tasks.Task[]) });
-        Redirect(task.GetProperty("IsCompleted")!.GetGetMethod(), cta, "IsCompleted", new[] { task });
-        Redirect(task.GetMethod("Delay", new[] { typeof(int) }), cta, "Delay", new[] { typeof(int) });
-        Redirect(task.GetMethod("Delay", new[] { span }), cta, "Delay", new[] { span });
-        Redirect(task.GetMethod("WhenAll", new[] { typeof(System.Threading.Tasks.Task[]) }), cta, "WhenAll", new[] { typeof(System.Threading.Tasks.Task[]) });
-        Redirect(task.GetMethod("WhenAll", new[] { typeof(IEnumerable<System.Threading.Tasks.Task>) }), cta, "WhenAll", new[] { typeof(IEnumerable<System.Threading.Tasks.Task>) });
-        Redirect(task.GetMethod("ContinueWith", new[] { typeof(Action<System.Threading.Tasks.Task>) }), cta, "ContinueWith", new[] { task, typeof(Action<System.Threading.Tasks.Task>) });
-
-        // Async machinery: instance calls on builder/awaiter struct addresses
-        // become static shim calls taking them by ref (same stack shape).
-        var asyncBuilder = typeof(System.Runtime.CompilerServices.AsyncTaskMethodBuilder);
-        var asyncBuilderRef = asyncBuilder.MakeByRefType();
-        var controlledAsync = typeof(ControlledAsync);
-        Redirect(asyncBuilder.GetProperty("Task")!.GetGetMethod(), controlledAsync, "GetTask", new[] { asyncBuilderRef });
-        Redirect(asyncBuilder.GetMethod("SetResult", Type.EmptyTypes), controlledAsync, "SetResult", new[] { asyncBuilderRef });
-        Redirect(asyncBuilder.GetMethod("SetException", new[] { typeof(Exception) }), controlledAsync, "SetException", new[] { asyncBuilderRef, typeof(Exception) });
-        var voidBuilder = typeof(System.Runtime.CompilerServices.AsyncVoidMethodBuilder);
-        Redirect(voidBuilder.GetMethod("SetException", new[] { typeof(Exception) }), controlledAsync, "SetException", new[] { voidBuilder.MakeByRefType(), typeof(Exception) });
-        var valueTaskBuilder = typeof(System.Runtime.CompilerServices.AsyncValueTaskMethodBuilder);
-        var valueTaskBuilderRef = valueTaskBuilder.MakeByRefType();
-        var controlledValueTask = typeof(ControlledValueTask);
-        Redirect(valueTaskBuilder.GetProperty("Task")!.GetGetMethod(), controlledValueTask, "GetTask", new[] { valueTaskBuilderRef });
-        Redirect(valueTaskBuilder.GetMethod("SetResult", Type.EmptyTypes), controlledValueTask, "SetResult", new[] { valueTaskBuilderRef });
-        Redirect(valueTaskBuilder.GetMethod("SetException", new[] { typeof(Exception) }), controlledValueTask, "SetException", new[] { valueTaskBuilderRef, typeof(Exception) });
-
-        // AsyncVoidMethodBuilder awaits fail fast under control (structural).
-        // SemaphoreSlim / ManualResetEventSlim (synchronous surface).
-        var semaphoreSlim = typeof(SemaphoreSlim);
-        var controlledSemaphoreSlim = typeof(ControlledSemaphoreSlim);
-        Redirect(semaphoreSlim.GetMethod("Wait", Type.EmptyTypes), controlledSemaphoreSlim, "Wait", new[] { semaphoreSlim });
-        Redirect(semaphoreSlim.GetMethod("Wait", new[] { typeof(int) }), controlledSemaphoreSlim, "Wait", new[] { semaphoreSlim, typeof(int) });
-        Redirect(semaphoreSlim.GetMethod("Release", Type.EmptyTypes), controlledSemaphoreSlim, "Release", new[] { semaphoreSlim });
-        Redirect(semaphoreSlim.GetMethod("Release", new[] { typeof(int) }), controlledSemaphoreSlim, "Release", new[] { semaphoreSlim, typeof(int) });
-        Redirect(semaphoreSlim.GetProperty("CurrentCount")!.GetGetMethod(), controlledSemaphoreSlim, "CurrentCount", new[] { semaphoreSlim });
-        var resetEvent = typeof(ManualResetEventSlim);
-        var controlledResetEvent = typeof(ControlledManualResetEventSlim);
-        Redirect(resetEvent.GetMethod("Wait", Type.EmptyTypes), controlledResetEvent, "Wait", new[] { resetEvent });
-        Redirect(resetEvent.GetMethod("Wait", new[] { typeof(int) }), controlledResetEvent, "Wait", new[] { resetEvent, typeof(int) });
-        Redirect(resetEvent.GetMethod("Set", Type.EmptyTypes), controlledResetEvent, "Set", new[] { resetEvent });
-        Redirect(resetEvent.GetMethod("Reset", Type.EmptyTypes), controlledResetEvent, "Reset", new[] { resetEvent });
-        Redirect(resetEvent.GetProperty("IsSet")!.GetGetMethod(), controlledResetEvent, "IsSet", new[] { resetEvent });
-
-        // TaskCompletionSource (the generic variant goes through the
-        // structural generic redirect).
-        var taskCompletionSource = typeof(System.Threading.Tasks.TaskCompletionSource);
-        Redirect(taskCompletionSource.GetProperty("Task")!.GetGetMethod(), cta, "GetTask", new[] { taskCompletionSource });
-        Redirect(taskCompletionSource.GetMethod("SetResult", Type.EmptyTypes), cta, "SetResult", new[] { taskCompletionSource });
-        Redirect(taskCompletionSource.GetMethod("TrySetResult", Type.EmptyTypes), cta, "TrySetResult", new[] { taskCompletionSource });
-        Redirect(taskCompletionSource.GetMethod("SetException", new[] { typeof(Exception) }), cta, "SetException", new[] { taskCompletionSource, typeof(Exception) });
-        Redirect(taskCompletionSource.GetMethod("TrySetException", new[] { typeof(Exception) }), cta, "TrySetException", new[] { taskCompletionSource, typeof(Exception) });
-
-        // Interlocked.
-        Redirect(interlocked.GetMethod("Increment", new[] { intRef }), ci, "Increment", new[] { intRef });
-        Redirect(interlocked.GetMethod("Increment", new[] { longRef }), ci, "Increment", new[] { longRef });
-        Redirect(interlocked.GetMethod("Decrement", new[] { intRef }), ci, "Decrement", new[] { intRef });
-        Redirect(interlocked.GetMethod("Decrement", new[] { longRef }), ci, "Decrement", new[] { longRef });
-        Redirect(interlocked.GetMethod("Add", new[] { intRef, typeof(int) }), ci, "Add", new[] { intRef, typeof(int) });
-        Redirect(interlocked.GetMethod("Add", new[] { longRef, typeof(long) }), ci, "Add", new[] { longRef, typeof(long) });
-        Redirect(interlocked.GetMethod("Exchange", new[] { intRef, typeof(int) }), ci, "Exchange", new[] { intRef, typeof(int) });
-        Redirect(interlocked.GetMethod("Exchange", new[] { longRef, typeof(long) }), ci, "Exchange", new[] { longRef, typeof(long) });
-        Redirect(interlocked.GetMethod("Exchange", new[] { objRef, obj }), ci, "Exchange", new[] { objRef, obj });
-        Redirect(interlocked.GetMethod("CompareExchange", new[] { intRef, typeof(int), typeof(int) }), ci, "CompareExchange", new[] { intRef, typeof(int), typeof(int) });
-        Redirect(interlocked.GetMethod("CompareExchange", new[] { longRef, typeof(long), typeof(long) }), ci, "CompareExchange", new[] { longRef, typeof(long), typeof(long) });
-        Redirect(interlocked.GetMethod("CompareExchange", new[] { objRef, obj, obj }), ci, "CompareExchange", new[] { objRef, obj, obj });
-
-        return map;
     }
 }

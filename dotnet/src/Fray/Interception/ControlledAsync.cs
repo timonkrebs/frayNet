@@ -20,6 +20,7 @@ namespace Fray.Interception;
 /// the exploration. Builder tasks are promise entries completed by
 /// <c>SetResult</c>/<c>SetException</c>.
 /// </summary>
+[Replaces(typeof(AsyncTaskMethodBuilder), typeof(AsyncTaskMethodBuilder<>), typeof(AsyncVoidMethodBuilder))]
 public static class ControlledAsync
 {
     // -----------------------------------------------------------------

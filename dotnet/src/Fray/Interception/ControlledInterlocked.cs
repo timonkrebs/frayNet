@@ -8,6 +8,7 @@ namespace Fray.Interception;
 /// The address of a <c>ref</c> argument cannot be hashed, so all interlocked
 /// operations conservatively share one race resource.
 /// </summary>
+[Replaces(typeof(Interlocked))]
 public static class ControlledInterlocked
 {
     private const int InterlockedResource = 0;

@@ -13,6 +13,7 @@ namespace Fray.Interception;
 /// rewritten <c>async</c> methods participate through promise entries
 /// (see <see cref="ControlledAsync"/>).
 /// </summary>
+[Replaces(typeof(Task), typeof(Task<>), typeof(TaskCompletionSource), typeof(TaskCompletionSource<>))]
 public static class ControlledTask
 {
     internal sealed class Entry
@@ -279,7 +280,7 @@ public static class ControlledTask
         return entry.Completed;
     }
 
-    public static TResult Result<TResult>(Task<TResult> task)
+    public static TResult GetResult<TResult>(Task<TResult> task)
     {
         // The completion source is resolved before the join wakes us up, so
         // accessing Result after the controlled wait never blocks.
@@ -473,7 +474,7 @@ public static class ControlledTask
         return completion.Task;
     }
 
-    public static bool IsCompleted(Task task)
+    public static bool GetIsCompleted(Task task)
     {
         var runContext = FrayRuntime.ControlledContext();
         if (runContext == null || !Entries.TryGetValue(task, out var entry))

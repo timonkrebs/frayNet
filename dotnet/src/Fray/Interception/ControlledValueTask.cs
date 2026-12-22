@@ -15,6 +15,7 @@ namespace Fray.Interception;
 /// <c>async Task</c> methods. Outside a Fray run the allocation-free fast
 /// path is untouched.
 /// </summary>
+[Replaces(typeof(AsyncValueTaskMethodBuilder), typeof(AsyncValueTaskMethodBuilder<>), typeof(ValueTask<>))]
 public static class ControlledValueTask
 {
     // -----------------------------------------------------------------
@@ -179,7 +180,7 @@ public static class ControlledValueTask
     // ValueTask<TResult> observation
     // -----------------------------------------------------------------
 
-    public static TResult Result<TResult>(ref ValueTask<TResult> valueTask)
+    public static TResult GetResult<TResult>(ref ValueTask<TResult> valueTask)
     {
         var runContext = FrayRuntime.ControlledContext();
         if (runContext == null || valueTask.IsCompleted)

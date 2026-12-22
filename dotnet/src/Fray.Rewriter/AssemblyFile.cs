@@ -41,8 +41,10 @@ internal static class AssemblyFile
             resolver.RemoveSearchDirectory(directory);
         }
         resolver.AddSearchDirectory(Path.GetDirectoryName(Path.GetFullPath(path)));
+        // Newer versions contain everything of the older ones, so they go first.
         var frameworks = Path.GetFullPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "..", ".."));
-        foreach (var directory in Directory.GetDirectories(frameworks).SelectMany(Directory.GetDirectories))
+        foreach (var directory in Directory.GetDirectories(frameworks).SelectMany(Directory.GetDirectories)
+            .OrderByDescending(VersionOf))
         {
             resolver.AddSearchDirectory(directory);
         }
@@ -56,6 +58,10 @@ internal static class AssemblyFile
             ThrowIfSymbolsAreNotMatching = false,
         });
     }
+
+    /// <summary>Of a framework directory such as <c>10.0.1</c> or <c>11.0.0-preview.1</c>.</summary>
+    private static Version? VersionOf(string directory) =>
+        Version.TryParse(Path.GetFileName(directory).Split('-')[0], out var version) ? version : null;
 
     /// <summary>
     /// Writes to a temporary directory first and then replaces

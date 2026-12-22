@@ -12,6 +12,7 @@ namespace Fray.Interception;
 /// <c>thread.Start()</c> become static calls taking the thread as the first
 /// argument. Threads started outside a Fray run behave like plain threads.
 /// </summary>
+[Replaces(typeof(Thread))]
 public static class ControlledThread
 {
     private sealed class Entry

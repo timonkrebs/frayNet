@@ -1,0 +1,182 @@
+using System.Reflection;
+using Fray.Rewriter;
+using Mono.Cecil;
+using Mono.Cecil.Cil;
+using Xunit;
+using MethodAttributes = Mono.Cecil.MethodAttributes;
+using TypeAttributes = Mono.Cecil.TypeAttributes;
+
+namespace Fray.Tests;
+
+/// <summary>Which calls the rewriter redirects, and where to.</summary>
+public sealed class RedirectionTests : IDisposable
+{
+    private readonly string _directory = Directory.CreateTempSubdirectory("fray-redirections-").FullName;
+
+    public void Dispose() => Directory.Delete(_directory, recursive: true);
+
+    private static bool IsReplacement(CustomAttributeData attribute) =>
+        attribute.AttributeType.FullName == "Fray.Interception.ReplacesAttribute";
+
+    /// <summary>
+    /// A replacement that does not match any .NET method is never used, and
+    /// nobody would notice.
+    /// </summary>
+    [Fact]
+    public void EveryReplacementIsUsed()
+    {
+        var replacements = typeof(FrayRuntime).Assembly.GetTypes()
+            .Where(type => type.GetCustomAttributesData().Any(IsReplacement)).ToArray();
+        var replaced = replacements
+            .Select(type => type.GetCustomAttributesData().Single(IsReplacement).ConstructorArguments[0].Value)
+            .SelectMany(types => (IEnumerable<CustomAttributeTypedArgument>)types!)
+            .Select(type => (Type)type.Value!);
+
+        var result = Rewrite((module, il) =>
+        {
+            foreach (var type in replaced)
+            {
+                var closed = type.IsGenericTypeDefinition ? type.MakeGenericType(typeof(string)) : type;
+                foreach (var member in closed.GetMembers(BindingFlags.Public | BindingFlags.Static |
+                    BindingFlags.Instance | BindingFlags.DeclaredOnly).OfType<MethodBase>())
+                {
+                    var reference = module.ImportReference(member);
+                    if (member.IsGenericMethodDefinition)
+                    {
+                        var instance = new GenericInstanceMethod(reference);
+                        for (var i = 0; i < reference.GenericParameters.Count; i++)
+                        {
+                            instance.GenericArguments.Add(module.TypeSystem.String);
+                        }
+                        reference = instance;
+                    }
+                    il.Emit(member.IsConstructor ? OpCodes.Newobj : OpCodes.Call, reference);
+                }
+            }
+        });
+
+        using var fray = AssemblyDefinition.ReadAssembly(typeof(FrayRuntime).Assembly.Location);
+        var used = CallsOf(result).Where(call => call.DeclaringType.Namespace == "Fray.Interception")
+            .Select(call => fray.MainModule.MetadataResolver.Resolve(call).FullName).ToHashSet();
+        var unused = replacements.SelectMany(type => fray.MainModule.GetType(type.FullName).Methods)
+            .Where(method => method.IsPublic && !used.Contains(method.FullName))
+            .Select(method => method.FullName);
+        Assert.Equal(Array.Empty<string>(), unused);
+    }
+
+    /// <summary>
+    /// Libraries for several versions of .NET bring types of newer versions
+    /// along, under the original name.
+    /// </summary>
+    [Fact]
+    public void LeavesTypesAloneThatTheAssemblyDeclaresItself()
+    {
+        var result = Rewrite((module, il) =>
+        {
+            var monitor = new TypeDefinition("System.Threading", "Monitor", TypeAttributes.Class,
+                module.TypeSystem.Object);
+            var exit = new MethodDefinition("Exit", MethodAttributes.Public | MethodAttributes.Static,
+                module.TypeSystem.Void);
+            exit.Parameters.Add(new ParameterDefinition(module.TypeSystem.Object));
+            exit.Body.GetILProcessor().Emit(OpCodes.Ret);
+            monitor.Methods.Add(exit);
+            module.Types.Add(monitor);
+
+            il.Emit(OpCodes.Ldnull);
+            il.Emit(OpCodes.Call, exit);
+            il.Emit(OpCodes.Ldnull);
+            il.Emit(OpCodes.Call, module.ImportReference(typeof(Monitor).GetMethod("Exit")));
+        });
+
+        Assert.Equal(new[] { "System.Threading.Monitor", "Fray.Interception.ControlledMonitor" },
+            CallsOf(result).Select(call => call.DeclaringType.FullName));
+    }
+
+    /// <summary>
+    /// The tool may run on a newer version of .NET than the tests, where
+    /// typeof(Thread) is a type that the tests do not have.
+    /// </summary>
+    [Fact]
+    public void TheResultDoesNotDependOnTheRuntimeOfTheTool()
+    {
+        var input = Path.Combine(AppContext.BaseDirectory, "Fray.TargetCode.dll");
+        var output = Path.Combine(_directory, "Rewritten.dll");
+        AssemblyRewriter.Rewrite(new RewriterOptions { InputPath = input, OutputPath = output });
+
+        using var assembly = AssemblyDefinition.ReadAssembly(output);
+        Assert.DoesNotContain(typeof(object).Assembly.GetName().Name,
+            assembly.MainModule.AssemblyReferences.Select(reference => reference.Name));
+    }
+
+    /// <summary>That is the one the tests use. It can support more types than the one of the tool.</summary>
+    [Fact]
+    public void UsesTheReplacementsInTheFrayNextToTheAssembly()
+    {
+        var input = Path.Combine(_directory, "Fray.TargetCode.dll");
+        var output = Path.Combine(_directory, "Rewritten.dll");
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "Fray.TargetCode.dll"), input);
+        IEnumerable<string> UncontrolledMembers() => AssemblyRewriter
+            .Rewrite(new RewriterOptions { InputPath = input, OutputPath = output })
+            .UncontrolledApis.SelectMany(api => api.Members);
+        Guid IdOfResult()
+        {
+            using var result = AssemblyDefinition.ReadAssembly(output);
+            return result.MainModule.Mvid;
+        }
+        void WriteFray(Action<ModuleDefinition> change)
+        {
+            using var fray = AssemblyDefinition.ReadAssembly(typeof(FrayRuntime).Assembly.Location);
+            change(fray.MainModule);
+            fray.MainModule.Mvid = Guid.NewGuid(); // Like a new build.
+            fray.Write(Path.Combine(_directory, "Fray.dll"));
+        }
+
+        Assert.DoesNotContain("Increment", UncontrolledMembers());
+        var id = IdOfResult();
+
+        WriteFray(module => module.Types.Remove(module.GetType("Fray.Interception.ControlledInterlocked")));
+        Assert.Contains("Increment", UncontrolledMembers());
+        // The runtime takes files with the same id for the same assembly.
+        Assert.NotEqual(id, IdOfResult());
+
+        WriteFray(module =>
+        {
+            foreach (var type in module.Types)
+            {
+                type.CustomAttributes.Clear();
+            }
+        });
+        Assert.Contains("Use the same version of all Fray packages",
+            Assert.Throws<RewriteException>(UncontrolledMembers).Message);
+    }
+
+    /// <summary>Creates an assembly with a single method and rewrites it.</summary>
+    private string Rewrite(Action<ModuleDefinition, ILProcessor> writeBody)
+    {
+        var input = Path.Combine(_directory, "Input.dll");
+        using (var assembly = AssemblyDefinition.CreateAssembly(
+            new AssemblyNameDefinition("Input", new Version(1, 0)), "Input", ModuleKind.Dll))
+        {
+            var module = assembly.MainModule;
+            var type = new TypeDefinition("", "Type", TypeAttributes.Public, module.TypeSystem.Object);
+            module.Types.Add(type);
+            var method = new MethodDefinition("Method", MethodAttributes.Public | MethodAttributes.Static,
+                module.TypeSystem.Void);
+            type.Methods.Add(method);
+            var il = method.Body.GetILProcessor();
+            writeBody(module, il);
+            il.Emit(OpCodes.Ret);
+            assembly.Write(input);
+        }
+        var output = Path.Combine(_directory, "Output.dll");
+        AssemblyRewriter.Rewrite(new RewriterOptions { InputPath = input, OutputPath = output });
+        return output;
+    }
+
+    private static MethodReference[] CallsOf(string path)
+    {
+        using var assembly = AssemblyDefinition.ReadAssembly(path);
+        return assembly.MainModule.GetType("Type").Methods.Single().Body.Instructions
+            .Select(instruction => instruction.Operand).OfType<MethodReference>().ToArray();
+    }
+}

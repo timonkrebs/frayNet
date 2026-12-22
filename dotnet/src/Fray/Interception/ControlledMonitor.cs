@@ -8,6 +8,7 @@ namespace Fray.Interception;
 /// the C# <c>lock</c> pattern, which compiles to
 /// <c>Monitor.Enter(object, ref bool)</c> / <c>Monitor.Exit(object)</c>).
 /// </summary>
+[Replaces(typeof(Monitor))]
 public static class ControlledMonitor
 {
     public static void Enter(object obj)

@@ -125,11 +125,10 @@ internal sealed class UncontrolledApiScanner
 
     private sealed record Use(UncontrolledApiKind Kind, string Name, string Member, string? Location, string Caller);
 
-    private readonly IReadOnlySet<string> _redirectedMembers;
+    private readonly Redirections _redirections;
     private readonly List<Use> _uses = new();
 
-    /// <param name="redirectedMembers">Every <c>Type::Member</c> with at least one overload Fray controls.</param>
-    public UncontrolledApiScanner(IReadOnlySet<string> redirectedMembers) => _redirectedMembers = redirectedMembers;
+    public UncontrolledApiScanner(Redirections redirections) => _redirections = redirections;
 
     public IReadOnlyList<UncontrolledApi> Scan(ModuleDefinition module)
     {
@@ -212,7 +211,7 @@ internal sealed class UncontrolledApiScanner
         {
             kind = UncontrolledApiKind.NoSchedulingPoint;
         }
-        Report(kind, type, Signature(type, member, target), method, instruction);
+        Report(kind, type, Signature(member, target), method, instruction);
     }
 
     private static bool IsConcurrencyType(string type) =>
@@ -317,13 +316,13 @@ internal sealed class UncontrolledApiScanner
     private static string MemberName(MethodReference method) => Regex.Replace(method.Name, "^(get|set|add|remove)_", "");
 
     /// <summary>Only names the parameters where they matter: Fray controls other overloads.</summary>
-    private string Signature(string type, string member, MethodReference target)
+    private string Signature(string member, MethodReference target)
     {
         if (member == ".ctor")
         {
             return "constructor";
         }
-        return _redirectedMembers.Contains($"{type}::{target.Name}")
+        return _redirections.ReplacesAnOverloadOf(target)
             ? $"{member}({string.Join(", ", target.GetElementMethod().Parameters.Select(p => ShortName(p.ParameterType)))})"
             : member;
     }
