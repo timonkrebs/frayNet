@@ -45,9 +45,16 @@ public sealed class FrayResult
     /// <see cref="FrayConfiguration.TrackTimelineCoverage"/> is enabled.</summary>
     public int? CoveredTimelines { get; init; }
 
-    /// <summary>Throws when a bug was found, with the engine's report attached.</summary>
+    /// <summary>
+    /// Throws when a bug was found, with the engine's report attached, and when
+    /// Fray could not check the test (<see cref="UncontrolledThreadException"/>).
+    /// </summary>
     public void ThrowIfBugFound()
     {
+        if (BugFound is UncontrolledThreadException)
+        {
+            throw BugFound;
+        }
         if (BugFound != null)
         {
             throw new FrayBugFoundException(this);
@@ -157,6 +164,8 @@ public static class FrayTestRunner
         IReadOnlyList<ScheduleRecording>? failingSchedule = null;
         var executedIterations = 0;
         var abortedIterations = 0;
+        // Shared by all iterations, because a thread may take a while to start.
+        var uncontrolled = config.AllowUncontrolledThreads ? null : new UncontrolledThreads();
 
         for (var iteration = 0; iteration < iterations; iteration++)
         {
@@ -192,6 +201,7 @@ public static class FrayTestRunner
                 try
                 {
                     context.Start();
+                    uncontrolled?.Watch();
                     try
                     {
                         body();
@@ -228,10 +238,11 @@ public static class FrayTestRunner
                 FrayRuntime.Uninstall(context);
                 var hang = new FrayInternalException(
                     $"Iteration {iteration} did not finish within {config.IterationTimeoutMs}ms. " +
-                    "This usually means a controlled thread blocked outside of Fray's primitives.");
+                    "This usually means a controlled thread blocked outside of Fray's primitives.\n" +
+                    (uncontrolled is { Any: true } ? $"In addition, {uncontrolled}" : UncontrolledThreads.RewritingHint()));
                 // Prefer a bug the engine already found over the watchdog error.
                 bugFound = context.BugFound ?? hang;
-                errorReport = (context.ErrorReport ?? "") + hang.Message + "\n" + DumpThreads(context);
+                errorReport = (context.ErrorReport ?? "") + hang.Message + DumpThreads(context);
                 failingSchedule = recorder.RecordingsAtError ?? recorder.Recordings.ToList();
                 break;
             }
@@ -254,12 +265,27 @@ public static class FrayTestRunner
                 {
                     bugFound = context.BugFound;
                     errorReport = context.ErrorReport;
+                    if (uncontrolled is { Any: true })
+                    {
+                        errorReport = $"This may be a false alarm: {uncontrolled}{errorReport}";
+                    }
                     failingSchedule = recorder.RecordingsAtError ?? recorder.Recordings.ToList();
                     if (!config.IsReplay && config.ReportDirectory != null)
                     {
                         reportPath = SaveReport(config, context, scheduler, failingSchedule, errorReport, iteration);
                     }
                 }
+                if (!config.ExploreMode)
+                {
+                    break;
+                }
+            }
+            else if (uncontrolled is { Any: true })
+            {
+                bugFound ??= new UncontrolledThreadException(
+                    $"Fray cannot check this test: {uncontrolled}" +
+                    "If these threads do not matter for the test, set AllowUncontrolledThreads to true.");
+                errorReport ??= bugFound.Message;
                 if (!config.ExploreMode)
                 {
                     break;

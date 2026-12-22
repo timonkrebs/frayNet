@@ -83,6 +83,15 @@ public class FrayFactOutcomeTests
     }
 
     [Fact]
+    public async Task UncontrolledThreadFailsUnlessItIsAllowed()
+    {
+        var failure = await Fails(nameof(FrayFactTargets.PlainThread));
+        Assert.Equal(typeof(UncontrolledThreadException).FullName, Assert.Single(failure.ExceptionTypes));
+
+        await Passes(nameof(FrayFactTargets.AllowedPlainThread));
+    }
+
+    [Fact]
     public async Task SavedFailureCanBeReplayed()
     {
         try
@@ -269,6 +278,18 @@ internal class FrayFactTargets
 
     [FrayFact(Iterations = 3, MaxScheduledSteps = StepLimit)]
     public void SpinWaitForASleepingThread() => SpinUntilSetByAnotherThread(prepare: () => FrayThread.Sleep(1));
+
+    [FrayFact(Iterations = 1)]
+    public void PlainThread()
+    {
+        // This assembly is not rewritten.
+        var thread = new Thread(() => { });
+        thread.Start();
+        thread.Join();
+    }
+
+    [FrayFact(Iterations = 1, AllowUncontrolledThreads = true)]
+    public void AllowedPlainThread() => PlainThread();
 
     [FrayFact(Iterations = 1, ReportDirectory = Reports)]
     public void SavesItsFailure()

@@ -55,6 +55,14 @@ public sealed class FrayConfiguration
     /// </summary>
     public bool ReportLivelocks { get; set; }
 
+    /// <summary>
+    /// Do not fail when code of the test runs on threads that Fray does not
+    /// control, for example because an assembly was not rewritten. Only meant for
+    /// threads that do not matter for the test, such as the one of a logger: Fray
+    /// finds no bugs there.
+    /// </summary>
+    public bool AllowUncontrolledThreads { get; set; }
+
     /// <summary>Do not treat unhandled exceptions in controlled threads as bugs.</summary>
     public bool IgnoreUnhandledExceptions { get; set; }
 

@@ -257,6 +257,7 @@ public sealed class RunContext
     public void ThreadRun(ThreadContext context, ManualResetEventSlim started)
     {
         FrayRuntime.CurrentThreadContext = context;
+        UncontrolledThreads.ExcludeCurrentThread();
         context.State = FrayThreadState.Runnable;
         started.Set();
         context.Block();

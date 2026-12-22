@@ -28,6 +28,15 @@ public sealed class LivenessException : TargetTerminateException
         "loop, waits for something that Fray does not control, or needs a higher MaxScheduledSteps.") { }
 }
 
+/// <summary>
+/// Code of the test ran on threads that Fray does not control (see
+/// <see cref="FrayConfiguration.AllowUncontrolledThreads"/>).
+/// </summary>
+public sealed class UncontrolledThreadException : Exception
+{
+    public UncontrolledThreadException(string message) : base(message) { }
+}
+
 /// <summary>An internal invariant of the Fray engine was violated.</summary>
 public sealed class FrayInternalException : Exception
 {

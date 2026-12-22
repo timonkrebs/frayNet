@@ -31,6 +31,7 @@ public class FrayTestCase : XunitTestCase
     private int _seed;
     private SchedulerKind _scheduler;
     private int _maxScheduledSteps;
+    private bool _allowUncontrolledThreads;
     private string? _reportDirectory;
     private string? _replay;
 
@@ -46,6 +47,8 @@ public class FrayTestCase : XunitTestCase
         _seed = factAttribute.GetNamedArgument<int>(nameof(FrayFactAttribute.Seed));
         _scheduler = factAttribute.GetNamedArgument<SchedulerKind>(nameof(FrayFactAttribute.Scheduler));
         _maxScheduledSteps = factAttribute.GetNamedArgument<int>(nameof(FrayFactAttribute.MaxScheduledSteps));
+        _allowUncontrolledThreads =
+            factAttribute.GetNamedArgument<bool>(nameof(FrayFactAttribute.AllowUncontrolledThreads));
         _reportDirectory = factAttribute.GetNamedArgument<string?>(nameof(FrayFactAttribute.ReportDirectory));
         _replay = factAttribute.GetNamedArgument<string?>(nameof(FrayFactAttribute.Replay));
     }
@@ -57,6 +60,7 @@ public class FrayTestCase : XunitTestCase
         data.AddValue("FraySeed", _seed);
         data.AddValue("FrayScheduler", (int)_scheduler);
         data.AddValue("FrayMaxScheduledSteps", _maxScheduledSteps);
+        data.AddValue("FrayAllowUncontrolledThreads", _allowUncontrolledThreads);
         data.AddValue("FrayReportDirectory", _reportDirectory);
         data.AddValue("FrayReplay", _replay);
     }
@@ -68,6 +72,7 @@ public class FrayTestCase : XunitTestCase
         _seed = data.GetValue<int>("FraySeed");
         _scheduler = (SchedulerKind)data.GetValue<int>("FrayScheduler");
         _maxScheduledSteps = data.GetValue<int>("FrayMaxScheduledSteps");
+        _allowUncontrolledThreads = data.GetValue<bool>("FrayAllowUncontrolledThreads");
         _reportDirectory = data.GetValue<string?>("FrayReportDirectory");
         _replay = data.GetValue<string?>("FrayReplay");
     }
@@ -85,6 +90,7 @@ public class FrayTestCase : XunitTestCase
         Scheduler = _scheduler,
         MaxScheduledSteps = _maxScheduledSteps,
         ReportLivelocks = _scheduler == SchedulerKind.Random,
+        AllowUncontrolledThreads = _allowUncontrolledThreads,
         // Tests may share a directory without overwriting each other's reports.
         ReportDirectory = _reportDirectory == null
             ? null

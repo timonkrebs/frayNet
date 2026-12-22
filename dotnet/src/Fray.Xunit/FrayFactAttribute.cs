@@ -42,6 +42,13 @@ public class FrayFactAttribute : FactAttribute
     public int MaxScheduledSteps { get; set; } = 100_000;
 
     /// <summary>
+    /// Do not fail when code of the test runs on threads that Fray does not
+    /// control. Only meant for threads that do not matter for the test, such as
+    /// the one of a logger: Fray finds no bugs there.
+    /// </summary>
+    public bool AllowUncontrolledThreads { get; set; }
+
+    /// <summary>
     /// Saves the failing schedule in a folder named after the test below this
     /// directory, which is relative to the working directory of the test process.
     /// </summary>
