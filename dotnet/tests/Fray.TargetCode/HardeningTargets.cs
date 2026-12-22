@@ -44,6 +44,66 @@ public static class HardeningTargets
         }
     }
 
+    /// <summary>A background consumer that is still waiting for work when the caller is done.</summary>
+    public static void BackgroundConsumerOutlivesTheTest()
+    {
+        var gate = new object();
+        var queue = new Queue<int>();
+        var consumed = 0;
+
+        var consumer = new Thread(() =>
+        {
+            while (true)
+            {
+                lock (gate)
+                {
+                    while (queue.Count == 0)
+                    {
+                        Monitor.Wait(gate);
+                    }
+                    queue.Dequeue();
+                    consumed++;
+                    Monitor.PulseAll(gate);
+                }
+            }
+        })
+        { IsBackground = true };
+        consumer.Start();
+
+        lock (gate)
+        {
+            queue.Enqueue(1);
+            Monitor.PulseAll(gate);
+            while (consumed == 0)
+            {
+                Monitor.Wait(gate);
+            }
+        }
+        // Meanwhile the consumer goes back to waiting. The caller may be done
+        // at any point of that, also in the middle of the Monitor.Wait call.
+        if (consumed != 1)
+        {
+            throw new InvalidOperationException($"Consumed {consumed} items instead of 1.");
+        }
+    }
+
+    /// <summary>Its message is computed from a field, like in many custom exceptions.</summary>
+    private sealed class ErrorCodeException : Exception
+    {
+        private readonly int _code;
+
+        public ErrorCodeException(int code) => _code = code;
+
+        public override string Message => $"Error code {_code}";
+    }
+
+    public static void WorkerThrowsExceptionWithComputedMessage()
+    {
+        var worker = new Thread(() => throw new ErrorCodeException(42));
+        worker.Start();
+        worker.Join();
+    }
+
     public static void InterruptWakesLockStatement()
     {
         var gate = new object();

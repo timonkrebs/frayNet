@@ -27,7 +27,7 @@ internal static class ControlledThreadLifecycle
         {
             if (!runContext.Config.IgnoreUnhandledExceptions)
             {
-                runContext.ReportError(e);
+                runContext.ReportUnhandled(e);
             }
         }
         finally

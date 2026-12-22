@@ -87,8 +87,24 @@ public sealed class RunContext
     // Error reporting
     // ---------------------------------------------------------------------
 
+    /// <summary>
+    /// Reports an exception that escaped the test body or a controlled thread,
+    /// unless it is only a side effect of Fray unwinding that thread.
+    /// </summary>
+    internal void ReportUnhandled(Exception e)
+    {
+        if (!CurrentThread().IsAborted)
+        {
+            ReportError(e);
+        }
+    }
+
     public void ReportError(Exception e)
     {
+        // Exception.Message and ToString() may be user code. Rewritten code in
+        // there must not become a scheduling point while the report is written.
+        using var engineScope = FrayRuntime.EnterEngine();
+
         // Liveness violations only abort the iteration; they are not bugs.
         if (e is LivenessException)
         {
@@ -449,7 +465,18 @@ public sealed class RunContext
 
         // Parks until a signal (or timeout/interrupt) made this thread runnable
         // and the scheduler picked it again.
-        ScheduleNextOperation(true);
+        try
+        {
+            ScheduleNextOperation(true);
+        }
+        catch (TargetTerminateException)
+        {
+            // Unwound in the middle of the wait: this thread will not reacquire
+            // the lock anymore, so the lock must not keep track of it either.
+            signalContext.WaitingThreads.Remove(context);
+            lockContext.WakingThreads.Remove(context.Index);
+            throw;
+        }
 
         var pendingOperation = context.PendingOperation;
         VerifyOrReport(pendingOperation is ThreadResumeOperation, "Wait resumed with unexpected operation.");
@@ -787,7 +814,14 @@ public sealed class RunContext
             }
             else
             {
-                Thread.Sleep((int)Math.Min(blockingTime, int.MaxValue));
+                // The clock is coarse and may lag behind the sleep: wait until
+                // the clock itself has reached the deadline, or the threads
+                // would still look blocked and be reported as a deadlock.
+                var deadline = NowMs + blockingTime;
+                while (NowMs < deadline)
+                {
+                    Thread.Sleep((int)Math.Clamp(deadline - NowMs, 1, int.MaxValue));
+                }
             }
             UnblockTimedBlocking();
             foreach (var thread in _registeredThreads)
@@ -813,14 +847,7 @@ public sealed class RunContext
         VerifyOrReport(_registeredThreads.All(t => t.State != FrayThreadState.Running),
             "No thread may be in Running state at a schedule point.");
 
-        if (!currentThread.IsExiting &&
-            _currentThreadIndex != _mainThreadIndex &&
-            (BugFound != null || (_mainExiting && Config.AbortThreadsAfterMainExit)))
-        {
-            // A bug was found (or the main thread exited): unwind this thread.
-            currentThread.State = FrayThreadState.Running;
-            throw new TargetTerminateException();
-        }
+        AbortIfWindingDown(currentThread);
 
         var enabledOperations = GetEnabledOperations();
 
@@ -845,10 +872,9 @@ public sealed class RunContext
         if (Config.MaxScheduledSteps >= 1 && Step > Config.MaxScheduledSteps &&
             !currentThread.IsExiting && currentThread.State != FrayThreadState.MainExiting)
         {
-            currentThread.State = FrayThreadState.Running;
             var liveness = new LivenessException();
             ReportError(liveness);
-            throw liveness;
+            throw Abort(currentThread, liveness);
         }
 
         ThreadContext nextThread;
@@ -879,7 +905,31 @@ public sealed class RunContext
         if (currentThread != nextThread && shouldBlockCurrentThread)
         {
             currentThread.Block();
+            // The execution may have started to wind down while this thread was
+            // parked. Being woken then does not mean that it got what it was
+            // waiting for (see ForceUnblockAllBlockedThreads).
+            AbortIfWindingDown(currentThread);
         }
+    }
+
+    /// <summary>
+    /// Unwinds the thread once a bug was found or the main thread exited. The
+    /// main thread is exempt because it finishes the execution, and so are
+    /// threads that already run their completion protocol.
+    /// </summary>
+    private void AbortIfWindingDown(ThreadContext thread)
+    {
+        if (IsWindingDown && !thread.IsExiting && thread.Index != _mainThreadIndex)
+        {
+            throw Abort(thread, new TargetTerminateException());
+        }
+    }
+
+    private static TargetTerminateException Abort(ThreadContext thread, TargetTerminateException reason)
+    {
+        thread.State = FrayThreadState.Running;
+        thread.IsAborted = true;
+        return reason;
     }
 
     private static void RunThread(ThreadContext currentThread, ThreadContext nextThread)

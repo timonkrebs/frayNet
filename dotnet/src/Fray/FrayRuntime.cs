@@ -46,7 +46,13 @@ public static class FrayRuntime
 
     internal static void Install(RunContext context) => _activeContext = context;
 
-    internal static void Uninstall() => _activeContext = null;
+    /// <summary>
+    /// Uninstalls <paramref name="context"/> if it is still the active one. An
+    /// iteration that timed out may finish much later; it must not take the
+    /// context of the run that is active by then.
+    /// </summary>
+    internal static void Uninstall(RunContext context) =>
+        Interlocked.CompareExchange(ref _activeContext, null, context);
 
     /// <summary>Marks engine-internal code so nested primitive uses pass through.</summary>
     internal static EngineScope EnterEngine() => new();

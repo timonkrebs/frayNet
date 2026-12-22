@@ -27,10 +27,35 @@ public sealed class ThreadContext
     /// <summary>Index of the thread that created this thread, or -1 for the main thread.</summary>
     public int ParentIndex { get; }
 
-    public FrayThreadState State { get; set; } = FrayThreadState.Created;
+    private FrayThreadState _state = FrayThreadState.Created;
+
+    /// <summary>
+    /// The scheduler state. <see cref="FrayThreadState.Completed"/> is final: a
+    /// thread that was unwound while blocked may still be registered as a waiter
+    /// somewhere, and a later release must not make the dead thread schedulable.
+    /// </summary>
+    public FrayThreadState State
+    {
+        get => _state;
+        set
+        {
+            if (_state != FrayThreadState.Completed)
+            {
+                _state = value;
+            }
+        }
+    }
+
     public Operation PendingOperation { get; set; }
     public bool InterruptSignaled { get; set; }
     public bool IsExiting { get; set; }
+
+    /// <summary>
+    /// Set once Fray unwinds this thread. Whatever its code throws afterwards is
+    /// a side effect of the abort, not a finding.
+    /// </summary>
+    internal bool IsAborted { get; set; }
+
     public HashSet<Acquirable> AcquiredResources { get; } = new();
 
     internal ThreadContext(RunContext runContext, Thread thread, string name, int index, int parentIndex)

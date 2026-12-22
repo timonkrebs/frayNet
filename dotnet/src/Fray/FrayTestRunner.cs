@@ -125,7 +125,8 @@ public static class FrayTestRunner
             if (config.IsReplay)
             {
                 randomness = replayRandom!;
-                scheduler = new ReplayScheduler(replayRecordings!);
+                scheduler = LoadReplayScheduler(config.ReplayFrom!, randomness, replayRecordings!);
+                Core.Operations.RacingOperation.ResolveStackTraceHashes |= scheduler is SurwScheduler;
             }
             else
             {
@@ -149,7 +150,6 @@ public static class FrayTestRunner
             Exception? harnessError = null;
             var iterationThread = new Thread(() =>
             {
-                FrayRuntime.Install(context);
                 try
                 {
                     context.Start();
@@ -159,7 +159,7 @@ public static class FrayTestRunner
                     }
                     catch (Exception e)
                     {
-                        context.ReportError(e);
+                        context.ReportUnhandled(e);
                     }
                     context.WaitForAllThreadsToFinish();
                     context.MainExit();
@@ -170,7 +170,7 @@ public static class FrayTestRunner
                 }
                 finally
                 {
-                    FrayRuntime.Uninstall();
+                    FrayRuntime.Uninstall(context);
                     FrayRuntime.CurrentThreadContext = null;
                 }
             })
@@ -178,12 +178,15 @@ public static class FrayTestRunner
                 IsBackground = true,
                 Name = $"fray-iteration-{iteration}",
             };
+            // Not left to the thread itself: if it got to run only after the
+            // timeout, it would replace the context of a later run.
+            FrayRuntime.Install(context);
             iterationThread.Start();
             executedIterations = iteration + 1;
 
             if (!iterationThread.Join(config.IterationTimeoutMs))
             {
-                FrayRuntime.Uninstall();
+                FrayRuntime.Uninstall(context);
                 var hang = new FrayInternalException(
                     $"Iteration {iteration} did not finish within {config.IterationTimeoutMs}ms. " +
                     "This usually means a controlled thread blocked outside of Fray's primitives.");
@@ -232,6 +235,21 @@ public static class FrayTestRunner
             ReplayDivergence = replayDivergence,
             CoveredTimelines = coverage?.Coverage,
         };
+    }
+
+    /// <summary>
+    /// Restores the scheduler of the failing iteration. Fed with the recorded
+    /// random values it takes the same decisions again, and the engine's own
+    /// draws (spurious wakeups, signal choice) stay aligned with them because
+    /// both come from the same recorded sequence.
+    /// </summary>
+    private static IScheduler LoadReplayScheduler(string reportPath, IRandomness randomness,
+        IReadOnlyList<ScheduleRecording> recordings)
+    {
+        var schedulePath = Path.Combine(reportPath, ScheduleFileName);
+        return File.Exists(schedulePath)
+            ? SchedulerSerialization.FromJson(File.ReadAllText(schedulePath)).NextIteration(randomness)
+            : new ReplayScheduler(recordings);
     }
 
     private static string DumpThreads(RunContext context)

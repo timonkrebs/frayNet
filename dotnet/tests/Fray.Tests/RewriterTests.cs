@@ -388,6 +388,30 @@ public class RewriterTests : IClassFixture<RewrittenAssemblyFixture>
     }
 
     [Fact]
+    public void PlainBackgroundConsumerMayOutliveTheTest()
+    {
+        for (var seed = 0; seed < 5; seed++)
+        {
+            var result = FrayTestRunner.Run(
+                Target("Fray.TargetCode.HardeningTargets", "BackgroundConsumerOutlivesTheTest"),
+                new FrayConfiguration { Iterations = 100, Seed = seed, IterationTimeoutMs = 10_000 });
+
+            Assert.True(result.BugFound == null, result.ErrorReport);
+        }
+    }
+
+    [Fact]
+    public void ReportsExceptionWhoseMessageIsRewrittenCode()
+    {
+        var result = FrayTestRunner.Run(
+            Target("Fray.TargetCode.HardeningTargets", "WorkerThrowsExceptionWithComputedMessage"),
+            new FrayConfiguration { Iterations = 1, Seed = 1 });
+
+        Assert.NotNull(result.BugFound);
+        Assert.Contains("Error code 42", result.ErrorReport);
+    }
+
+    [Fact]
     public void InterruptWakesPlainLockStatement()
     {
         var result = FrayTestRunner.Run(Target("Fray.TargetCode.HardeningTargets", "InterruptWakesLockStatement"),

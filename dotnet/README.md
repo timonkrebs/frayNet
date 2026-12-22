@@ -5,7 +5,7 @@ testing framework for the JVM. Fray.NET runs multithreaded .NET code under a
 deterministic, exploration-based scheduler: one controlled thread executes at
 a time, every synchronization operation is a scheduling point, and a pluggable
 scheduler decides which thread runs next. Failing schedules are recorded and
-can be replayed exactly.
+can be [replayed](#reports-and-replay).
 
 ```csharp
 var result = FrayTestRunner.Run(() =>
@@ -209,22 +209,38 @@ acquisition (`Monitor.Enter`, the C# `lock` statement, `FrayMonitor.Enter`)
 is modeled as *interruptible*, because .NET's `Monitor.Enter` responds to
 `Thread.Interrupt` — unlike Java's `synchronized`.
 
-The suite (99 tests, ~4s) checks both directions: seeded explorations *find*
+The suite checks both directions: seeded explorations *find*
 known bugs (lost updates, ABBA deadlocks, lost wakeups, `if`-instead-of-
 `while` wait conditions, over-wide semaphores, check-then-act CAS races —
 in wrapper-based and in rewritten plain code) and correct implementations
-pass hundreds of iterations without false positives. Replay tests verify
-that a saved failing schedule reproduces the identical bug and that seeded
-runs are fully deterministic.
+pass hundreds of iterations without false positives, also when they leave
+background threads behind. Replay tests verify for every scheduler and many
+seeds that a saved failing schedule reproduces the identical bug, and that
+seeded runs are deterministic.
 
 ## Reports and replay
 
 With `ReportDirectory` set, the first failing iteration writes:
 
 - `recording.json` — every scheduling decision up to the bug
-- `random.json` — all random values drawn (spurious wakeups, signal choice)
-- `schedule.json` — serialized scheduler state
+- `random.json` — all random values drawn, by the scheduler as well as by the
+  engine itself (spurious wakeups, signal choice)
+- `schedule.json` — the scheduler and its state
 - `error.txt` — the failure and the blocked-thread dump
 
-`FrayConfiguration.Replay(reportPath)` re-runs the recording with a
-`ReplayScheduler` and verifies step-by-step that the execution follows it.
+`FrayConfiguration.Replay(reportPath)` restores the saved scheduler and feeds
+it the recorded random values, so that it takes the same decisions again. Every
+step is compared with the recording; if the execution takes a different path,
+`FrayResult.ReplayDivergence` says where. Without a `schedule.json`, a
+`ReplayScheduler` follows the recording instead.
+
+Two things to know when a replay diverges:
+
+- The report does not contain the configuration. Set the options that influence
+  the execution (such as `AllowSpuriousWakeups` or `IgnoreTimedBlock`) to the
+  same values as in the failing run.
+- Code that initializes static fields on first use takes extra steps the first
+  time it runs in a process. The compiler generates such a field for a method
+  group like `new Thread(StaticMethod)`. A failure of rewritten code that was
+  found in a later iteration can therefore diverge when it is replayed in a new
+  process.

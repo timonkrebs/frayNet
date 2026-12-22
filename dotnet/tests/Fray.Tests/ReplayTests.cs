@@ -50,6 +50,131 @@ public class ReplayTests
         }
     }
 
+    private static void LockInversionBody()
+    {
+        var lockA = new FrayLock();
+        var lockB = new FrayLock();
+        var t1 = FrayThread.StartNew(() => lockA.WithLock(() => lockB.WithLock(() => { })));
+        var t2 = FrayThread.StartNew(() => lockB.WithLock(() => lockA.WithLock(() => { })));
+        t1.Join();
+        t2.Join();
+    }
+
+    /// <summary>Depends on the engine's own draws too: signal choice and spurious wakeups.</summary>
+    private static void WaitWithoutLoopBody()
+    {
+        var gate = new object();
+        var queue = new Queue<int>();
+
+        void Consume()
+        {
+            FrayMonitor.Enter(gate);
+            try
+            {
+                if (queue.Count == 0)
+                {
+                    FrayMonitor.Wait(gate);
+                }
+                queue.Dequeue();
+            }
+            finally
+            {
+                FrayMonitor.Exit(gate);
+            }
+        }
+
+        void Produce()
+        {
+            FrayMonitor.Enter(gate);
+            queue.Enqueue(1);
+            FrayMonitor.Pulse(gate);
+            FrayMonitor.Exit(gate);
+        }
+
+        var threads = new[] { (Action)Consume, Consume, Produce, Produce }
+            .Select(body => FrayThread.StartNew(body))
+            .ToList();
+        threads.ForEach(t => t.Join());
+    }
+
+    [Theory]
+    [InlineData(SchedulerKind.Random)]
+    [InlineData(SchedulerKind.Pct)]
+    [InlineData(SchedulerKind.Pos)]
+    [InlineData(SchedulerKind.Surw)]
+    public void EveryFailureReplaysExactly(SchedulerKind scheduler)
+    {
+        // Many seeds on purpose: whether a single failure replays can be luck.
+        var reportDirectory = Path.Combine(Path.GetTempPath(), $"fray-report-{Guid.NewGuid():N}");
+        try
+        {
+            foreach (var body in new[] { LostUpdateBody, LockInversionBody, WaitWithoutLoopBody })
+            {
+                for (var seed = 0; seed < 15; seed++)
+                {
+                    var failure = FrayTestRunner.Run(body, new FrayConfiguration
+                    {
+                        Scheduler = scheduler,
+                        Iterations = 500,
+                        Seed = seed,
+                        ReportDirectory = Path.Combine(reportDirectory, $"{body.Method.Name}-{seed}"),
+                    });
+                    var context = $"{body.Method.Name}, seed {seed}";
+                    Assert.True(failure.ReportPath != null, $"{context}: no failure found");
+
+                    var replay = FrayTestRunner.Run(body, FrayConfiguration.Replay(failure.ReportPath!));
+
+                    Assert.True(replay.ReplayDivergence == null, $"{context}: {replay.ReplayDivergence}");
+                    Assert.True(replay.BugFound != null, $"{context}: the replay did not fail");
+                    Assert.Equal(failure.BugFound!.GetType(), replay.BugFound!.GetType());
+                    Assert.Equal(failure.BugFound.Message, replay.BugFound.Message);
+                    Assert.Equal(
+                        failure.FailingSchedule!.Select(r => (r.Scheduled, r.Operation)),
+                        replay.FailingSchedule!.Select(r => (r.Scheduled, r.Operation)));
+                }
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(reportDirectory))
+            {
+                Directory.Delete(reportDirectory, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void ReportWithoutSavedSchedulerIsReplayedStepByStep()
+    {
+        var reportDirectory = Path.Combine(Path.GetTempPath(), $"fray-report-{Guid.NewGuid():N}");
+        try
+        {
+            var exploration = FrayTestRunner.Run(LostUpdateBody, new FrayConfiguration
+            {
+                Iterations = 500,
+                Seed = 1234,
+                AllowSpuriousWakeups = false,
+                ReportDirectory = reportDirectory,
+            });
+            Assert.NotNull(exploration.ReportPath);
+            File.Delete(Path.Combine(exploration.ReportPath!, FrayTestRunner.ScheduleFileName));
+
+            var configuration = FrayConfiguration.Replay(exploration.ReportPath!);
+            configuration.AllowSpuriousWakeups = false;
+            var replay = FrayTestRunner.Run(LostUpdateBody, configuration);
+
+            Assert.True(replay.ReplayDivergence == null, replay.ReplayDivergence);
+            Assert.Equal(exploration.BugFound!.Message, replay.BugFound?.Message);
+        }
+        finally
+        {
+            if (Directory.Exists(reportDirectory))
+            {
+                Directory.Delete(reportDirectory, recursive: true);
+            }
+        }
+    }
+
     [Theory]
     [InlineData(SchedulerKind.Random)]
     [InlineData(SchedulerKind.Pct)]

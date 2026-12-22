@@ -47,6 +47,49 @@ public class RobustnessTests
     }
 
     [Fact]
+    public void StepLimitIsNotReportedAsTheExceptionItLeadsTo()
+    {
+        static void SpinAndWrapFailures()
+        {
+            try
+            {
+                while (true)
+                {
+                    FrayThread.Yield();
+                }
+            }
+            catch (Exception e)
+            {
+                throw new ApplicationException("Wrapped.", e);
+            }
+        }
+
+        var result = FrayTestRunner.Run(() =>
+        {
+            FrayThread.StartNew(SpinAndWrapFailures);
+            SpinAndWrapFailures();
+        }, new FrayConfiguration { Iterations = 3, Seed = 7, MaxScheduledSteps = 300 });
+
+        Assert.True(result.BugFound == null, result.ErrorReport);
+        Assert.Equal(3, result.Iterations);
+    }
+
+    [Fact]
+    public void SleepingOnTheRealClockIsNotADeadlock()
+    {
+        // The system clock is coarse: right after a sleep it may not have
+        // reached the deadline yet.
+        var result = FrayTestRunner.Run(() => FrayThread.Sleep(5), new FrayConfiguration
+        {
+            Iterations = 60,
+            Seed = 1,
+            IgnoreTimedBlock = false,
+        });
+
+        Assert.True(result.BugFound == null, result.ErrorReport);
+    }
+
+    [Fact]
     public void ExploreModeRunsAllIterationsAndKeepsFirstBug()
     {
         var result = FrayTestRunner.Run(() =>
