@@ -54,11 +54,17 @@ public class WaitHandleTests : IClassFixture<RewrittenAssemblyFixture>
     }
 
     [Theory]
-    [InlineData("MutexInversion")]
-    [InlineData("ForgottenReleaseInATask")]
-    [InlineData("CountsOnEverySignal")]
-    [InlineData("ResetLosesASignal")]
-    public void FindsDeadlocks(string method) => Assert.IsType<DeadlockException>(Explore(Target(method)).BugFound);
+    [InlineData("MutexInversion", false)]
+    [InlineData("ForgottenReleaseInATask", false)]
+    [InlineData("CountsOnEverySignal", true)]
+    [InlineData("ResetLosesASignal", true)]
+    public void FindsDeadlocks(string method, bool waitsForSignal)
+    {
+        var result = Explore(Target(method));
+        Assert.IsType<DeadlockException>(result.BugFound);
+        // A mutex can only come from another thread of the test, a signal from anywhere.
+        Assert.Equal(waitsForSignal, result.ErrorReport!.Contains("false alarm"));
+    }
 
     [Theory]
     [InlineData("AssumesThatAPollSucceeds", "Somebody else has it.")]

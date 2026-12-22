@@ -141,13 +141,20 @@ public sealed class RunContext
         report.Append($"Found at step {Step}.\n");
         if (e is DeadlockException)
         {
+            var waitsForSignal = false;
             foreach (var thread in _registeredThreads)
             {
                 if (thread.State == FrayThreadState.Blocked)
                 {
                     var resource = (thread.PendingOperation as BlockedOperation)?.ResourceInfo;
                     report.Append($"Blocked thread: {thread.Name} (index {thread.Index}), operation {thread.PendingOperation}, resource {resource}\n");
+                    waitsForSignal |= resource?.Type is ResourceType.Event or ResourceType.Semaphore;
                 }
+            }
+            if (waitsForSignal)
+            {
+                report.Append("Fray does not notice signals from elsewhere, such as a callback of the operating " +
+                              "system. If one of these threads waits for one, this is a false alarm.\n");
             }
         }
         else
@@ -257,7 +264,7 @@ public sealed class RunContext
     public void ThreadRun(ThreadContext context, ManualResetEventSlim started)
     {
         FrayRuntime.CurrentThreadContext = context;
-        UncontrolledThreads.ExcludeCurrentThread();
+        UncontrolledCode.ExcludeCurrentThread();
         context.State = FrayThreadState.Runnable;
         started.Set();
         context.Block();

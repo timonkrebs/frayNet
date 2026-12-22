@@ -127,10 +127,16 @@ internal sealed class UncontrolledApiScanner
         CompilerServices + "YieldAwaitable/YieldAwaiter",
     };
 
-    private sealed record Use(UncontrolledApiKind Kind, string Name, string Member, string? Location, string Caller);
+    private sealed record Use(UncontrolledApiKind Kind, string Name, string Member, MethodDefinition Method,
+        Instruction? Instruction);
 
     private readonly Redirections _redirections;
     private readonly List<Use> _uses = new();
+
+    /// <summary>The places in the scanned module that use something unsupported, and what it is.</summary>
+    public IEnumerable<(MethodDefinition Method, Instruction Instruction, string Api)> Unsupported => _uses
+        .Where(use => use is { Kind: UncontrolledApiKind.Unsupported, Instruction: not null })
+        .Select(use => (use.Method, use.Instruction!, $"{use.Name} ({use.Member})"));
 
     public UncontrolledApiScanner(Redirections redirections) => _redirections = redirections;
 
@@ -164,15 +170,14 @@ internal sealed class UncontrolledApiScanner
                 Name = group.Key.Name,
                 Members = group.Select(use => use.Member).Distinct().Order(StringComparer.Ordinal).ToArray(),
                 Count = group.Count(),
-                Location = group.First().Location,
-                Caller = group.First().Caller,
+                Location = FindLocation(group.First().Method, group.First().Instruction),
+                Caller = DisplayName(group.First().Method),
             })
             .ToArray();
     }
 
     private void Report(UncontrolledApiKind kind, string name, string member, MethodDefinition method,
-        Instruction? instruction) =>
-        _uses.Add(new Use(kind, name, member, FindLocation(method, instruction), DisplayName(method)));
+        Instruction? instruction) => _uses.Add(new Use(kind, name, member, method, instruction));
 
     private void Inspect(MethodDefinition method, Instruction instruction, MethodReference target)
     {

@@ -1,3 +1,4 @@
+using Fray.Core;
 using Fray.Core.Contexts;
 
 namespace Fray.Interception;
@@ -16,7 +17,7 @@ public static class ControlledEventWaitHandle
     {
         if (ControlledWaitHandle.Use(eventHandle) is not [EventHandleContext model])
         {
-            return eventHandle.Set();
+            return UncontrolledCode.Signal(() => eventHandle.Set());
         }
         model.Set();
         return true;

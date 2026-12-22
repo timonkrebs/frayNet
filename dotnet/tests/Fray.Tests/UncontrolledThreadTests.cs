@@ -15,6 +15,9 @@ public class UncontrolledThreadTests : IClassFixture<RewrittenAssemblyFixture>
 
     public UncontrolledThreadTests(RewrittenAssemblyFixture fixture) => _fixture = fixture;
 
+    private T Target<T>(string method) where T : Delegate =>
+        _fixture.Assembly.GetType("Fray.TargetCode.ElsewhereTargets")!.GetMethod(method)!.CreateDelegate<T>();
+
     [Theory]
     [InlineData("thread", "1 thread(s) that Fray does not control (unnamed)")]
     [InlineData("named thread", "1 thread(s) that Fray does not control ('worker')")]
@@ -130,7 +133,7 @@ public class UncontrolledThreadTests : IClassFixture<RewrittenAssemblyFixture>
         });
 
         Assert.Equal("The bug", result.BugFound?.Message);
-        Assert.StartsWith("This may be a false alarm: code of this test ran on 1 thread(s)", result.ErrorReport);
+        Assert.StartsWith("This may be a false alarm. Code of this test ran on 1 thread(s)", result.ErrorReport);
         Assert.Contains("Error: InvalidOperationException: The bug", result.ErrorReport);
     }
 
@@ -153,6 +156,69 @@ public class UncontrolledThreadTests : IClassFixture<RewrittenAssemblyFixture>
         Assert.IsType<FrayInternalException>(result.BugFound);
         Assert.Contains("Not rewritten: ", result.ErrorReport);
         Assert.Equal(uncontrolledThread, result.ErrorReport!.Contains("ran on 1 thread(s)"));
+    }
+
+    /// <summary>The thread blocks in the Lazy, but a lock in an assembly that was not rewritten would look the same.</summary>
+    [Fact]
+    public void ReportOfAHangNamesAllPossibleReasons()
+    {
+        var target = Target<Action>("SharesALazyValue");
+        var result = FrayTestRunner.Run(target, new FrayConfiguration { Seed = 42, IterationTimeoutMs = 1_000 });
+
+        Assert.IsType<FrayInternalException>(result.BugFound);
+        Assert.Contains("The test has used System.Lazy (Value), which Fray does not control.", result.ErrorReport);
+        Assert.Contains("Not rewritten: ", result.ErrorReport);
+
+        // The same code without Fray.
+        target();
+    }
+
+    /// <summary>The code is correct, but Fray does not notice the signal.</summary>
+    [Theory]
+    [InlineData("WaitsForATimer", typeof(DeadlockException))]
+    [InlineData("WaitsForATimerWithATimeout", typeof(InvalidOperationException))]
+    public void ReportOfABugNamesWhatFrayDoesNotControl(string method, Type exception)
+    {
+        var target = Target<Action>(method);
+        var result = FrayTestRunner.Run(target);
+
+        Assert.IsType(exception, result.BugFound);
+        Assert.StartsWith("This may be a false alarm. The test has used System.Threading.Timer (constructor), " +
+            "which Fray does not control.", result.ErrorReport);
+
+        // The same code without Fray.
+        target();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void NoticesAnApiHoweverTheCodeGetsThere(bool first)
+    {
+        var target = Target<Action<bool>>("FailsWithEitherValue");
+        var result = FrayTestRunner.Run(() => target(first));
+
+        Assert.Equal("It is not 0.", result.BugFound?.Message);
+        Assert.StartsWith("This may be a false alarm. The test has used System.Lazy (Value)", result.ErrorReport);
+    }
+
+    /// <summary>
+    /// Fray gives up waiting at once, so the test disposes what the timer is
+    /// going to signal. An exception in there would end this process.
+    /// </summary>
+    [Theory]
+    [InlineData("EventIsSetByATimer")]
+    [InlineData("SemaphoreIsReleasedByATimer")]
+    [InlineData("SlimSemaphoreIsReleasedByATimer")]
+    public void SignalMayComeAfterTheEndOfTheTest(string method)
+    {
+        using var signaled = new ManualResetEventSlim();
+        var target = Target<Action<Action>>(method);
+        Assert.IsType<DeadlockException>(FrayTestRunner.Run(() => target(signaled.Set)).BugFound);
+        Assert.True(signaled.Wait(TimeSpan.FromSeconds(30)));
+
+        // The same code without Fray.
+        target(() => { });
     }
 
     private static void UsePlainThread()

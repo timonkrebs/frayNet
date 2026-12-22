@@ -167,6 +167,11 @@ control, and names your assemblies that were not rewritten. Set
 `AllowUncontrolledThreads` if such threads do not matter for the test, for
 example the one of a logger.
 
+Fray does not notice signals from such threads, for example when the callback of a
+`Timer` sets an event. A test that waits for one fails with a deadlock, and a wait
+with a timeout gives up at once. Every report of a bug therefore names the APIs of
+`FRAY001` that the test has used before: the bug may be a false alarm.
+
 One mistake stays unnoticed: if the test only starts `FrayThread`s and
 `fray-rewrite` never runs, Fray cannot tell that the tested library uses plain
 locks. It then treats every call into the library as a single step, and the test

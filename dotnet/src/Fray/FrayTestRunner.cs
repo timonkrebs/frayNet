@@ -165,7 +165,7 @@ public static class FrayTestRunner
         var executedIterations = 0;
         var abortedIterations = 0;
         // Shared by all iterations, because a thread may take a while to start.
-        var uncontrolled = config.AllowUncontrolledThreads ? null : new UncontrolledThreads();
+        var uncontrolled = new UncontrolledCode(config.AllowUncontrolledThreads);
 
         for (var iteration = 0; iteration < iterations; iteration++)
         {
@@ -201,7 +201,7 @@ public static class FrayTestRunner
                 try
                 {
                     context.Start();
-                    uncontrolled?.Watch();
+                    uncontrolled.Watch();
                     try
                     {
                         body();
@@ -239,7 +239,7 @@ public static class FrayTestRunner
                 var hang = new FrayInternalException(
                     $"Iteration {iteration} did not finish within {config.IterationTimeoutMs}ms. " +
                     "This usually means a controlled thread blocked outside of Fray's primitives.\n" +
-                    (uncontrolled is { Any: true } ? $"In addition, {uncontrolled}" : UncontrolledThreads.RewritingHint()));
+                    uncontrolled + (uncontrolled.HasThreads ? "" : UncontrolledCode.RewritingHint()));
                 // Prefer a bug the engine already found over the watchdog error.
                 bugFound = context.BugFound ?? hang;
                 errorReport = (context.ErrorReport ?? "") + hang.Message + DumpThreads(context);
@@ -265,9 +265,9 @@ public static class FrayTestRunner
                 {
                     bugFound = context.BugFound;
                     errorReport = context.ErrorReport;
-                    if (uncontrolled is { Any: true })
+                    if (uncontrolled.ToString() is { Length: > 0 } explanation)
                     {
-                        errorReport = $"This may be a false alarm: {uncontrolled}{errorReport}";
+                        errorReport = $"This may be a false alarm. {explanation}{errorReport}";
                     }
                     failingSchedule = recorder.RecordingsAtError ?? recorder.Recordings.ToList();
                     if (!config.IsReplay && config.ReportDirectory != null)
@@ -280,10 +280,10 @@ public static class FrayTestRunner
                     break;
                 }
             }
-            else if (uncontrolled is { Any: true })
+            else if (uncontrolled.HasThreads)
             {
                 bugFound ??= new UncontrolledThreadException(
-                    $"Fray cannot check this test: {uncontrolled}" +
+                    $"Fray cannot check this test. {uncontrolled}" +
                     "If these threads do not matter for the test, set AllowUncontrolledThreads to true.");
                 errorReport ??= bugFound.Message;
                 if (!config.ExploreMode)

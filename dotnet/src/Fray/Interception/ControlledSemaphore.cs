@@ -1,3 +1,4 @@
+using Fray.Core;
 using Fray.Core.Contexts;
 
 namespace Fray.Interception;
@@ -22,7 +23,7 @@ public static class ControlledSemaphore
     {
         if (releaseCount < 1 || ControlledWaitHandle.Use(semaphore) is not [SemaphoreHandleContext model])
         {
-            return semaphore.Release(releaseCount);
+            return UncontrolledCode.Signal(() => semaphore.Release(releaseCount));
         }
         return model.Release(releaseCount) ?? throw new SemaphoreFullException();
     }

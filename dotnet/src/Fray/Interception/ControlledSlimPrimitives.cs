@@ -39,7 +39,7 @@ public static class ControlledSemaphoreSlim
         var runContext = FrayRuntime.ControlledContext();
         if (runContext == null)
         {
-            return semaphore.Release(releaseCount);
+            return Core.UncontrolledCode.Signal(() => semaphore.Release(releaseCount));
         }
         var previousCount = runContext.SemaphorePermits(semaphore, semaphore.CurrentCount);
         runContext.SemaphoreRelease(semaphore, semaphore.CurrentCount, releaseCount);

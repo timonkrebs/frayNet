@@ -59,7 +59,12 @@ public static class AssemblyRewriter
         var (redirected, instrumented) = alreadyRewritten
             ? (0, 0)
             : Instrument(assembly, redirections, options.InstrumentMemoryAccesses);
-        var uncontrolledApis = new UncontrolledApiScanner(redirections).Scan(assembly.MainModule);
+        var scanner = new UncontrolledApiScanner(redirections);
+        var uncontrolledApis = scanner.Scan(assembly.MainModule);
+        if (!alreadyRewritten)
+        {
+            AnnounceUses(scanner.Unsupported, assembly.MainModule, redirections);
+        }
         if (options.NewAssemblyName != null)
         {
             assembly.Name.Name = options.NewAssemblyName;
@@ -280,6 +285,38 @@ public static class AssemblyRewriter
         body.OptimizeMacros();
     }
 
+    /// <summary>Inserts calls to <see cref="UncontrolledApiHooks"/>.</summary>
+    private static void AnnounceUses(IEnumerable<(MethodDefinition Method, Instruction Instruction, string Api)> uses,
+        ModuleDefinition module, Redirections redirections)
+    {
+        foreach (var usesInMethod in uses.GroupBy(use => use.Method))
+        {
+            var body = usesInMethod.Key.Body;
+            body.SimplifyMacros();
+            var il = body.GetILProcessor();
+            foreach (var (_, instruction, api) in usesInMethod)
+            {
+                var onUse = redirections.FindHelper(typeof(UncontrolledApiHooks), nameof(UncontrolledApiHooks.OnUse), module);
+                InsertBeforeWithRetarget(body, il, FirstPrefixOf(instruction),
+                    new[] { il.Create(OpCodes.Ldstr, api), il.Create(OpCodes.Call, onUse) });
+            }
+            body.OptimizeMacros();
+        }
+    }
+
+    /// <summary>
+    /// Prefixes (<c>volatile.</c>, <c>constrained.</c>) must stay glued to their
+    /// instruction: hooks are inserted before the first one.
+    /// </summary>
+    private static Instruction FirstPrefixOf(Instruction instruction)
+    {
+        while (instruction.Previous != null && instruction.Previous.OpCode.OpCodeType == OpCodeType.Prefix)
+        {
+            instruction = instruction.Previous;
+        }
+        return instruction;
+    }
+
     private static bool TryInstrumentFieldAccess(MethodBody body, ILProcessor il, ModuleDefinition module,
         Redirections redirections, Instruction instruction)
     {
@@ -313,14 +350,6 @@ public static class AssemblyRewriter
         }
 
         var fieldId = MemoryHooks.StableHash($"{fieldDefinition.DeclaringType.FullName}::{fieldDefinition.Name}");
-
-        // Prefixes (volatile., unaligned.) must stay glued to their
-        // instruction: insert the hook before the first prefix.
-        var anchor = instruction;
-        while (anchor.Previous != null && anchor.Previous.OpCode.OpCodeType == OpCodeType.Prefix)
-        {
-            anchor = anchor.Previous;
-        }
 
         List<Instruction> hook;
         switch (code)
@@ -376,7 +405,7 @@ public static class AssemblyRewriter
             }
         }
 
-        InsertBeforeWithRetarget(body, il, anchor, hook);
+        InsertBeforeWithRetarget(body, il, FirstPrefixOf(instruction), hook);
         return true;
     }
 
