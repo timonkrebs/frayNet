@@ -29,6 +29,12 @@ public sealed class RewriteResult
 
     /// <summary>The input had been rewritten before; its code was not changed again.</summary>
     public bool AlreadyRewritten { get; init; }
+
+    /// <summary>
+    /// What the assembly uses beyond Fray's control, most important first. Tests
+    /// should not depend on it.
+    /// </summary>
+    public required IReadOnlyList<UncontrolledApi> UncontrolledApis { get; init; }
 }
 
 /// <summary>
@@ -48,10 +54,13 @@ public static class AssemblyRewriter
         using var assembly = AssemblyFile.Read(options.InputPath);
         RequireRewritable(assembly, options.InputPath);
 
+        var redirects = BuildRedirectMap();
         var alreadyRewritten = IsRewritten(assembly);
         var (redirected, instrumented) = alreadyRewritten
             ? (0, 0)
-            : Instrument(assembly, options.InstrumentMemoryAccesses);
+            : Instrument(assembly, redirects, options.InstrumentMemoryAccesses);
+        var redirectedMembers = redirects.Keys.Select(signature => signature[..signature.IndexOf('(')]).ToHashSet();
+        var uncontrolledApis = new UncontrolledApiScanner(redirectedMembers).Scan(assembly.MainModule);
         if (options.NewAssemblyName != null)
         {
             assembly.Name.Name = options.NewAssemblyName;
@@ -69,7 +78,29 @@ public static class AssemblyRewriter
             RedirectedCalls = redirected,
             InstrumentedFieldAccesses = instrumented,
             AlreadyRewritten = alreadyRewritten,
+            UncontrolledApis = uncontrolledApis,
         };
+    }
+
+    /// <summary>
+    /// The assemblies used by the one at <paramref name="path"/> that were built
+    /// from source as well (their symbols are next to them) but have not been
+    /// rewritten. Fray does not see their threads, locks and fields.
+    /// </summary>
+    public static IReadOnlyList<string> FindForgottenReferences(string path)
+    {
+        using var assembly = AssemblyFile.Read(path);
+        var directory = Path.GetDirectoryName(Path.GetFullPath(path))!;
+        return assembly.MainModule.AssemblyReferences
+            .Where(reference => reference.Name is not ("Fray" or "Fray.Xunit" or "Fray.Rewriter"))
+            .Select(reference => Path.Combine(directory, reference.Name + ".dll"))
+            .Where(file => File.Exists(file) && File.Exists(Path.ChangeExtension(file, ".pdb")))
+            .Where(file =>
+            {
+                using var reference = AssemblyFile.Read(file);
+                return !IsRewritten(reference);
+            })
+            .ToArray();
     }
 
     private static void RequireRewritable(AssemblyDefinition assembly, string path)
@@ -89,9 +120,9 @@ public static class AssemblyRewriter
     private static bool IsRewritten(AssemblyDefinition assembly) =>
         assembly.CustomAttributes.Any(a => a.AttributeType.FullName == typeof(FrayRewrittenAttribute).FullName);
 
-    private static (int Redirected, int Instrumented) Instrument(AssemblyDefinition assembly, bool instrumentMemory)
+    private static (int Redirected, int Instrumented) Instrument(AssemblyDefinition assembly,
+        IReadOnlyDictionary<string, System.Reflection.MethodBase> redirects, bool instrumentMemory)
     {
-        var redirects = BuildRedirectMap();
         var module = assembly.MainModule;
         var redirected = 0;
         var instrumented = 0;
@@ -135,23 +166,32 @@ public static class AssemblyRewriter
 
         foreach (var instruction in body.Instructions)
         {
-            if (instruction.OpCode.Code is not (Code.Call or Code.Callvirt or Code.Newobj) ||
+            if (instruction.OpCode.Code is not (Code.Call or Code.Callvirt or Code.Newobj or Code.Ldftn) ||
                 instruction.Operand is not MethodReference target)
             {
                 continue;
             }
-            if (redirects.TryGetValue(SignatureKey(target), out var shim))
+            var redirection = redirects.TryGetValue(SignatureKey(target), out var shim)
+                ? module.ImportReference(shim)
+                : FindGenericRedirection(target, module);
+            if (redirection == null)
+            {
+                continue;
+            }
+            if (instruction.OpCode.Code != Code.Ldftn)
             {
                 // Instance methods and constructors become static shim calls
                 // taking the instance / returning it: identical stack effect.
                 instruction.OpCode = OpCodes.Call;
-                instruction.Operand = module.ImportReference(shim);
-                redirected++;
             }
-            else if (TryRedirectGenericCall(instruction, target, module))
+            else if (target.HasThis && redirection.Parameters[0].ParameterType.IsByReference)
             {
-                redirected++;
+                // A delegate (new Thread(resetEvent.Set)) can be bound to the
+                // first argument of the shim, but only if that is an object.
+                continue;
             }
+            instruction.Operand = redirection;
+            redirected++;
         }
 
         // Skip constructors: hooks would observe partially constructed
@@ -182,8 +222,7 @@ public static class AssemblyRewriter
     /// cannot express. Shim generic arguments are the declaring type's
     /// arguments followed by the call's own method arguments.
     /// </summary>
-    private static bool TryRedirectGenericCall(Instruction instruction, MethodReference target,
-        ModuleDefinition module)
+    private static MethodReference? FindGenericRedirection(MethodReference target, ModuleDefinition module)
     {
         var genericType = target.DeclaringType as GenericInstanceType;
         var elementName = genericType?.ElementType.FullName ?? target.DeclaringType.FullName;
@@ -345,16 +384,14 @@ public static class AssemblyRewriter
 
         if (shim == null)
         {
-            return false;
+            return null;
         }
-        var redirected = new GenericInstanceMethod(module.ImportReference(shim));
+        var redirection = new GenericInstanceMethod(module.ImportReference(shim));
         foreach (var argument in genericArguments)
         {
-            redirected.GenericArguments.Add(argument);
+            redirection.GenericArguments.Add(argument);
         }
-        instruction.OpCode = OpCodes.Call;
-        instruction.Operand = redirected;
-        return true;
+        return redirection;
     }
 
     private static bool TryInstrumentFieldAccess(MethodBody body, ILProcessor il, ModuleDefinition module,
@@ -617,8 +654,6 @@ public static class AssemblyRewriter
         Redirect(asyncBuilder.GetProperty("Task")!.GetGetMethod(), controlledAsync, "GetTask", new[] { asyncBuilderRef });
         Redirect(asyncBuilder.GetMethod("SetResult", Type.EmptyTypes), controlledAsync, "SetResult", new[] { asyncBuilderRef });
         Redirect(asyncBuilder.GetMethod("SetException", new[] { typeof(Exception) }), controlledAsync, "SetException", new[] { asyncBuilderRef, typeof(Exception) });
-        var taskAwaiter = typeof(System.Runtime.CompilerServices.TaskAwaiter);
-        Redirect(taskAwaiter.GetMethod("GetResult", Type.EmptyTypes), controlledAsync, "GetResult", new[] { taskAwaiter.MakeByRefType() });
         var voidBuilder = typeof(System.Runtime.CompilerServices.AsyncVoidMethodBuilder);
         Redirect(voidBuilder.GetMethod("SetException", new[] { typeof(Exception) }), controlledAsync, "SetException", new[] { voidBuilder.MakeByRefType(), typeof(Exception) });
         var valueTaskBuilder = typeof(System.Runtime.CompilerServices.AsyncValueTaskMethodBuilder);

@@ -64,6 +64,20 @@ public class RewriterTests : IClassFixture<RewrittenAssemblyFixture>
         Assert.True(_fixture.Result.InstrumentedFieldAccesses > 0, "no field accesses were instrumented");
     }
 
+    [Theory]
+    [InlineData("Fray.TargetCode.SlimTargets", "MethodGroups")]
+    [InlineData("Fray.TargetCode.AsyncTargets", "AsyncConfiguredDelay")]
+    public void ControlsLessCommonWaysToCallAnApi(string typeName, string methodName)
+    {
+        var result = FrayTestRunner.Run(Target(typeName, methodName), new FrayConfiguration
+        {
+            Iterations = 200,
+            Seed = 7,
+            IterationTimeoutMs = 5_000,
+        });
+        Assert.True(result.BugFound == null, result.BugFound?.ToString());
+    }
+
     [Fact]
     public void FindsLostUpdateInPlainThreadCode()
     {

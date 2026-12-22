@@ -128,4 +128,8 @@ public static class AsyncTargets
             throw new InvalidOperationException($"WhenAll update went wrong: counter is {counter.Value}.");
         }
     }
+
+    private static async Task ConfiguredDelayAsync() => await Task.Delay(1).ConfigureAwait(false);
+
+    public static void AsyncConfiguredDelay() => ConfiguredDelayAsync().Wait();
 }

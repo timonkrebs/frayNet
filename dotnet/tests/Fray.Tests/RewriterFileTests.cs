@@ -208,6 +208,35 @@ public sealed class RewriterFileTests : IDisposable
         Assert.DoesNotContain("--in-place", RunCommand(path, "--name", "Other").Output);
     }
 
+    [Fact]
+    public void CommandListsUncontrolledApisAsWarnings()
+    {
+        var path = CopyTarget();
+        var output = RunCommand("--in-place", path).Output;
+        // The format in which MSBuild recognizes a warning.
+        Assert.Matches(@"(?m)^\S+UncontrolledTargets\.cs\(\d+\): warning FRAY001: System\.Threading\.Mutex is not " +
+            @"controlled by Fray \(ReleaseMutex; 1 place\)\.", output);
+        Assert.Matches(@"(?m)^\S+UncontrolledTargets\.cs\(\d+\): warning FRAY002: System\.Threading\.Volatile ", output);
+
+        File.Delete(Path.ChangeExtension(path, ".pdb"));
+        Assert.Contains($"{path}: warning FRAY001: System.Threading.Mutex is not controlled by Fray " +
+            "(ReleaseMutex; 1 place, first in UncontrolledTargets.BlocksForReal).", RunCommand(path).Output);
+    }
+
+    [Fact]
+    public void CommandWarnsAboutForgottenReferences()
+    {
+        var (library, dependency) = CreateLibraryWithDependency();
+        // Assemblies without symbols are taken for packages.
+        Assert.DoesNotContain("FRAY003", RunCommand("--in-place", library).Output);
+
+        File.WriteAllText(Path.ChangeExtension(dependency, ".pdb"), "");
+        Assert.Contains($"{library}: warning FRAY003: Dependency.dll is used here but has not been rewritten.",
+            RunCommand("--in-place", library).Output);
+
+        Assert.DoesNotContain("FRAY003", RunCommand("--in-place", library, dependency).Output);
+    }
+
     [Theory]
     [InlineData("--output needs a value", "a.dll", "--output")]
     [InlineData("--name needs a value", "a.dll", "--name")]

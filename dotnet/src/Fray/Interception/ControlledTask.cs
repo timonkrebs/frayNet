@@ -23,7 +23,15 @@ public static class ControlledTask
         // Set for tasks created by Delay, which have no carrier thread: when
         // the delay elapses, or NotTimed if it never does.
         public long? DelayDeadline;
+        public TaskCompletionSource? DelayCompletion;
         public bool IsDelay => DelayDeadline.HasValue;
+
+        /// <summary>Ends a delay, also for the awaiters of the real task.</summary>
+        public void ElapseDelay()
+        {
+            Completed = true;
+            DelayCompletion!.TrySetResult();
+        }
     }
 
     private static readonly ConditionalWeakTable<Task, Entry> Entries = new();
@@ -31,9 +39,6 @@ public static class ControlledTask
     /// <summary>Registers a promise entry: a task completed by an explicit signal
     /// (async-method builder, TaskCompletionSource, WhenAll) rather than a carrier.</summary>
     internal static Entry EnsurePromiseEntry(Task task) => Entries.GetValue(task, _ => new Entry());
-
-    internal static bool IsMappedDelay(Task task) =>
-        Entries.TryGetValue(task, out var entry) && entry.IsDelay;
 
     /// <summary>
     /// Completes a promise entry and wakes its model waiters, mirroring the
@@ -186,11 +191,16 @@ public static class ControlledTask
     private static Task DelayCore(RunContext runContext, long millisecondsDelay)
     {
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        Entries.Add(completion.Task, new Entry
+        var entry = new Entry
         {
             DelayDeadline = runContext.DeadlineFor(millisecondsDelay),
-            Completed = millisecondsDelay == 0,
-        });
+            DelayCompletion = completion,
+        };
+        if (millisecondsDelay == 0)
+        {
+            entry.ElapseDelay();
+        }
+        Entries.Add(completion.Task, entry);
         return completion.Task;
     }
 
@@ -261,7 +271,10 @@ public static class ControlledTask
             var elapsesInTime = deadline != BlockedOperation.NotTimed &&
                 (blockedUntil == BlockedOperation.NotTimed || deadline <= blockedUntil);
             runContext.SleepUntil(elapsesInTime ? deadline : blockedUntil);
-            entry.Completed |= elapsesInTime;
+            if (elapsesInTime)
+            {
+                entry.ElapseDelay();
+            }
         }
         return entry.Completed;
     }
@@ -472,7 +485,7 @@ public static class ControlledTask
             if (!entry.Completed && entry.DelayDeadline != BlockedOperation.NotTimed &&
                 runContext.NowMs >= entry.DelayDeadline)
             {
-                entry.Completed = true;
+                entry.ElapseDelay();
             }
         }
         // A scheduling point: spin-waiting on IsCompleted must let the

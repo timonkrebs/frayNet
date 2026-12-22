@@ -22,6 +22,8 @@ public static class RewriterCommand
           -h, --help         Show this help.
         """;
 
+    private const int MaxMembers = 5;
+
     /// <returns>The exit code: 0 if every assembly was rewritten.</returns>
     public static int Run(IReadOnlyList<string> arguments, TextWriter output, TextWriter error)
     {
@@ -90,6 +92,7 @@ public static class RewriterCommand
         }
 
         var exitCode = 0;
+        var rewritten = new List<string>();
         foreach (var input in inputs)
         {
             try
@@ -102,10 +105,20 @@ public static class RewriterCommand
                     InstrumentMemoryAccesses = instrumentMemory,
                 });
                 Report(input, result, renamed: name != null, output);
+                rewritten.Add(input);
             }
             catch (Exception e) when (e is RewriteException or IOException or UnauthorizedAccessException)
             {
                 exitCode = Fail(e.Message);
+            }
+        }
+        // Only now, so that the order of the assemblies does not matter.
+        foreach (var input in rewritten)
+        {
+            foreach (var reference in AssemblyRewriter.FindForgottenReferences(input))
+            {
+                output.WriteLine($"{input}: warning FRAY003: {Path.GetFileName(reference)} is used here but has not " +
+                    "been rewritten. Fray does not see its threads, locks and fields.");
             }
         }
         return exitCode;
@@ -117,6 +130,10 @@ public static class RewriterCommand
             ? $"{input} has already been rewritten."
             : $"Rewrote {input} ({result.RedirectedCalls} calls redirected, " +
               $"{result.InstrumentedFieldAccesses} field accesses instrumented).");
+        foreach (var api in result.UncontrolledApis)
+        {
+            output.WriteLine(Describe(input, api));
+        }
         if (Path.GetFullPath(result.OutputPath) == Path.GetFullPath(input))
         {
             return;
@@ -127,5 +144,22 @@ public static class RewriterCommand
             output.WriteLine("  The assembly name is unchanged, so tests that find the original keep using it. " +
                 "Replace the original (--in-place) or choose a new name (--name).");
         }
+    }
+
+    private static string Describe(string input, UncontrolledApi api)
+    {
+        var (code, problem, consequence) = api.Kind == UncontrolledApiKind.Unsupported
+            ? ("FRAY001", "is not controlled by Fray", "Tests that use it can hang, fail for no reason or miss bugs.")
+            : ("FRAY002", "works, but Fray does not switch threads there",
+                "Bugs around it can be missed, and a loop that waits for a change can hang.");
+        var members = string.Join(", ", api.Members.Take(MaxMembers));
+        if (api.Members.Count > MaxMembers)
+        {
+            members += $" and {api.Members.Count - MaxMembers} more";
+        }
+        var places = api.Count == 1 ? "1 place" : $"{api.Count} places";
+        var first = api.Location == null ? $", first in {api.Caller}" : "";
+        return $"{api.Location ?? input}: warning {code}: {api.Name} {problem} " +
+            $"({members}; {places}{first}). {consequence}";
     }
 }

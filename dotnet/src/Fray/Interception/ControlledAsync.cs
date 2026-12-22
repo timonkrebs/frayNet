@@ -317,23 +317,4 @@ public static class ControlledAsync
         object boxed = awaiter!;
         return (Task?)field.GetValue(boxed);
     }
-
-    // -----------------------------------------------------------------
-    // TaskAwaiter
-    // -----------------------------------------------------------------
-
-    public static void GetResult(ref TaskAwaiter awaiter)
-    {
-        var runContext = FrayRuntime.ControlledContext();
-        if (runContext != null)
-        {
-            // A Delay task's real Task never completes; its model entry does.
-            var awaited = ExtractAwaitedTask(ref awaiter);
-            if (awaited != null && ControlledTask.IsMappedDelay(awaited))
-            {
-                return;
-            }
-        }
-        awaiter.GetResult();
-    }
 }

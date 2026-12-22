@@ -116,4 +116,28 @@ public static class SlimTargets
 
         FireAndForget();
     }
+
+    /// <summary>Passes controlled methods on as delegates instead of calling them.</summary>
+    public static void MethodGroups()
+    {
+        var ready = new ManualResetEventSlim(false);
+        var thread = new Thread(ready.Set);
+        thread.Start();
+        ready.Wait();
+        thread.Join();
+
+        var source = new TaskCompletionSource<int>();
+        Action<int> sleep = Thread.Sleep;
+        Action<int> complete = source.SetResult;
+        var worker = new Thread(() =>
+        {
+            sleep(1);
+            complete(7);
+        });
+        worker.Start();
+        if (source.Task.Result != 7)
+        {
+            throw new InvalidOperationException($"Expected 7, got {source.Task.Result}.");
+        }
+    }
 }

@@ -1,0 +1,392 @@
+using System.Text.RegularExpressions;
+using Fray.Interception;
+using Mono.Cecil;
+using Mono.Cecil.Cil;
+
+namespace Fray.Rewriter;
+
+/// <summary>
+/// Finds the concurrency APIs that are left in an assembly after its calls were
+/// redirected. Everything in the concurrency namespaces counts unless it is
+/// known to be harmless, so APIs nobody has thought of are reported as well.
+/// </summary>
+internal sealed class UncontrolledApiScanner
+{
+    private const string Threading = "System.Threading.";
+    private const string Tasks = "System.Threading.Tasks.";
+    private const string CompilerServices = "System.Runtime.CompilerServices.";
+
+    /// <summary>Members that neither wait, nor run code on other threads, nor show their progress.</summary>
+    private static readonly Dictionary<string, string> Harmless = new()
+    {
+        [Threading + "Thread"] =
+            "CurrentThread ManagedThreadId Name IsBackground IsThreadPoolThread Priority CurrentCulture " +
+            "CurrentUICulture CurrentPrincipal ExecutionContext ApartmentState GetApartmentState SetApartmentState " +
+            "TrySetApartmentState AllocateDataSlot AllocateNamedDataSlot GetNamedDataSlot FreeNamedDataSlot GetData " +
+            "SetData GetHashCode GetCurrentProcessorId GetDomain GetDomainID MemoryBarrier BeginCriticalRegion " +
+            "EndCriticalRegion BeginThreadAffinity EndThreadAffinity DisableComObjectEagerCleanup",
+        [Threading + "Monitor"] = "LockContentionCount",
+        [Threading + "Interlocked"] = "MemoryBarrier MemoryBarrierProcessWide",
+        [Threading + "Volatile"] = "ReadBarrier WriteBarrier",
+        [Threading + "SpinWait"] = "Count NextSpinWillYield Reset",
+        [Threading + "ThreadPool"] =
+            "SetMinThreads SetMaxThreads GetMinThreads GetMaxThreads GetAvailableThreads ThreadCount " +
+            "PendingWorkItemCount CompletedWorkItemCount",
+        [Threading + "CancellationToken"] = "None CanBeCanceled WaitHandle Equals GetHashCode op_Equality op_Inequality",
+        [Threading + "CancellationTokenSource"] = "Token CreateLinkedTokenSource",
+        [Threading + "CancellationTokenRegistration"] = "Token Equals GetHashCode op_Equality op_Inequality",
+        [Threading + "SynchronizationContext"] =
+            "Current SetSynchronizationContext CreateCopy OperationStarted OperationCompleted " +
+            "IsWaitNotificationRequired SetWaitNotificationRequired",
+        [Threading + "WaitHandle"] = "Handle SafeWaitHandle",
+        [Threading + "ManualResetEventSlim"] = "SpinCount",
+        [Threading + "ReaderWriterLockSlim"] = "RecursionPolicy",
+        [Threading + "CountdownEvent"] = "InitialCount",
+        [Threading + "PeriodicTimer"] = "Period",
+        [Threading + "Timer"] = "ActiveCount",
+        [Tasks + "Task"] =
+            "CompletedTask FromResult FromException FromCanceled Id CurrentId AsyncState CreationOptions Factory " +
+            "ConfigureAwait GetAwaiter Yield",
+        [Tasks + "ValueTask"] =
+            "CompletedTask FromResult FromException FromCanceled AsTask Preserve ConfigureAwait GetAwaiter Equals " +
+            "GetHashCode ToString op_Equality op_Inequality",
+        [Tasks + "TaskFactory"] = "CancellationToken ContinuationOptions CreationOptions Scheduler",
+        [Tasks + "TaskScheduler"] =
+            "Current Default Id MaximumConcurrencyLevel FromCurrentSynchronizationContext UnobservedTaskException",
+        [Tasks + "TaskAsyncEnumerableExtensions"] = "ConfigureAwait WithCancellation",
+        ["System.Collections.Concurrent.BlockingCollection"] = "BoundedCapacity",
+        ["System.Collections.Concurrent.ConcurrentDictionary"] = "Comparer",
+        ["System.Lazy"] = "ToString Metadata",
+        ["System.TimeProvider"] =
+            "System GetUtcNow GetLocalNow GetTimestamp TimestampFrequency LocalTimeZone GetElapsedTime",
+        ["System.Timers.Timer"] =
+            "AutoReset Interval Elapsed Site SynchronizingObject BeginInit EndInit Close Stop",
+        ["System.ComponentModel.BackgroundWorker"] =
+            "DoWork ProgressChanged RunWorkerCompleted WorkerReportsProgress WorkerSupportsCancellation",
+        ["System.Collections.Generic.IAsyncEnumerator"] = "Current DisposeAsync",
+        [CompilerServices + "PoolingAsyncValueTaskMethodBuilder"] =
+            "Create Start SetStateMachine SetResult SetException Task",
+        [CompilerServices + "ConfiguredCancelableAsyncEnumerable"] =
+            "ConfigureAwait WithCancellation GetAsyncEnumerator Current DisposeAsync",
+    };
+
+    /// <summary>Types without any member that matters.</summary>
+    private static readonly HashSet<string> HarmlessTypes = new()
+    {
+        Threading + "ThreadLocal", Threading + "AsyncLocal", Threading + "AsyncLocalValueChangedArgs",
+        Threading + "ExecutionContext", Threading + "AsyncFlowControl", Threading + "HostExecutionContext",
+        Threading + "HostExecutionContextManager", Threading + "CompressedStack",
+        // Only used together with an API that is reported itself.
+        Tasks + "ParallelOptions", Tasks + "ParallelLoopState", Tasks + "ParallelLoopResult",
+        Tasks + "Sources.ManualResetValueTaskSourceCore", Threading + "Channels.Channel",
+        "System.Collections.Concurrent.Partitioner", "System.Collections.Concurrent.OrderablePartitioner",
+        // Redirected as far as necessary.
+        CompilerServices + "AsyncTaskMethodBuilder", CompilerServices + "AsyncValueTaskMethodBuilder",
+        CompilerServices + "AsyncVoidMethodBuilder", CompilerServices + "ConfiguredAsyncDisposable",
+    };
+
+    /// <summary>Members that work but give other threads no turn; "*" stands for all others.</summary>
+    private static readonly Dictionary<string, string> NoSchedulingPoint = new()
+    {
+        [Threading + "Thread"] = "VolatileRead VolatileWrite SpinWait",
+        [Threading + "Interlocked"] = "*",
+        [Threading + "Volatile"] = "*",
+        [Threading + "SpinWait"] = "*",
+        [Threading + "CancellationToken"] = "*",
+        [Threading + "CancellationTokenSource"] = "IsCancellationRequested Cancel TryReset",
+        [Threading + "CancellationTokenRegistration"] = "Unregister",
+        [Tasks + "Task"] = "IsCompleted IsCompletedSuccessfully IsFaulted IsCanceled Status Exception",
+        [Tasks + "ValueTask"] = "IsCompleted IsCompletedSuccessfully IsFaulted IsCanceled",
+        [Threading + "Channels.ChannelReader"] = "TryRead TryPeek Count CanCount CanPeek",
+        [Threading + "Channels.ChannelWriter"] = "TryWrite Complete TryComplete",
+        ["System.Collections.Concurrent.ConcurrentBag"] = "*",
+        ["System.Collections.Concurrent.ConcurrentDictionary"] = "*",
+        ["System.Collections.Concurrent.ConcurrentQueue"] = "*",
+        ["System.Collections.Concurrent.ConcurrentStack"] = "*",
+        ["System.Collections.Concurrent.IProducerConsumerCollection"] = "*",
+        ["System.Lazy"] = "IsValueCreated",
+        ["System.ComponentModel.BackgroundWorker"] = "CancellationPending IsBusy CancelAsync",
+    };
+
+    private static readonly HashSet<string> OtherConcurrencyTypes = new()
+    {
+        "System.Lazy", "System.TimeProvider", "System.Timers.Timer", "System.ComponentModel.BackgroundWorker",
+        "System.Linq.ParallelEnumerable", "System.Collections.Generic.IAsyncEnumerator",
+    };
+
+    /// <summary>What Fray can resume an async method from.</summary>
+    private static readonly HashSet<string> KnownAwaiters = new()
+    {
+        CompilerServices + "TaskAwaiter", CompilerServices + "ConfiguredTaskAwaitable/ConfiguredTaskAwaiter",
+        CompilerServices + "ValueTaskAwaiter",
+        CompilerServices + "ConfiguredValueTaskAwaitable/ConfiguredValueTaskAwaiter",
+        CompilerServices + "YieldAwaitable/YieldAwaiter",
+    };
+
+    private sealed record Use(UncontrolledApiKind Kind, string Name, string Member, string? Location, string Caller);
+
+    private readonly IReadOnlySet<string> _redirectedMembers;
+    private readonly List<Use> _uses = new();
+
+    /// <param name="redirectedMembers">Every <c>Type::Member</c> with at least one overload Fray controls.</param>
+    public UncontrolledApiScanner(IReadOnlySet<string> redirectedMembers) => _redirectedMembers = redirectedMembers;
+
+    public IReadOnlyList<UncontrolledApi> Scan(ModuleDefinition module)
+    {
+        foreach (var method in module.GetTypes().SelectMany(type => type.Methods))
+        {
+            if (method.IsSynchronized)
+            {
+                Report(UncontrolledApiKind.Unsupported, "[MethodImpl(MethodImplOptions.Synchronized)]",
+                    DisplayName(method), method, null);
+            }
+            // What the compiler generates around an async Main only waits for it.
+            if (!method.HasBody || (method == module.EntryPoint && method.Name == "<Main>"))
+            {
+                continue;
+            }
+            foreach (var instruction in method.Body.Instructions)
+            {
+                if (instruction.Operand is MethodReference target)
+                {
+                    Inspect(method, instruction, target);
+                }
+            }
+        }
+        return _uses
+            .GroupBy(use => (use.Kind, use.Name))
+            .OrderBy(group => group.Key.Kind).ThenBy(group => group.Key.Name, StringComparer.Ordinal)
+            .Select(group => new UncontrolledApi
+            {
+                Kind = group.Key.Kind,
+                Name = group.Key.Name,
+                Members = group.Select(use => use.Member).Distinct().Order(StringComparer.Ordinal).ToArray(),
+                Count = group.Count(),
+                Location = group.First().Location,
+                Caller = group.First().Caller,
+            })
+            .ToArray();
+    }
+
+    private void Report(UncontrolledApiKind kind, string name, string member, MethodDefinition method,
+        Instruction? instruction) =>
+        _uses.Add(new Use(kind, name, member, FindLocation(method, instruction), DisplayName(method)));
+
+    private void Inspect(MethodDefinition method, Instruction instruction, MethodReference target)
+    {
+        // The assembly's own types may live in these namespaces, too.
+        if (target.DeclaringType.GetElementType().Scope == method.Module)
+        {
+            return;
+        }
+        var type = WithoutArity(target.DeclaringType.GetElementType().FullName);
+        if (type == typeof(ControlledAsync).FullName || type == typeof(ControlledValueTask).FullName)
+        {
+            InspectAwait(method, instruction, target);
+            return;
+        }
+        if (IsAwaiter(type))
+        {
+            InspectAwaiter(method, instruction, target.Name);
+            return;
+        }
+        if (type == CompilerServices + "AsyncIteratorMethodBuilder")
+        {
+            if (target.Name is "AwaitOnCompleted" or "AwaitUnsafeOnCompleted")
+            {
+                Report(UncontrolledApiKind.Unsupported, "await in an async iterator", DisplayName(method), method,
+                    instruction);
+            }
+            return;
+        }
+        var member = MemberName(target);
+        if (!IsConcurrencyType(type) || !Matters(type, member, target, method))
+        {
+            return;
+        }
+        var kind = NoSchedulingPoint.TryGetValue(type, out var members) && Contains(members, member)
+            ? UncontrolledApiKind.NoSchedulingPoint
+            : UncontrolledApiKind.Unsupported;
+        // Lazily initializing without a lock never waits.
+        if (type == Threading + "LazyInitializer" && target.Parameters.Count < 3)
+        {
+            kind = UncontrolledApiKind.NoSchedulingPoint;
+        }
+        Report(kind, type, Signature(type, member, target), method, instruction);
+    }
+
+    private static bool IsConcurrencyType(string type) =>
+        type.StartsWith(Threading, StringComparison.Ordinal) ||
+        type.StartsWith("System.Collections.Concurrent.", StringComparison.Ordinal) ||
+        (type.StartsWith(CompilerServices, StringComparison.Ordinal) &&
+            (type.Contains("Async") || type.Contains("Await"))) ||
+        OtherConcurrencyTypes.Contains(type);
+
+    private static bool Matters(string type, string member, MethodReference target, MethodDefinition caller)
+    {
+        if (HarmlessTypes.Contains(type) ||
+            (Harmless.TryGetValue(type, out var members) && Contains(members, member)) ||
+            // Cleaning up does not wait, except for running cancellation callbacks.
+            (member is "Dispose" or "Close" && type != Threading + "CancellationTokenRegistration") ||
+            // Delegates run where they are called.
+            member is "Invoke" or "GetAwaiter" ||
+            type.EndsWith("Exception") || type.EndsWith("EventArgs") || type.EndsWith("Options"))
+        {
+            return false;
+        }
+        if (member == ".ctor")
+        {
+            // Only these start something by themselves.
+            return type is Threading + "Timer" ||
+                (type is Threading + "CancellationTokenSource" && target.Parameters.Count > 0);
+        }
+        // The compiler makes every event thread-safe in this way.
+        return !(type == Threading + "Interlocked" && (caller.IsAddOn || caller.IsRemoveOn) &&
+            caller.CustomAttributes.Any(a => a.AttributeType.Name == "CompilerGeneratedAttribute"));
+    }
+
+    /// <summary>The suspension of an async method, already redirected to Fray.</summary>
+    private void InspectAwait(MethodDefinition method, Instruction instruction, MethodReference target)
+    {
+        if (target is not GenericInstanceMethod { Name: "AwaitOnCompleted" or "AwaitUnsafeOnCompleted" } suspension)
+        {
+            return;
+        }
+        if (suspension.Parameters[0].ParameterType.FullName.Contains("AsyncVoidMethodBuilder"))
+        {
+            Report(UncontrolledApiKind.Unsupported, "await in an async void method", DisplayName(method), method,
+                instruction);
+            return;
+        }
+        var awaited = WithoutArity(suspension.GenericArguments[^2].GetElementType().FullName);
+        if (!KnownAwaiters.Contains(awaited))
+        {
+            Report(UncontrolledApiKind.Unsupported, awaited, "await", method, instruction);
+        }
+    }
+
+    private static bool IsAwaiter(string type) =>
+        type.StartsWith(CompilerServices, StringComparison.Ordinal) && type.EndsWith("Awaiter");
+
+    /// <summary>
+    /// Awaiters are fine where the compiler uses them for <c>await</c>. Calling
+    /// <c>GetAwaiter().GetResult()</c> blocks the thread for real.
+    /// </summary>
+    private void InspectAwaiter(MethodDefinition method, Instruction instruction, string member)
+    {
+        var isAwait = method.Name == "MoveNext" && method.DeclaringType.Interfaces.Any(i =>
+            i.InterfaceType.FullName == CompilerServices + "IAsyncStateMachine");
+        switch (member)
+        {
+            case "GetResult" when !isAwait || FollowsGetAwaiter(instruction):
+                Report(UncontrolledApiKind.Unsupported, "GetAwaiter().GetResult()", DisplayName(method), method,
+                    instruction);
+                break;
+            case "get_IsCompleted" when !isAwait:
+                Report(UncontrolledApiKind.NoSchedulingPoint, "GetAwaiter().IsCompleted", DisplayName(method), method,
+                    instruction);
+                break;
+            case "OnCompleted" or "UnsafeOnCompleted":
+                Report(UncontrolledApiKind.Unsupported, "GetAwaiter().OnCompleted()", DisplayName(method), method,
+                    instruction);
+                break;
+        }
+    }
+
+    /// <summary>An await checks <c>IsCompleted</c> between getting the awaiter and its result.</summary>
+    private static bool FollowsGetAwaiter(Instruction instruction)
+    {
+        for (var previous = instruction.Previous; previous != null; previous = previous.Previous)
+        {
+            switch (previous.OpCode.Code)
+            {
+                case Code.Nop or Code.Dup or Code.Pop:
+                case Code.Stloc or Code.Stloc_S or Code.Stloc_0 or Code.Stloc_1 or Code.Stloc_2 or Code.Stloc_3:
+                case Code.Ldloca or Code.Ldloca_S:
+                    continue;
+                default:
+                    return previous.Operand is MethodReference { Name: "GetAwaiter" };
+            }
+        }
+        return false;
+    }
+
+    private static bool Contains(string members, string member) =>
+        members == "*" || members.Split(' ').Contains(member);
+
+    private static string MemberName(MethodReference method) => Regex.Replace(method.Name, "^(get|set|add|remove)_", "");
+
+    /// <summary>Only names the parameters where they matter: Fray controls other overloads.</summary>
+    private string Signature(string type, string member, MethodReference target)
+    {
+        if (member == ".ctor")
+        {
+            return "constructor";
+        }
+        return _redirectedMembers.Contains($"{type}::{target.Name}")
+            ? $"{member}({string.Join(", ", target.GetElementMethod().Parameters.Select(p => ShortName(p.ParameterType)))})"
+            : member;
+    }
+
+    private static string ShortName(TypeReference type) => type switch
+    {
+        ByReferenceType reference => "ref " + ShortName(reference.ElementType),
+        ArrayType array => ShortName(array.ElementType) + "[]",
+        GenericInstanceType generic =>
+            $"{WithoutArity(generic.Name)}<{string.Join(", ", generic.GenericArguments.Select(ShortName))}>",
+        GenericParameter => "T",
+        _ => type.FullName switch
+        {
+            "System.Boolean" => "bool",
+            "System.Int32" => "int",
+            "System.UInt32" => "uint",
+            "System.Int64" => "long",
+            "System.UInt64" => "ulong",
+            "System.Single" => "float",
+            "System.Double" => "double",
+            "System.Object" => "object",
+            _ => type.Name,
+        },
+    };
+
+    private static string WithoutArity(string name) => Regex.Replace(name, @"`\d+", "");
+
+    /// <summary>The method as written in the source, also for lambdas and async methods.</summary>
+    private static string DisplayName(MethodDefinition method)
+    {
+        var name = method.Name;
+        var type = method.DeclaringType;
+        while (type.DeclaringType != null && type.Name.StartsWith('<'))
+        {
+            if (Regex.Match(type.Name, "^<+([^<>]+)>") is { Success: true } generated)
+            {
+                name = generated.Groups[1].Value;
+            }
+            type = type.DeclaringType;
+        }
+        if (Regex.Match(name, "^<+([^<>]+)>") is { Success: true } lambda)
+        {
+            name = lambda.Groups[1].Value;
+        }
+        // Explicitly implemented interface members carry the interface's name.
+        if (name.LastIndexOf('.') is > 0 and var dot)
+        {
+            name = name[(dot + 1)..];
+        }
+        return $"{WithoutArity(type.Name)}.{name}";
+    }
+
+    private static string? FindLocation(MethodDefinition method, Instruction? instruction)
+    {
+        var points = method.DebugInformation.GetSequencePointMapping();
+        instruction ??= method.HasBody ? method.Body.Instructions.FirstOrDefault(points.ContainsKey) : null;
+        for (; instruction != null; instruction = instruction.Previous)
+        {
+            if (points.TryGetValue(instruction, out var point) && !point.IsHidden)
+            {
+                return $"{point.Document.Url}({point.StartLine})";
+            }
+        }
+        return null;
+    }
+}
