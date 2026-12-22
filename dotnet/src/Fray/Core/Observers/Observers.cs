@@ -111,5 +111,11 @@ public sealed class ScheduleVerifier : IScheduleObserver
 
     public void OnReportError(Exception exception) { }
 
-    public void OnExecutionDone(Exception? bugFound) { }
+    public void OnExecutionDone(Exception? bugFound)
+    {
+        if (_index < _schedules.Count)
+        {
+            Divergence ??= $"The execution ended after {_index} of {_schedules.Count} recorded steps.";
+        }
+    }
 }

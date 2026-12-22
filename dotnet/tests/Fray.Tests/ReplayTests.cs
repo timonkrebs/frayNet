@@ -198,6 +198,55 @@ public class ReplayTests
             second.FailingSchedule!.Select(r => (r.Scheduled, r.Operation)));
     }
 
+    [Theory]
+    [InlineData(SchedulerKind.Random)]
+    [InlineData(SchedulerKind.Pct)]
+    [InlineData(SchedulerKind.Pos)]
+    [InlineData(SchedulerKind.Surw)]
+    public void SeedOfAnUnseededRunRepeatsIt(SchedulerKind scheduler)
+    {
+        var first = FrayTestRunner.Run(LostUpdateBody, new FrayConfiguration { Iterations = 500, Scheduler = scheduler });
+        Assert.NotNull(first.Seed);
+
+        var second = FrayTestRunner.Run(LostUpdateBody,
+            new FrayConfiguration { Iterations = 500, Scheduler = scheduler, Seed = first.Seed });
+
+        Assert.NotNull(first.BugFound);
+        Assert.Equal(first.Iterations, second.Iterations);
+        Assert.Equal(
+            first.FailingSchedule!.Select(r => (r.Scheduled, r.Operation)),
+            second.FailingSchedule!.Select(r => (r.Scheduled, r.Operation)));
+    }
+
+    [Fact]
+    public void ReplayThatEndsTooEarlyIsADivergence()
+    {
+        var reportDirectory = Path.Combine(Path.GetTempPath(), $"fray-report-{Guid.NewGuid():N}");
+        try
+        {
+            var exploration = FrayTestRunner.Run(LostUpdateBody, new FrayConfiguration
+            {
+                Iterations = 500,
+                Seed = 1234,
+                ReportDirectory = reportDirectory,
+            });
+
+            // Takes the same first step and then has nothing left to do.
+            var replay = FrayTestRunner.Run(() => { }, FrayConfiguration.Replay(exploration.ReportPath!));
+
+            Assert.Null(replay.BugFound);
+            Assert.NotNull(replay.ReplayDivergence);
+            Assert.Null(replay.Seed);
+        }
+        finally
+        {
+            if (Directory.Exists(reportDirectory))
+            {
+                Directory.Delete(reportDirectory, recursive: true);
+            }
+        }
+    }
+
     [Fact]
     public void DeadlockReplaysToDeadlock()
     {

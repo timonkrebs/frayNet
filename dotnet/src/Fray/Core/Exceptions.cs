@@ -20,10 +20,12 @@ public sealed class DeadlockException : TargetTerminateException
     public DeadlockException() : base("Deadlock detected: all threads are blocked.") { }
 }
 
-/// <summary>The execution exceeded the configured maximum number of scheduling steps.</summary>
+/// <summary>The execution exceeded <see cref="FrayConfiguration.MaxScheduledSteps"/>.</summary>
 public sealed class LivenessException : TargetTerminateException
 {
-    public LivenessException() : base("Liveness violation: maximum number of scheduled steps exceeded.") { }
+    public LivenessException(int maxScheduledSteps) : base(
+        $"The iteration did not finish within {maxScheduledSteps} scheduling steps: it is stuck in an endless " +
+        "loop, waits for something that Fray does not control, or needs a higher MaxScheduledSteps.") { }
 }
 
 /// <summary>An internal invariant of the Fray engine was violated.</summary>

@@ -21,10 +21,119 @@ public class RobustnessTests
             }
         }, new FrayConfiguration { Iterations = 3, Seed = 7, MaxScheduledSteps = 300 });
 
-        // A liveness violation aborts the iteration but is not a bug.
+        // Only counted: the loop may be a correct one that needs more steps.
         Assert.True(result.BugFound == null, result.ErrorReport);
         Assert.Equal(3, result.Iterations);
+        Assert.Equal(3, result.AbortedIterations);
         Assert.True(Environment.TickCount64 - start < 30_000, "Livelock handling consumed wall time.");
+    }
+
+    [Theory]
+    [InlineData(SchedulerKind.Random)]
+    [InlineData(SchedulerKind.Fifo)]
+    [InlineData(SchedulerKind.Pct)]
+    [InlineData(SchedulerKind.Pos)]
+    [InlineData(SchedulerKind.Surw)]
+    public void StepLimitIsNotADeadlockForThoseWhoWait(SchedulerKind scheduler)
+    {
+        // Correct, but the worker needs more steps than allowed. The threads
+        // that wait for it must neither count as deadlocked nor hang.
+        var result = FrayTestRunner.Run(() =>
+        {
+            var gate = new object();
+            var latch = new FrayCountdownEvent(1);
+            var semaphore = new FraySemaphore(0);
+            var done = new FrayShared<bool>(false);
+            void WaitForMonitor()
+            {
+                FrayMonitor.Enter(gate);
+                while (!done.Value)
+                {
+                    FrayMonitor.Wait(gate);
+                }
+                FrayMonitor.Exit(gate);
+            }
+            var waiters = new Action[] { WaitForMonitor, latch.Wait, () => semaphore.Acquire() }
+                .Select(wait => FrayThread.StartNew(wait))
+                .ToList();
+            var signaled = false;
+            FrayThread.StartNew(() =>
+            {
+                for (var i = 0; i < 1_000; i++)
+                {
+                    FrayThread.Yield();
+                }
+                FrayMonitor.Enter(gate);
+                done.Value = true;
+                FrayMonitor.PulseAll(gate);
+                FrayMonitor.Exit(gate);
+                signaled = true;
+                latch.Signal();
+                semaphore.Release();
+            });
+            latch.Wait();
+            // Fails if the wait was only cut off, which is not a finding either.
+            Assert.True(signaled);
+            waiters.ForEach(t => t.Join());
+        }, new FrayConfiguration
+        {
+            Iterations = 20,
+            Seed = 7,
+            Scheduler = scheduler,
+            MaxScheduledSteps = 300,
+            IterationTimeoutMs = 10_000,
+        });
+
+        Assert.True(result.BugFound == null, result.ErrorReport);
+        Assert.Equal(20, result.AbortedIterations);
+    }
+
+    [Fact]
+    public void LivelockIsReportedOnRequest()
+    {
+        static void SpinForever()
+        {
+            while (true)
+            {
+                FrayThread.Yield();
+            }
+        }
+
+        var result = FrayTestRunner.Run(() => FrayThread.StartNew(SpinForever).Join(), new FrayConfiguration
+        {
+            Iterations = 3,
+            Seed = 7,
+            MaxScheduledSteps = 300,
+            ReportLivelocks = true,
+        });
+
+        Assert.IsType<LivenessException>(result.BugFound);
+        Assert.Equal(1, result.Iterations);
+        Assert.Equal(0, result.AbortedIterations);
+        Assert.Contains(nameof(SpinForever), result.ErrorReport);
+        Assert.Equal(300, result.FailingSchedule!.Count);
+    }
+
+    [Fact]
+    public void LoopThatWaitsForATimeoutIsNotReportedAsLivelock()
+    {
+        // In reality the loop ends as soon as the other thread wakes up.
+        var result = FrayTestRunner.Run(() =>
+        {
+            var done = new FrayShared<bool>(false);
+            FrayThread.StartNew(() =>
+            {
+                FrayThread.Sleep(1);
+                done.Value = true;
+            });
+            while (!done.Value)
+            {
+                FrayThread.Yield();
+            }
+        }, new FrayConfiguration { Iterations = 3, Seed = 7, MaxScheduledSteps = 300, ReportLivelocks = true });
+
+        Assert.True(result.BugFound == null, result.ErrorReport);
+        Assert.Equal(3, result.AbortedIterations);
     }
 
     [Fact]
@@ -44,6 +153,7 @@ public class RobustnessTests
 
         Assert.True(result.BugFound == null, result.ErrorReport);
         Assert.Equal(3, result.Iterations);
+        Assert.Equal(3, result.AbortedIterations);
     }
 
     [Theory]
@@ -119,6 +229,7 @@ public class RobustnessTests
 
         Assert.True(result.BugFound == null, result.ErrorReport);
         Assert.Equal(3, result.Iterations);
+        Assert.Equal(3, result.AbortedIterations);
     }
 
     [Fact]

@@ -15,6 +15,18 @@ public sealed class FrayResult
     /// <summary>Number of executed iterations.</summary>
     public int Iterations { get; init; }
 
+    /// <summary>
+    /// Number of iterations that were cut off at <see cref="FrayConfiguration.MaxScheduledSteps"/>:
+    /// whatever they would have done afterwards was not checked.
+    /// </summary>
+    public int AbortedIterations { get; init; }
+
+    /// <summary>
+    /// The <see cref="FrayConfiguration.Seed"/> that explores the same schedules
+    /// again, also when none was configured; null for a replay.
+    /// </summary>
+    public int? Seed { get; init; }
+
     public long ElapsedMilliseconds { get; init; }
 
     /// <summary>Where the failing schedule was saved, when a report directory is configured.</summary>
@@ -48,10 +60,25 @@ public sealed class FrayBugFoundException : Exception
 {
     public FrayResult Result { get; }
 
-    public FrayBugFoundException(FrayResult result)
-        : base($"Fray found a concurrency bug after {result.Iterations} iteration(s):\n{result.ErrorReport}", result.BugFound)
+    public FrayBugFoundException(FrayResult result) : base(Describe(result), result.BugFound)
     {
         Result = result;
+    }
+
+    private static string Describe(FrayResult result)
+    {
+        var finding = result.BugFound is LivenessException ? "a possible endless loop" : "a concurrency bug";
+        var seed = result.Seed.HasValue ? $" with Seed = {result.Seed}" : "";
+        var message = $"Fray found {finding} after {result.Iterations} iteration(s){seed}:\n{result.ErrorReport}";
+        if (result.ReportPath != null)
+        {
+            message += $"\nSaved for replay: {result.ReportPath}";
+        }
+        if (result.ReplayDivergence != null)
+        {
+            message += $"\nThe replay did not follow the recorded schedule: {result.ReplayDivergence}";
+        }
+        return message;
     }
 }
 
@@ -105,7 +132,8 @@ public static class FrayTestRunner
     private static FrayResult RunInternal(Action body, FrayConfiguration config)
     {
         var stopwatch = Stopwatch.StartNew();
-        var masterRandom = config.Seed.HasValue ? new Random(config.Seed.Value) : new Random();
+        var seed = config.Seed ?? Random.Shared.Next();
+        var masterRandom = new Random(seed);
 
         List<ScheduleRecording>? replayRecordings = null;
         ControlledRandom? replayRandom = null;
@@ -128,6 +156,7 @@ public static class FrayTestRunner
         string? replayDivergence = null;
         IReadOnlyList<ScheduleRecording>? failingSchedule = null;
         var executedIterations = 0;
+        var abortedIterations = 0;
 
         for (var iteration = 0; iteration < iterations; iteration++)
         {
@@ -214,6 +243,10 @@ public static class FrayTestRunner
             }
 
             replayDivergence ??= verifier?.Divergence;
+            if (context.StepLimitReached)
+            {
+                abortedIterations++;
+            }
 
             if (context.BugFound != null)
             {
@@ -238,6 +271,8 @@ public static class FrayTestRunner
         {
             BugFound = bugFound,
             Iterations = executedIterations,
+            AbortedIterations = abortedIterations,
+            Seed = config.IsReplay ? null : seed,
             ElapsedMilliseconds = stopwatch.ElapsedMilliseconds,
             ReportPath = reportPath,
             ErrorReport = errorReport,
@@ -271,7 +306,7 @@ public static class FrayTestRunner
     private static string SaveReport(FrayConfiguration config, RunContext context, IScheduler scheduler,
         IReadOnlyList<ScheduleRecording> failingSchedule, string? errorReport, int iteration)
     {
-        var directory = Path.Combine(config.ReportDirectory!, $"recording_{iteration}");
+        var directory = Path.GetFullPath(Path.Combine(config.ReportDirectory!, $"recording_{iteration}"));
         Directory.CreateDirectory(directory);
         File.WriteAllText(Path.Combine(directory, RecordingFileName), ScheduleRecordings.ToJson(failingSchedule));
         var randomSnapshot = context.RandomSnapshotAtError;

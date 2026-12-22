@@ -39,8 +39,21 @@ public sealed class FrayConfiguration
     /// <summary>Seed for reproducible exploration; random when null.</summary>
     public int? Seed { get; set; }
 
-    /// <summary>Aborts an iteration that exceeds this many scheduling steps (liveness guard). 0 disables.</summary>
+    /// <summary>
+    /// Cuts an iteration off after this many scheduling steps because it may be
+    /// stuck in an endless loop; 0 disables the limit. Such iterations are counted
+    /// in <see cref="FrayResult.AbortedIterations"/>.
+    /// </summary>
     public int MaxScheduledSteps { get; set; } = 100_000;
+
+    /// <summary>
+    /// Report an iteration that exceeds <see cref="MaxScheduledSteps"/> as a bug,
+    /// unless a thread waits for a timeout that could still end it. Conclusive
+    /// with <see cref="SchedulerKind.Random"/>, which lets every thread run sooner
+    /// or later. FIFO, PCT and POS can starve the very thread that a correct
+    /// spin-wait is waiting for.
+    /// </summary>
+    public bool ReportLivelocks { get; set; }
 
     /// <summary>Do not treat unhandled exceptions in controlled threads as bugs.</summary>
     public bool IgnoreUnhandledExceptions { get; set; }

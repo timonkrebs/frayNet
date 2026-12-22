@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using System.Text;
 using Fray.Core.Contexts;
 using Fray.Core.Observers;
@@ -47,11 +48,17 @@ public sealed class RunContext
     public ControlledRandom? RandomSnapshotAtError { get; private set; }
     public int Step { get; private set; }
 
+    /// <summary>
+    /// True once the execution was cut off at <see cref="FrayConfiguration.MaxScheduledSteps"/>
+    /// without a finding. Everything after that only serves to unwind the threads.
+    /// </summary>
+    public bool StepLimitReached { get; private set; }
+
     public IReadOnlyList<ThreadContext> RegisteredThreads => _registeredThreads;
 
     /// <summary>True once the execution is only draining remaining threads.</summary>
     internal bool IsWindingDown =>
-        BugFound != null || (_mainExiting && Config.AbortThreadsAfterMainExit);
+        BugFound != null || StepLimitReached || (_mainExiting && Config.AbortThreadsAfterMainExit);
 
     private long _virtualNowMs;
 
@@ -112,8 +119,7 @@ public sealed class RunContext
         // there must not become a scheduling point while the report is written.
         using var engineScope = FrayRuntime.EnterEngine();
 
-        // Liveness violations only abort the iteration; they are not bugs.
-        if (e is LivenessException)
+        if (StepLimitReached)
         {
             return;
         }
@@ -167,6 +173,7 @@ public sealed class RunContext
     {
         Step = 0;
         BugFound = null;
+        StepLimitReached = false;
         var context = RegisterThread(Thread.CurrentThread, "fray-main", parentIndex: -1);
         _mainThreadIndex = context.Index;
         _currentThreadIndex = context.Index;
@@ -894,9 +901,7 @@ public sealed class RunContext
         if (Config.MaxScheduledSteps >= 1 && Step > Config.MaxScheduledSteps &&
             !currentThread.IsExiting && currentThread.State != FrayThreadState.MainExiting)
         {
-            var liveness = new LivenessException();
-            ReportError(liveness);
-            throw Abort(currentThread, liveness);
+            throw Abort(currentThread, CutOff());
         }
 
         ThreadContext nextThread;
@@ -945,6 +950,22 @@ public sealed class RunContext
         {
             throw Abort(thread, new TargetTerminateException());
         }
+    }
+
+    /// <summary>Ends an execution that takes too many steps, as a finding if it is conclusive.</summary>
+    private LivenessException CutOff()
+    {
+        var reason = new LivenessException(Config.MaxScheduledSteps);
+        var timeoutPending = _registeredThreads.Any(t =>
+            t.State == FrayThreadState.Blocked && t.PendingOperation is BlockedOperation { IsTimed: true });
+        if (Config.ReportLivelocks && !timeoutPending)
+        {
+            // Shows where the loop is.
+            ExceptionDispatchInfo.SetCurrentStackTrace(reason);
+            ReportError(reason);
+        }
+        StepLimitReached = BugFound == null;
+        return reason;
     }
 
     private static TargetTerminateException Abort(ThreadContext thread, TargetTerminateException reason)
