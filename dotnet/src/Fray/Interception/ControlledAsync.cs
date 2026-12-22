@@ -49,7 +49,7 @@ public static class ControlledAsync
         // Real state first so the fast path (real IsCompleted) never runs
         // ahead of the model.
         builder.SetResult();
-        ControlledTask.CompletePromise(runContext, task, null);
+        ControlledTask.CompletePromise(runContext, task);
     }
 
     public static void SetException(ref AsyncTaskMethodBuilder builder, Exception exception)
@@ -62,7 +62,7 @@ public static class ControlledAsync
         }
         var task = builder.Task;
         builder.SetException(exception);
-        ControlledTask.CompletePromise(runContext, task, exception);
+        ControlledTask.CompletePromise(runContext, task);
     }
 
     public static void AwaitUnsafeOnCompleted<TAwaiter, TStateMachine>(
@@ -121,7 +121,7 @@ public static class ControlledAsync
         }
         var task = builder.Task;
         builder.SetResult(result);
-        ControlledTask.CompletePromise(runContext, task, null);
+        ControlledTask.CompletePromise(runContext, task);
     }
 
     public static void SetException<TResult>(ref AsyncTaskMethodBuilder<TResult> builder, Exception exception)
@@ -134,7 +134,7 @@ public static class ControlledAsync
         }
         var task = builder.Task;
         builder.SetException(exception);
-        ControlledTask.CompletePromise(runContext, task, exception);
+        ControlledTask.CompletePromise(runContext, task);
     }
 
     public static void AwaitUnsafeOnCompleted<TResult, TAwaiter, TStateMachine>(
@@ -250,12 +250,15 @@ public static class ControlledAsync
                     $"Fray: await on an unrecognized awaiter type {typeof(TAwaiter).Name} is not controlled.");
             }
             continuation.MoveNext();
-        }, () => { }, "async-continuation");
+        }, "async-continuation");
     }
 
     private static readonly ConcurrentDictionary<Type, FieldInfo?> AwaitedTaskFields = new();
     private static readonly ConcurrentDictionary<Type, FieldInfo?> AwaitedValueTaskFields = new();
     private static readonly ConcurrentDictionary<Type, FieldInfo?> ValueTaskBackingFields = new();
+
+    /// <summary>The task whose completion an awaiter is waiting for, if there is one.</summary>
+    internal static Task? GetAwaitedTask<TAwaiter>(ref TAwaiter awaiter) => ResolveAwait(ref awaiter).Awaited;
 
     /// <summary>
     /// Resolves what an awaiter is waiting for: a joinable <see cref="Task"/>,

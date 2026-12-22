@@ -140,8 +140,7 @@ internal sealed class UncontrolledApiScanner
                 Report(UncontrolledApiKind.Unsupported, "[MethodImpl(MethodImplOptions.Synchronized)]",
                     DisplayName(method), method, null);
             }
-            // What the compiler generates around an async Main only waits for it.
-            if (!method.HasBody || (method == module.EntryPoint && method.Name == "<Main>"))
+            if (!method.HasBody)
             {
                 continue;
             }
@@ -187,7 +186,7 @@ internal sealed class UncontrolledApiScanner
         }
         if (IsAwaiter(type))
         {
-            InspectAwaiter(method, instruction, target.Name);
+            InspectAwaiter(method, instruction, type, target.Name);
             return;
         }
         if (type == CompilerServices + "AsyncIteratorMethodBuilder")
@@ -268,17 +267,15 @@ internal sealed class UncontrolledApiScanner
     private static bool IsAwaiter(string type) =>
         type.StartsWith(CompilerServices, StringComparison.Ordinal) && type.EndsWith("Awaiter");
 
-    /// <summary>
-    /// Awaiters are fine where the compiler uses them for <c>await</c>. Calling
-    /// <c>GetAwaiter().GetResult()</c> blocks the thread for real.
-    /// </summary>
-    private void InspectAwaiter(MethodDefinition method, Instruction instruction, string member)
+    /// <summary>Awaiters are fine where the compiler uses them for <c>await</c>.</summary>
+    private void InspectAwaiter(MethodDefinition method, Instruction instruction, string type, string member)
     {
         var isAwait = method.Name == "MoveNext" && method.DeclaringType.Interfaces.Any(i =>
             i.InterfaceType.FullName == CompilerServices + "IAsyncStateMachine");
         switch (member)
         {
-            case "GetResult" when !isAwait || FollowsGetAwaiter(instruction):
+            // What Fray controls is redirected already, and the result of Task.Yield() is always there.
+            case "GetResult" when type != CompilerServices + "YieldAwaitable/YieldAwaiter":
                 Report(UncontrolledApiKind.Unsupported, "GetAwaiter().GetResult()", DisplayName(method), method,
                     instruction);
                 break;
@@ -291,24 +288,6 @@ internal sealed class UncontrolledApiScanner
                     instruction);
                 break;
         }
-    }
-
-    /// <summary>An await checks <c>IsCompleted</c> between getting the awaiter and its result.</summary>
-    private static bool FollowsGetAwaiter(Instruction instruction)
-    {
-        for (var previous = instruction.Previous; previous != null; previous = previous.Previous)
-        {
-            switch (previous.OpCode.Code)
-            {
-                case Code.Nop or Code.Dup or Code.Pop:
-                case Code.Stloc or Code.Stloc_S or Code.Stloc_0 or Code.Stloc_1 or Code.Stloc_2 or Code.Stloc_3:
-                case Code.Ldloca or Code.Ldloca_S:
-                    continue;
-                default:
-                    return previous.Operand is MethodReference { Name: "GetAwaiter" };
-            }
-        }
-        return false;
     }
 
     private static bool Contains(string members, string member) =>

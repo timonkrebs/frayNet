@@ -152,7 +152,7 @@ They appear as warnings of the build:
 
 | Warning | Meaning |
 | ------- | ------- |
-| `FRAY001` | Blocks for real or runs code on other threads, such as `Mutex`, `Parallel` or `Task.Run` with an async lambda. Tests that use it can hang, fail for no reason or miss bugs. |
+| `FRAY001` | Blocks for real or runs code on other threads, such as `Mutex`, `Timer` or `Parallel`. Tests that use it can hang, fail for no reason or miss bugs. |
 | `FRAY002` | Works, but Fray does not switch threads there, such as `ConcurrentDictionary` or `Volatile`. Bugs around it can be missed, and a loop that waits for a change can hang. |
 | `FRAY003` | One of your assemblies is used but has not been rewritten. This only happens if you name single assemblies instead of a directory. |
 
@@ -186,12 +186,12 @@ scheduling points around memory accesses:
 - `new Thread(...)`, `Start`, `Join`, `Interrupt`, `Sleep`, `Yield` become
   `ControlledThread` calls (the real `Thread` object is kept; its body is
   wrapped with the Fray lifecycle protocol)
-- the task-parallel subset of `Task` becomes `ControlledTask`:
-  `Task.Run(Action)` / `Task.Run<TResult>(Func<TResult>)` bodies execute on
-  controlled carrier threads (user code keeps holding a real `Task`), and
-  `Wait`, `Result`, `WaitAll`, `WhenAll`, `ContinueWith` (single-argument
-  overloads), `IsCompleted` (a yield point, so spin loops make progress),
-  `Task.Delay`, and `TaskCompletionSource` become model operations
+- the task-parallel subset of `Task` becomes `ControlledTask`: the delegates of
+  `Task.Run`, including async ones, execute on controlled carrier threads (user
+  code keeps holding a real `Task`), and `Wait`, `Result`,
+  `GetAwaiter().GetResult()`, `WaitAll`, `WhenAll`, `ContinueWith`
+  (single-argument overloads), `IsCompleted` (a yield point, so spin loops make
+  progress), `Task.Delay`, and `TaskCompletionSource` become model operations
 - **`async`/`await` is controlled**: calls into the compiler-generated
   machinery (`AsyncTaskMethodBuilder` / `AsyncTaskMethodBuilder<T>` /
   `TaskAwaiter`) are redirected to `ControlledAsync`. The real builder and

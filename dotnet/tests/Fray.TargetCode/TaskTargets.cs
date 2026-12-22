@@ -89,8 +89,8 @@ public static class TaskTargets
 
     public static void TaskFaultObservation()
     {
-        // Explicitly an Action: a throw-only lambda would otherwise bind to
-        // the Run(Func<Task>) overload (async tasks stay uncontrolled).
+        // Explicitly an Action: a throw-only lambda would bind to the
+        // overload for async delegates.
         Action body = () => throw new InvalidOperationException("boom");
         var t = Task.Run(body);
         try

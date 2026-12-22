@@ -29,20 +29,17 @@ public static class UncontrolledTargets
 
     public static void RunsElsewhere()
     {
-        Task.Run(async () => await Task.Yield());
+        Task.Factory.StartNew(() => { });
         ThreadPool.QueueUserWorkItem(_ => { });
+        ThreadPool.UnsafeQueueUserWorkItem(_ => { }, null);
         using var timer = new Timer(_ => { });
         using var delayed = new CancellationTokenSource(1000);
         using var harmless = new CancellationTokenSource();
     }
 
-    public static int WaitsForAnAwaiter() => Task.Run(() => 1).GetAwaiter().GetResult();
+    public static Func<int> ReadsAnAwaiterLater() => Task.Run(() => 1).GetAwaiter().GetResult;
 
-    public static async Task<int> WaitsForAnAwaiterWithinAsync()
-    {
-        await Task.Yield();
-        return Task.Run(() => 1).ConfigureAwait(false).GetAwaiter().GetResult();
-    }
+    public static void DoesNotWait() => Task.Yield().GetAwaiter().GetResult();
 
     public static async IAsyncEnumerable<int> Iterator()
     {

@@ -75,7 +75,14 @@ public sealed class RewriterFileTests : IDisposable
         // A copy is still written where one was asked for.
         var copy = Path.Combine(_directory, "copy", "Fray.TargetCode.dll");
         Assert.True(Rewrite(path, copy).AlreadyRewritten);
-        Assert.Equal(rewritten.Length, new FileInfo(copy).Length);
+        Assert.Equal(CountInstructions(path), CountInstructions(copy));
+    }
+
+    private static int CountInstructions(string path)
+    {
+        using var assembly = AssemblyDefinition.ReadAssembly(path);
+        return assembly.MainModule.GetTypes().SelectMany(type => type.Methods).Where(method => method.HasBody)
+            .Sum(method => method.Body.Instructions.Count);
     }
 
     [Fact]
