@@ -1,0 +1,138 @@
+using Fray.Core;
+using Xunit;
+
+namespace Fray.Tests;
+
+/// <summary>Rewritten code that uses a mutex, events or a semaphore of the operating system.</summary>
+public class WaitHandleTests : IClassFixture<RewrittenAssemblyFixture>
+{
+    private readonly RewrittenAssemblyFixture _fixture;
+
+    public WaitHandleTests(RewrittenAssemblyFixture fixture) => _fixture = fixture;
+
+    private Action Target(string method) => _fixture.Assembly.GetType("Fray.TargetCode.WaitHandleTargets")!
+        .GetMethod(method)!.CreateDelegate<Action>();
+
+    private static FrayResult Explore(Action target, SchedulerKind scheduler = SchedulerKind.Random) =>
+        FrayTestRunner.Run(target, new FrayConfiguration { Iterations = 300, Seed = 42, Scheduler = scheduler });
+
+    [Theory]
+    [InlineData("MutexExcludesOthers")]
+    [InlineData("MutexBelongsToItsThread")]
+    [InlineData("AbandonedMutexIsReportedOnce")]
+    [InlineData("WaitingThreadGetsAbandonedMutex")]
+    [InlineData("ClosedHandlesAreRejected")]
+    [InlineData("NamedMutexesAreShared")]
+    [InlineData("NamedMutexExcludesOthers")]
+#if NET10_0_OR_GREATER
+    [InlineData("NamedMutexesHaveAScope")]
+#endif
+    [InlineData("AutoResetEventsPassTheTurn")]
+    [InlineData("EventsKeepTheirState")]
+    [InlineData("ManualResetEventLetsEverybodyPass")]
+    [InlineData("WaitsAndSignalsAsDelegates")]
+    [InlineData("SemaphoreCounts")]
+    [InlineData("SemaphoreLimitsTheThreads")]
+    [InlineData("WaitAnyTakesTheFirstOne")]
+    [InlineData("WaitAllTakesEverythingOrNothing")]
+    [InlineData("WaitAllAvoidsLockInversion")]
+    [InlineData("SignalAndWaitSignalsEveryHandle")]
+    [InlineData("InvalidArgumentsAreRejected")]
+    [InlineData("AnInterruptEndsTheWait")]
+    [InlineData("AnInterruptDoesNotLoseTheSignal")]
+    [InlineData("WaitThroughAReference")]
+    [InlineData("HandleOfSomethingElse")]
+    [InlineData("OverriddenWait")]
+    public void BehavesLikeInDotNet(string method)
+    {
+        var result = Explore(Target(method));
+        Assert.True(result.BugFound == null, result.ErrorReport);
+        Assert.Equal(0, result.AbortedIterations);
+
+        // The same code without Fray.
+        Target(method)();
+    }
+
+    [Theory]
+    [InlineData("MutexInversion")]
+    [InlineData("ForgottenReleaseInATask")]
+    [InlineData("CountsOnEverySignal")]
+    [InlineData("ResetLosesASignal")]
+    public void FindsDeadlocks(string method) => Assert.IsType<DeadlockException>(Explore(Target(method)).BugFound);
+
+    [Theory]
+    [InlineData("AssumesThatAPollSucceeds", "Somebody else has it.")]
+    [InlineData("AssumesThatTheOwnerHasEnded", "The owner still has it.")]
+    [InlineData("SemaphoreOfTwoAsMutex", "Lost update")]
+    [InlineData("SignalComesLate", "There was a signal, but no item.")]
+    public void FindsRaces(string method, string message) =>
+        Assert.Contains(message, Explore(Target(method), SchedulerKind.Pct).BugFound?.Message);
+
+    [Fact]
+    public void FindsForgottenRelease() =>
+        Assert.IsType<AbandonedMutexException>(Explore(Target("ForgottenRelease")).BugFound);
+
+    /// <summary>The method continues on another thread than the one that owns the mutex.</summary>
+    [Fact]
+    public void FindsMutexThatIsHeldAcrossAnAwait() =>
+        Assert.IsType<ApplicationException>(Explore(Target("MutexAcrossAnAwait")).BugFound);
+
+    [Theory]
+    [InlineData("WaitingThreadsDoNotMissAPulse")]
+    [InlineData("WaitingThreadsTakeTurns")]
+    public void SignalsReachWaitingThreads(string method)
+    {
+        var result = Explore(Target(method));
+        Assert.True(result.BugFound == null, result.ErrorReport);
+    }
+
+    /// <summary>Every iteration starts with the state that the event had before the run, and leaves it as it was.</summary>
+    [Fact]
+    public void IterationsDoNotShareTheStateOfAnEvent()
+    {
+        var set = _fixture.Assembly.GetType("Fray.TargetCode.WaitHandleTargets")!.GetMethod("SetSharedEvent")!
+            .CreateDelegate<Action<bool>>();
+        var target = Target("SharedEventStartsAnew");
+        var result = Explore(target);
+        Assert.True(result.BugFound == null, result.ErrorReport);
+
+        set(true);
+        Assert.Contains("It is still signaled.", Explore(target).BugFound?.Message);
+        set(false);
+        Assert.Null(Explore(target).BugFound);
+    }
+
+    [Theory]
+    [InlineData("MutexInversion")]
+    [InlineData("MutexAcrossAnAwait")]
+    [InlineData("ForgottenRelease")]
+    [InlineData("SemaphoreOfTwoAsMutex")]
+    public void BugsCanBeReplayed(string method)
+    {
+        var reports = Directory.CreateTempSubdirectory("fray-report-").FullName;
+        try
+        {
+            var target = Target(method);
+            // Takes the additional steps for initializing static fields.
+            Explore(target);
+            var exploration = FrayTestRunner.Run(target,
+                new FrayConfiguration { Iterations = 300, Seed = 42, ReportDirectory = reports });
+
+            var replay = FrayTestRunner.Run(target, FrayConfiguration.Replay(exploration.ReportPath!));
+
+            Assert.Equal(exploration.BugFound!.Message, replay.BugFound?.Message);
+            Assert.True(replay.ReplayDivergence == null, replay.ReplayDivergence);
+        }
+        finally
+        {
+            Directory.Delete(reports, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void RefusesToWaitForAHandleItDoesNotModel()
+    {
+        var bug = Assert.IsType<NotSupportedException>(Explore(Target("WaitsForACancellationToo")).BugFound);
+        Assert.Contains("CancellationToken.WaitHandle", bug.Message);
+    }
+}

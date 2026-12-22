@@ -19,6 +19,7 @@ internal static class ControlledCarrier
             Name = name,
         };
         context = runContext.ThreadCreate(thread, name);
+        context.IsPoolThread = true;
         thread.Start();
         // Rendezvous: the carrier registered itself and parked.
         started.Wait();

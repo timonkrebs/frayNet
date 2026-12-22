@@ -270,7 +270,6 @@ public sealed class RunContext
     /// </summary>
     public void ThreadCompleted(object threadHandle, ThreadContext context)
     {
-        context.IsExiting = true;
         try
         {
             MonitorEnter(threadHandle, shouldRetry: true);
@@ -741,6 +740,103 @@ public sealed class RunContext
 
     public bool EventIsSet(object eventObject, bool initialState) =>
         GetEventContext(eventObject, initialState).IsSet;
+
+    // ---------------------------------------------------------------------
+    // Wait handles
+    // ---------------------------------------------------------------------
+
+    private readonly ConditionalWeakTable<WaitHandle, WaitHandleContext> _waitHandleManager = new();
+    private readonly Dictionary<string, (MutexContext Mutex, List<WaitHandle> Instances)> _namedMutexes = new();
+
+    /// <summary>The model of the handle in this execution.</summary>
+    internal WaitHandleContext GetWaitHandleContext(WaitHandle waitHandle, Func<RunContext, WaitHandleContext> create) =>
+        _waitHandleManager.GetValue(waitHandle, _ => create(this));
+
+    /// <summary>A scheduling point: the current thread is about to use the handles.</summary>
+    internal void BeforeHandleOperation(params WaitHandleContext[] handles)
+    {
+        var context = CurrentThread();
+        context.PendingOperation = new HandleOperation(handles);
+        context.State = FrayThreadState.Runnable;
+        ScheduleNextOperation(true);
+    }
+
+    /// <summary>
+    /// Waits for one or for all of the handles. This is no scheduling point
+    /// unless the thread has to block. Returns null if it took too long.
+    /// </summary>
+    internal HandleWait? WaitForHandles(IReadOnlyList<WaitHandleContext> handles, bool all, int millisecondsTimeout)
+    {
+        var context = CurrentThread();
+        var blockedUntil = DeadlineFor(millisecondsTimeout);
+        context.CheckInterrupt();
+        var wait = new HandleWait(context, handles, all);
+        if (wait.CanEnd)
+        {
+            wait.End();
+            return wait;
+        }
+        if (millisecondsTimeout == 0)
+        {
+            return null;
+        }
+        while (true)
+        {
+            wait.Block();
+            context.PendingOperation = new HandleWaitBlocked(wait, blockedUntil);
+            context.State = FrayThreadState.Blocked;
+            try
+            {
+                ScheduleNextOperation(true);
+            }
+            finally
+            {
+                wait.Leave();
+            }
+            if (wait.HasEnded)
+            {
+                // An interrupt that came too late stays pending.
+                return wait;
+            }
+            context.CheckInterrupt();
+            if (context.PendingOperation is ThreadResumeOperation { NoTimeout: false })
+            {
+                return null;
+            }
+        }
+    }
+
+    /// <summary>Lets others have the mutexes that the thread still owns at its end.</summary>
+    internal void AbandonMutexes(ThreadContext thread)
+    {
+        if (thread.IsPoolThread || thread.OwnedMutexes.Count == 0)
+        {
+            return;
+        }
+        // Others may notice that it still owns them after its last operation.
+        Yield();
+        foreach (var mutex in thread.OwnedMutexes.ToArray())
+        {
+            mutex.Abandon();
+        }
+    }
+
+    /// <summary>Whether this execution uses a mutex with this name at the moment.</summary>
+    internal bool NamedMutexExists(string name) =>
+        _namedMutexes.TryGetValue(name, out var named) &&
+        named.Instances.Any(instance => !instance.SafeWaitHandle.IsClosed);
+
+    /// <summary>The model that <paramref name="instance"/> shares with all others of the same name.</summary>
+    internal MutexContext GetNamedMutex(string name, WaitHandle instance)
+    {
+        if (!NamedMutexExists(name))
+        {
+            _namedMutexes[name] = (new MutexContext(instance), new List<WaitHandle>());
+        }
+        var (mutex, instances) = _namedMutexes[name];
+        instances.Add(instance);
+        return mutex;
+    }
 
     // ---------------------------------------------------------------------
     // Memory operations

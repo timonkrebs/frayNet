@@ -128,6 +128,19 @@ public sealed class ObjectWaitOperation : RacingOperation
         op is ObjectWaitOperation other && other.Resource == Resource;
 }
 
+/// <summary>The thread is about to use wait handles, such as a mutex or an event.</summary>
+internal sealed class HandleOperation : RacingOperation
+{
+    private readonly int[] _handles;
+
+    public HandleOperation(IReadOnlyList<WaitHandleContext> handles)
+        : base(handles[0].ResourceInfo.Id, MemoryOpType.MemoryWrite) =>
+        _handles = handles.Select(handle => handle.ResourceInfo.Id).ToArray();
+
+    public override bool IsRacing(Operation op) =>
+        op is HandleOperation other && other._handles.Intersect(_handles).Any();
+}
+
 /// <summary>
 /// Base class for the pending operation of a blocked thread. Knows how to
 /// unblock the thread (timeout, interrupt, forced wakeup, resource available).
@@ -261,6 +274,18 @@ public sealed class CountDownLatchAwaitBlocked : BlockedOperation
 
     public override void Unblock(ThreadContext thread, InterruptionType type) =>
         LatchContext.UnblockThread(thread, type);
+}
+
+/// <summary>Blocked in a wait for handles, such as a mutex or an event.</summary>
+internal sealed class HandleWaitBlocked : BlockedOperation
+{
+    private readonly HandleWait _wait;
+
+    public HandleWaitBlocked(HandleWait wait, long blockedUntil) : base(wait.ResourceInfo, blockedUntil) =>
+        _wait = wait;
+
+    public override void Unblock(ThreadContext thread, InterruptionType type) =>
+        _wait.Resume(noTimeout: type != InterruptionType.Timeout);
 }
 
 /// <summary>Blocked in a controlled sleep.</summary>

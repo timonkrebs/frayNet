@@ -21,22 +21,26 @@ public class UncontrolledApiTests : IClassFixture<RewrittenAssemblyFixture>
         {
             "Unsupported Fray.TargetCode.UncontrolledTargets/CustomAwaitable: await",
             "Unsupported GetAwaiter().GetResult(): UncontrolledTargets.ReadsAnAwaiterLater",
+            "Unsupported System.IAsyncResult: AsyncWaitHandle",
             "Unsupported System.Lazy: Value",
 #if NET11_0_OR_GREATER
             "Unsupported System.Runtime.CompilerServices.AsyncHelpers: Await",
 #endif
+            "Unsupported System.Threading.CancellationToken: WaitHandle",
             "Unsupported System.Threading.CancellationTokenSource: constructor",
+            "Unsupported System.Threading.EventWaitHandle: constructor(bool, EventResetMode, string)",
             "Unsupported System.Threading.Monitor: Wait(object, int, bool)",
-            "Unsupported System.Threading.Mutex: ReleaseMutex",
+            "Unsupported System.Threading.Semaphore: constructor(int, int, string)",
             "Unsupported System.Threading.SemaphoreSlim: Wait(TimeSpan)",
             "Unsupported System.Threading.Tasks.TaskFactory: StartNew",
             "Unsupported System.Threading.ThreadPool: QueueUserWorkItem, UnsafeQueueUserWorkItem",
             "Unsupported System.Threading.Timer: constructor",
-            "Unsupported System.Threading.WaitHandle: WaitOne",
+            "Unsupported System.Threading.WaitHandle: SafeWaitHandle, WaitOne()",
             "Unsupported [MethodImpl(MethodImplOptions.Synchronized)]: UncontrolledTargets.LocksTheType",
             "Unsupported await in an async iterator: UncontrolledTargets.Iterator",
             "Unsupported await in an async void method: HardeningTargets.EventHandlingThreadOutlivesTheTest, " +
                 "SlimTargets.AsyncVoidUsage",
+            "Unsupported class derived from System.Threading.EventWaitHandle: CountingEvent",
             "NoSchedulingPoint System.Collections.Concurrent.ConcurrentDictionary: TryAdd",
 #if NET9_0_OR_GREATER
             "NoSchedulingPoint System.Collections.Concurrent.ConcurrentDictionary/AlternateLookup: TryAdd",

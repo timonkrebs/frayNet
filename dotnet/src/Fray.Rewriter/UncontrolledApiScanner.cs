@@ -32,7 +32,7 @@ internal sealed class UncontrolledApiScanner
         [Threading + "ThreadPool"] =
             "SetMinThreads SetMaxThreads GetMinThreads GetMaxThreads GetAvailableThreads ThreadCount " +
             "PendingWorkItemCount CompletedWorkItemCount",
-        [Threading + "CancellationToken"] = "None CanBeCanceled WaitHandle Equals GetHashCode op_Equality op_Inequality",
+        [Threading + "CancellationToken"] = "None CanBeCanceled Equals GetHashCode op_Equality op_Inequality",
         [Threading + "CancellationTokenSource"] = "Token CreateLinkedTokenSource",
         [Threading + "CancellationTokenRegistration"] = "Token Equals GetHashCode op_Equality op_Inequality",
         [Threading + "SynchronizationContext"] =
@@ -56,6 +56,7 @@ internal sealed class UncontrolledApiScanner
         [Tasks + "TaskAsyncEnumerableExtensions"] = "ConfigureAwait WithCancellation",
         ["System.Collections.Concurrent.BlockingCollection"] = "BoundedCapacity",
         ["System.Collections.Concurrent.ConcurrentDictionary"] = "Comparer",
+        ["System.IAsyncResult"] = "AsyncState CompletedSynchronously",
         ["System.Lazy"] = "ToString Metadata",
         ["System.TimeProvider"] =
             "System GetUtcNow GetLocalNow GetTimestamp TimestampFrequency LocalTimeZone GetElapsedTime",
@@ -92,7 +93,8 @@ internal sealed class UncontrolledApiScanner
         [Threading + "Interlocked"] = "*",
         [Threading + "Volatile"] = "*",
         [Threading + "SpinWait"] = "*",
-        [Threading + "CancellationToken"] = "*",
+        [Threading + "CancellationToken"] =
+            "IsCancellationRequested ThrowIfCancellationRequested Register UnsafeRegister",
         [Threading + "CancellationTokenSource"] = "IsCancellationRequested Cancel TryReset",
         [Threading + "CancellationTokenRegistration"] = "Unregister",
         [Tasks + "Task"] = "IsCompleted IsCompletedSuccessfully IsFaulted IsCanceled Status Exception",
@@ -105,6 +107,7 @@ internal sealed class UncontrolledApiScanner
         ["System.Collections.Concurrent.ConcurrentQueue"] = "*",
         ["System.Collections.Concurrent.ConcurrentStack"] = "*",
         ["System.Collections.Concurrent.IProducerConsumerCollection"] = "*",
+        ["System.IAsyncResult"] = "IsCompleted",
         ["System.Lazy"] = "IsValueCreated",
         ["System.ComponentModel.BackgroundWorker"] = "CancellationPending IsBusy CancelAsync",
     };
@@ -112,7 +115,7 @@ internal sealed class UncontrolledApiScanner
     private static readonly HashSet<string> OtherConcurrencyTypes = new()
     {
         "System.Lazy", "System.TimeProvider", "System.Timers.Timer", "System.ComponentModel.BackgroundWorker",
-        "System.Linq.ParallelEnumerable", "System.Collections.Generic.IAsyncEnumerator",
+        "System.Linq.ParallelEnumerable", "System.Collections.Generic.IAsyncEnumerator", "System.IAsyncResult",
     };
 
     /// <summary>What Fray can resume an async method from.</summary>
@@ -198,6 +201,17 @@ internal sealed class UncontrolledApiScanner
             }
             return;
         }
+        if (instruction.OpCode.Code == Code.Call && target.Name is ".ctor" or "WaitOne" &&
+            type is Threading + "WaitHandle" or Threading + "EventWaitHandle")
+        {
+            // Only a derived class calls these directly. One report per class is enough.
+            if (target.Name == ".ctor")
+            {
+                Report(UncontrolledApiKind.Unsupported, $"class derived from {type}",
+                    WithoutArity(method.DeclaringType.Name), method, instruction);
+            }
+            return;
+        }
         var member = MemberName(target);
         if (!IsConcurrencyType(type) || !Matters(type, member, target, method))
         {
@@ -223,6 +237,11 @@ internal sealed class UncontrolledApiScanner
 
     private static bool Matters(string type, string member, MethodReference target, MethodDefinition caller)
     {
+        if (target.Name is "set_SafeWaitHandle" or "set_Handle")
+        {
+            // Lets others signal it, the operating system for example.
+            return true;
+        }
         if (HarmlessTypes.Contains(type) ||
             (Harmless.TryGetValue(type, out var members) && Contains(members, member)) ||
             // Cleaning up does not wait, except for running cancellation callbacks.
@@ -235,9 +254,17 @@ internal sealed class UncontrolledApiScanner
         }
         if (member == ".ctor")
         {
-            // Only these start something by themselves.
-            return type is Threading + "Timer" ||
-                (type is Threading + "CancellationTokenSource" && target.Parameters.Count > 0);
+            return type switch
+            {
+                // These start something by themselves.
+                Threading + "Timer" => true,
+                Threading + "CancellationTokenSource" => target.Parameters.Count > 0,
+                // Fray only knows the handles that it creates. An event or a
+                // semaphore with a name belongs to all processes.
+                Threading + "Mutex" or Threading + "EventWaitHandle" or Threading + "AutoResetEvent" or
+                    Threading + "ManualResetEvent" or Threading + "Semaphore" => true,
+                _ => false,
+            };
         }
         // The compiler makes every event thread-safe in this way.
         return !(type == Threading + "Interlocked" && (caller.IsAddOn || caller.IsRemoveOn) &&
@@ -300,7 +327,7 @@ internal sealed class UncontrolledApiScanner
     {
         if (member == ".ctor")
         {
-            return "constructor";
+            member = "constructor";
         }
         return _redirections.ReplacesAnOverloadOf(target)
             ? $"{member}({string.Join(", ", target.GetElementMethod().Parameters.Select(p => ShortName(p.ParameterType)))})"
@@ -324,6 +351,7 @@ internal sealed class UncontrolledApiScanner
             "System.Single" => "float",
             "System.Double" => "double",
             "System.Object" => "object",
+            "System.String" => "string",
             _ => type.Name,
         },
     };

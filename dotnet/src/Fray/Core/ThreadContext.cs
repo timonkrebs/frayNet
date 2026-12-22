@@ -62,6 +62,15 @@ public sealed class ThreadContext
 
     public HashSet<Acquirable> AcquiredResources { get; } = new();
 
+    /// <summary>The mutexes it would abandon by ending now, in the order in which it got them.</summary>
+    internal List<MutexContext> OwnedMutexes { get; } = new();
+
+    /// <summary>
+    /// Set for a thread that stands for one of the thread pool. Those live on
+    /// after their work, so they never abandon a mutex.
+    /// </summary>
+    internal bool IsPoolThread { get; set; }
+
     internal ThreadContext(RunContext runContext, Thread thread, string name, int index, int parentIndex)
     {
         RunContext = runContext;

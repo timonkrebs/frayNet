@@ -152,7 +152,7 @@ They appear as warnings of the build:
 
 | Warning | Meaning |
 | ------- | ------- |
-| `FRAY001` | Blocks for real or runs code on other threads, such as `Mutex`, `Timer` or `Parallel`. Tests that use it can hang, fail for no reason or miss bugs. |
+| `FRAY001` | Blocks for real or runs code on other threads, such as `Timer`, `Parallel` or `ThreadPool.QueueUserWorkItem`. Tests that use it can hang, fail for no reason or miss bugs. |
 | `FRAY002` | Works, but Fray does not switch threads there, such as `ConcurrentDictionary` or `Volatile`. Bugs around it can be missed, and a loop that waits for a change can hang. |
 | `FRAY003` | One of your assemblies is used but has not been rewritten. This only happens if you name single assemblies instead of a directory. |
 
@@ -214,6 +214,10 @@ scheduling points around memory accesses:
   `ManualResetEventSlim` (`Wait`/`Set`/`Reset`/`IsSet`) become model
   operations; an `async void` suspension is rejected loudly instead of
   escaping to the thread pool
+- `Mutex`, `AutoResetEvent`, `ManualResetEvent`, `EventWaitHandle` and `Semaphore`
+  become model operations as well, together with `WaitAny`, `WaitAll` and
+  `SignalAndWait`. A mutex with a name is shared within the test, but not with
+  other processes. Events and semaphores with a name are not supported
 - reads and writes of fields *declared in the rewritten assembly* get
   `MemoryHooks` scheduling points (disable with `--no-memory`), so plain
   `counter++` races are explored without any wrappers
@@ -241,6 +245,8 @@ Waiting for a task that Fray does not control, or resuming through one, fails
 with a `NotSupportedException` instead of stalling the exploration. That concerns
 `async void`, custom awaiters, `IValueTaskSource`-backed ValueTasks, and
 `ContinueWith` overloads taking options, a scheduler or a token, for example.
+The same goes for `WaitAny` and `WaitAll` with a handle that Fray does not control,
+such as `CancellationToken.WaitHandle`, next to one that it does.
 
 ## Engine vs. instrumentation
 

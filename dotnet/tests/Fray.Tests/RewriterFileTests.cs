@@ -238,13 +238,13 @@ public sealed class RewriterFileTests : IDisposable
         var path = CopyTarget();
         var output = RunCommand("--in-place", path).Output;
         // The format in which MSBuild recognizes a warning.
-        Assert.Matches(@"(?m)^\S+UncontrolledTargets\.cs\(\d+\): warning FRAY001: System\.Threading\.Mutex is not " +
-            @"controlled by Fray \(ReleaseMutex; 1 place\)\.", output);
+        Assert.Matches(@"(?m)^\S+UncontrolledTargets\.cs\(\d+\): warning FRAY001: " +
+            @"System\.Threading\.CancellationTokenSource is not controlled by Fray \(constructor; 1 place\)\.", output);
         Assert.Matches(@"(?m)^\S+UncontrolledTargets\.cs\(\d+\): warning FRAY002: System\.Threading\.Volatile ", output);
 
         File.Delete(Path.ChangeExtension(path, ".pdb"));
-        Assert.Contains($"{path}: warning FRAY001: System.Threading.Mutex is not controlled by Fray " +
-            "(ReleaseMutex; 1 place, first in UncontrolledTargets.BlocksForReal).", RunCommand(path).Output);
+        Assert.Contains($"{path}: warning FRAY001: System.Threading.CancellationTokenSource is not controlled by " +
+            "Fray (constructor; 1 place, first in UncontrolledTargets.RunsElsewhere).", RunCommand(path).Output);
     }
 
     [Fact]

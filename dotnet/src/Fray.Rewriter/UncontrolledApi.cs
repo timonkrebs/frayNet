@@ -21,7 +21,7 @@ public sealed record UncontrolledApi
 {
     public required UncontrolledApiKind Kind { get; init; }
 
-    /// <summary>The type, such as <c>System.Threading.Mutex</c>, or a language feature such as <c>async void</c>.</summary>
+    /// <summary>The type, such as <c>System.Threading.Timer</c>, or a language feature such as <c>async void</c>.</summary>
     public required string Name { get; init; }
 
     /// <summary>The members in use; parameter types are given where Fray controls other overloads.</summary>

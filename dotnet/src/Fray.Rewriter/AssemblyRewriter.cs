@@ -182,11 +182,21 @@ public static class AssemblyRewriter
         body.SimplifyMacros();
         var il = body.GetILProcessor();
 
-        foreach (var instruction in body.Instructions)
+        foreach (var instruction in body.Instructions.ToList())
         {
-            if (instruction.OpCode.Code is not (Code.Call or Code.Callvirt or Code.Newobj or Code.Ldftn) ||
-                instruction.Operand is not MethodReference target)
+            var code = instruction.OpCode.Code;
+            if (code is not (Code.Call or Code.Callvirt or Code.Newobj or Code.Ldftn or Code.Ldvirtftn) ||
+                instruction.Operand is not MethodReference target ||
+                // There is only a pointer to the instance then, beneath the arguments.
+                instruction.Previous?.OpCode.Code == Code.Constrained)
             {
+                continue;
+            }
+            if (code is Code.Call or Code.Ldftn && target.Name is ".ctor" or nameof(WaitHandle.WaitOne))
+            {
+                // A derived class uses its base class: that creates no object,
+                // and base.WaitOne() has to stay the real one, or the
+                // replacement would call the override again.
                 continue;
             }
             var redirection = redirections.Find(target, module);
@@ -194,7 +204,7 @@ public static class AssemblyRewriter
             {
                 continue;
             }
-            if (instruction.OpCode.Code != Code.Ldftn)
+            if (code is not (Code.Ldftn or Code.Ldvirtftn))
             {
                 // Instance methods and constructors become static shim calls
                 // taking the instance / returning it: identical stack effect.
@@ -205,6 +215,12 @@ public static class AssemblyRewriter
                 // A delegate (new Thread(resetEvent.Set)) can be bound to the
                 // first argument of the shim, but only if that is an object.
                 continue;
+            }
+            else if (code == Code.Ldvirtftn)
+            {
+                // The method is static now, so there is no override to look up in the instance.
+                il.InsertBefore(instruction, il.Create(OpCodes.Pop));
+                instruction.OpCode = OpCodes.Ldftn;
             }
             instruction.Operand = redirection;
             redirected++;

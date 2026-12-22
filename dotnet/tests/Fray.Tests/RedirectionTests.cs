@@ -50,7 +50,8 @@ public sealed class RedirectionTests : IDisposable
                         }
                         reference = instance;
                     }
-                    il.Emit(member.IsConstructor ? OpCodes.Newobj : OpCodes.Call, reference);
+                    il.Emit(member.IsConstructor ? OpCodes.Newobj :
+                        member.IsStatic || type.IsValueType ? OpCodes.Call : OpCodes.Callvirt, reference);
                 }
             }
         });

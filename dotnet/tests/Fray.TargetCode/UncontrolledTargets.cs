@@ -16,15 +16,23 @@ public static class UncontrolledTargets
     // The compiler makes events thread-safe with Interlocked: not worth a report.
     public static event Action? Changed;
 
-    public static void BlocksForReal(Mutex mutex, SemaphoreSlim semaphore, object monitor)
+    public static void BlocksForReal(CancellationToken token, IAsyncResult operation, SemaphoreSlim semaphore,
+        object monitor)
     {
-        mutex.WaitOne();
-        mutex.ReleaseMutex();
+        // It is not the waiting that Fray does not control, but where the handles come from.
+        WaitHandle.WaitAny(new[] { token.WaitHandle, operation.AsyncWaitHandle });
         semaphore.Wait(TimeSpan.FromSeconds(1));
         semaphore.Wait(); // Controlled, unlike the overload above.
         Monitor.Wait(monitor, 1, exitContext: false);
         _number += Lazy.Value;
         Changed?.Invoke();
+    }
+
+    public static void BelongsToOthers()
+    {
+        using var signal = new EventWaitHandle(false, EventResetMode.AutoReset, "name");
+        using var semaphore = new Semaphore(0, 1, "name");
+        using var process = new ManualResetEvent(false) { SafeWaitHandle = signal.SafeWaitHandle };
     }
 
     public static void RunsElsewhere()
