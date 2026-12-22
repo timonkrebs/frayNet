@@ -407,6 +407,9 @@ public sealed class RunContext
         UnlockImpl(lockContext, context, unlockBecauseOfWait: false);
     }
 
+    /// <summary>Whether the current thread holds the lock, which no other thread can change.</summary>
+    public bool LockIsHeld(object lockObject) => GetLockContext(lockObject).IsLockHolder(CurrentThread());
+
     public void RegisterCondition(object condition, object lockObject)
     {
         var lockContext = GetLockContext(lockObject);

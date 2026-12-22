@@ -180,6 +180,9 @@ scheduling points around memory accesses:
 - `Monitor.Enter/Exit/TryEnter/Wait/Pulse/PulseAll` — including the
   `Monitor.Enter(object, ref bool)` pattern emitted by the C# `lock`
   statement — become `ControlledMonitor` calls
+- `System.Threading.Lock` becomes `ControlledLock`, on .NET 10 and later: the
+  `lock` statement, `EnterScope`, `Enter`, `TryEnter`, `Exit` and
+  `IsHeldByCurrentThread`
 - `new Thread(...)`, `Start`, `Join`, `Interrupt`, `Sleep`, `Yield` become
   `ControlledThread` calls (the real `Thread` object is kept; its body is
   wrapped with the Fray lifecycle protocol)

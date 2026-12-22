@@ -68,6 +68,9 @@ public static class TimeoutTargets
                 () => Thread.Sleep(timeout),
                 () => Monitor.TryEnter(gate, timeout),
                 () => Monitor.Wait(gate, timeout),
+#if NET9_0_OR_GREATER
+                () => new Lock().TryEnter(timeout),
+#endif
             })
             {
                 try
