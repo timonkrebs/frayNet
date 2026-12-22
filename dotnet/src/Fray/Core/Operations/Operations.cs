@@ -200,6 +200,7 @@ public sealed class ObjectWakeBlocked : BlockedOperation
         // thread before the lock is reacquirable; the resume path retries.
         if (type == InterruptionType.Force)
         {
+            ObjectContext.LockContext.WakingThreads.Remove(thread.Index);
             thread.PendingOperation = new ThreadResumeOperation(NoTimeout);
             thread.State = FrayThreadState.Runnable;
         }
@@ -240,6 +241,7 @@ public sealed class ConditionWakeBlocked : BlockedOperation
     {
         if (type == InterruptionType.Force)
         {
+            ConditionContext.LockContext.WakingThreads.Remove(thread.Index);
             thread.PendingOperation = new ThreadResumeOperation(NoTimeout);
             thread.State = FrayThreadState.Runnable;
         }

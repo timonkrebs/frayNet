@@ -282,6 +282,46 @@ public class WindDownTests
         }
     }
 
+    [Theory]
+    [InlineData(SchedulerKind.Random)]
+    [InlineData(SchedulerKind.Pct)]
+    [InlineData(SchedulerKind.Pos)]
+    public void LockKeptByAFailedTestBodyDoesNotHangItsWaiters(SchedulerKind scheduler)
+    {
+        static void Body()
+        {
+            var gate = new object();
+            FrayThread.StartNew(() =>
+            {
+                FrayMonitor.Enter(gate);
+                FrayMonitor.Wait(gate);
+                FrayMonitor.Exit(gate);
+            });
+            FrayThread.StartNew(() =>
+            {
+                FrayMonitor.Enter(gate);
+                FrayMonitor.PulseAll(gate);
+                FrayMonitor.Exit(gate);
+            });
+            FrayMonitor.Enter(gate);
+            throw new InvalidOperationException("expected failure");
+        }
+
+        for (var seed = 0; seed < 100; seed++)
+        {
+            var result = FrayTestRunner.Run(Body, new FrayConfiguration
+            {
+                Scheduler = scheduler,
+                Iterations = 1,
+                Seed = seed,
+                IterationTimeoutMs = HangTimeoutMs,
+            });
+
+            Assert.IsType<InvalidOperationException>(result.BugFound);
+            Assert.DoesNotContain("did not finish", result.ErrorReport);
+        }
+    }
+
     [Fact]
     public void DeadlockBetweenSemaphoresIsReportedWithItsSchedule()
     {

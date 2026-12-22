@@ -38,6 +38,13 @@ public abstract class SignalContext : IInterruptibleContext
         }
         WaitingThreads.Remove(threadContext);
         OnUnblock(threadContext, type);
+        if (type == InterruptionType.Force)
+        {
+            // Must not depend on the lock anymore: its holder may have ended
+            // without releasing it. The resume path copes with that.
+            threadContext.State = FrayThreadState.Runnable;
+            return true;
+        }
         LockContext.AddWakingThread(threadContext);
         if (LockContext.CanLock(thread))
         {
