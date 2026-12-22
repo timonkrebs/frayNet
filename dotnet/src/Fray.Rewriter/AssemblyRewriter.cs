@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using Fray.Interception;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
@@ -9,6 +11,7 @@ public sealed class RewriterOptions
 {
     public required string InputPath { get; init; }
 
+    /// <summary>May be <see cref="InputPath"/> itself to rewrite the assembly in place.</summary>
     public required string OutputPath { get; init; }
 
     /// <summary>Renames the rewritten assembly (avoids identity clashes when the original is also loaded).</summary>
@@ -23,6 +26,9 @@ public sealed class RewriteResult
     public required string OutputPath { get; init; }
     public int RedirectedCalls { get; init; }
     public int InstrumentedFieldAccesses { get; init; }
+
+    /// <summary>The input had been rewritten before; its code was not changed again.</summary>
+    public bool AlreadyRewritten { get; init; }
 }
 
 /// <summary>
@@ -36,17 +42,57 @@ public sealed class RewriteResult
 /// </summary>
 public static class AssemblyRewriter
 {
+    /// <exception cref="RewriteException">The assembly cannot be rewritten.</exception>
     public static RewriteResult Rewrite(RewriterOptions options)
     {
-        var redirects = BuildRedirectMap();
-        using var assembly = AssemblyDefinition.ReadAssembly(options.InputPath);
+        using var assembly = AssemblyFile.Read(options.InputPath);
+        RequireRewritable(assembly, options.InputPath);
+
+        var alreadyRewritten = IsRewritten(assembly);
+        var (redirected, instrumented) = alreadyRewritten
+            ? (0, 0)
+            : Instrument(assembly, options.InstrumentMemoryAccesses);
         if (options.NewAssemblyName != null)
         {
             assembly.Name.Name = options.NewAssemblyName;
             assembly.MainModule.Name = options.NewAssemblyName + ".dll";
         }
-        var module = assembly.MainModule;
 
+        var inPlace = Path.GetFullPath(options.InputPath) == Path.GetFullPath(options.OutputPath);
+        if (!alreadyRewritten || !inPlace || options.NewAssemblyName != null)
+        {
+            AssemblyFile.Write(assembly, options.OutputPath);
+        }
+        return new RewriteResult
+        {
+            OutputPath = options.OutputPath,
+            RedirectedCalls = redirected,
+            InstrumentedFieldAccesses = instrumented,
+            AlreadyRewritten = alreadyRewritten,
+        };
+    }
+
+    private static void RequireRewritable(AssemblyDefinition assembly, string path)
+    {
+        // The shims would redirect their own calls to themselves.
+        if (assembly.Name.Name == typeof(FrayRuntime).Assembly.GetName().Name)
+        {
+            throw new RewriteException($"{path} is Fray itself and must not be rewritten.");
+        }
+        if ((assembly.MainModule.Attributes & ModuleAttributes.ILOnly) == 0)
+        {
+            throw new RewriteException(
+                $"{path} contains native code (ReadyToRun or C++/CLI). Only pure IL can be rewritten.");
+        }
+    }
+
+    private static bool IsRewritten(AssemblyDefinition assembly) =>
+        assembly.CustomAttributes.Any(a => a.AttributeType.FullName == typeof(FrayRewrittenAttribute).FullName);
+
+    private static (int Redirected, int Instrumented) Instrument(AssemblyDefinition assembly, bool instrumentMemory)
+    {
+        var redirects = BuildRedirectMap();
+        var module = assembly.MainModule;
         var redirected = 0;
         var instrumented = 0;
         foreach (var type in module.GetTypes())
@@ -57,18 +103,26 @@ public static class AssemblyRewriter
                 {
                     continue;
                 }
-                ProcessMethod(method, module, redirects, options.InstrumentMemoryAccesses,
-                    ref redirected, ref instrumented);
+                ProcessMethod(method, module, redirects, instrumentMemory, ref redirected, ref instrumented);
             }
         }
+        assembly.CustomAttributes.Add(new CustomAttribute(
+            module.ImportReference(typeof(FrayRewrittenAttribute).GetConstructor(Type.EmptyTypes))));
+        module.Mvid = RewrittenId(module.Mvid, instrumentMemory);
+        return (redirected, instrumented);
+    }
 
-        assembly.Write(options.OutputPath);
-        return new RewriteResult
-        {
-            OutputPath = options.OutputPath,
-            RedirectedCalls = redirected,
-            InstrumentedFieldAccesses = instrumented,
-        };
+    /// <summary>
+    /// The runtime takes two files with the same id for the same assembly and
+    /// silently uses the one it finds first. The rewritten assembly needs an id
+    /// of its own, or tests would keep running the original unnoticed; rewriting
+    /// the same input in the same way again yields the same id.
+    /// </summary>
+    private static Guid RewrittenId(Guid original, bool instrumentMemory)
+    {
+        var rewriter = typeof(AssemblyRewriter).Module.ModuleVersionId;
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes($"{original}/{rewriter}/{instrumentMemory}"));
+        return new Guid(hash.AsSpan(0, 16));
     }
 
     private static void ProcessMethod(MethodDefinition method, ModuleDefinition module,
@@ -312,9 +366,14 @@ public static class AssemblyRewriter
             return false;
         }
         var fieldReference = (FieldReference)instruction.Operand;
+        // Only fields declared in the assembly being rewritten. Others are not
+        // even looked up: their assembly may not be available.
+        if (fieldReference.DeclaringType.GetElementType().Scope != module)
+        {
+            return false;
+        }
         var fieldDefinition = fieldReference.Resolve();
-        // Only fields declared in the assembly being rewritten.
-        if (fieldDefinition == null || fieldDefinition.Module != module)
+        if (fieldDefinition == null)
         {
             return false;
         }

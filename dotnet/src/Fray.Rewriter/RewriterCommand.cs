@@ -1,0 +1,131 @@
+namespace Fray.Rewriter;
+
+/// <summary>
+/// The <c>fray-rewrite</c> command line. Problems are printed in the format
+/// MSBuild recognizes, so they show up when the tool runs in a build.
+/// </summary>
+public static class RewriterCommand
+{
+    private const string Usage = """
+        Usage: fray-rewrite <assembly.dll>... [options]
+
+        Redirects threads, locks, tasks and field accesses of the assemblies to Fray,
+        so that plain .NET code can be tested. The rewritten assemblies need Fray.dll
+        next to them at run time.
+
+          --in-place         Replace the assemblies themselves. Use this for the copies
+                             in the output directory of the test project.
+          -o, --output FILE  Where to write the result (default: <assembly>.fray.dll).
+          --name NAME        Give the rewritten assembly a new name, so that it can be
+                             loaded next to the original.
+          --no-memory        Do not add scheduling points before field accesses.
+          -h, --help         Show this help.
+        """;
+
+    /// <returns>The exit code: 0 if every assembly was rewritten.</returns>
+    public static int Run(IReadOnlyList<string> arguments, TextWriter output, TextWriter error)
+    {
+        var inputs = new List<string>();
+        string? outputPath = null;
+        string? name = null;
+        var inPlace = false;
+        var instrumentMemory = true;
+
+        int Fail(string message)
+        {
+            error.WriteLine($"fray-rewrite : error FRAY000: {message}");
+            return 1;
+        }
+
+        for (var i = 0; i < arguments.Count; i++)
+        {
+            var argument = arguments[i];
+            switch (argument)
+            {
+                case "-h" or "--help":
+                    output.WriteLine(Usage);
+                    return 0;
+                case "--in-place":
+                    inPlace = true;
+                    break;
+                case "--no-memory":
+                    instrumentMemory = false;
+                    break;
+                case "-o" or "--output" or "--name":
+                    if (i + 1 == arguments.Count)
+                    {
+                        return Fail($"{argument} needs a value.");
+                    }
+                    i++;
+                    if (argument == "--name")
+                    {
+                        name = arguments[i];
+                    }
+                    else
+                    {
+                        outputPath = arguments[i];
+                    }
+                    break;
+                default:
+                    if (argument.StartsWith('-'))
+                    {
+                        return Fail($"Unknown option {argument}. See fray-rewrite --help.");
+                    }
+                    inputs.Add(argument);
+                    break;
+            }
+        }
+        if (inputs.Count == 0)
+        {
+            error.WriteLine(Usage);
+            return 1;
+        }
+        if (inPlace && outputPath != null)
+        {
+            return Fail("--in-place and --output exclude each other.");
+        }
+        if (inputs.Count > 1 && (outputPath ?? name) != null)
+        {
+            return Fail("--output and --name can only be used with a single assembly.");
+        }
+
+        var exitCode = 0;
+        foreach (var input in inputs)
+        {
+            try
+            {
+                var result = AssemblyRewriter.Rewrite(new RewriterOptions
+                {
+                    InputPath = input,
+                    OutputPath = inPlace ? input : outputPath ?? Path.ChangeExtension(input, ".fray.dll"),
+                    NewAssemblyName = name,
+                    InstrumentMemoryAccesses = instrumentMemory,
+                });
+                Report(input, result, renamed: name != null, output);
+            }
+            catch (Exception e) when (e is RewriteException or IOException or UnauthorizedAccessException)
+            {
+                exitCode = Fail(e.Message);
+            }
+        }
+        return exitCode;
+    }
+
+    private static void Report(string input, RewriteResult result, bool renamed, TextWriter output)
+    {
+        output.WriteLine(result.AlreadyRewritten
+            ? $"{input} has already been rewritten."
+            : $"Rewrote {input} ({result.RedirectedCalls} calls redirected, " +
+              $"{result.InstrumentedFieldAccesses} field accesses instrumented).");
+        if (Path.GetFullPath(result.OutputPath) == Path.GetFullPath(input))
+        {
+            return;
+        }
+        output.WriteLine($"  -> {result.OutputPath}");
+        if (!renamed)
+        {
+            output.WriteLine("  The assembly name is unchanged, so tests that find the original keep using it. " +
+                "Replace the original (--in-place) or choose a new name (--name).");
+        }
+    }
+}
