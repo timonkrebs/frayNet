@@ -101,6 +101,7 @@ internal sealed class UncontrolledApiScanner
         [Threading + "Channels.ChannelWriter"] = "TryWrite Complete TryComplete",
         ["System.Collections.Concurrent.ConcurrentBag"] = "*",
         ["System.Collections.Concurrent.ConcurrentDictionary"] = "*",
+        ["System.Collections.Concurrent.ConcurrentDictionary/AlternateLookup"] = "*",
         ["System.Collections.Concurrent.ConcurrentQueue"] = "*",
         ["System.Collections.Concurrent.ConcurrentStack"] = "*",
         ["System.Collections.Concurrent.IProducerConsumerCollection"] = "*",

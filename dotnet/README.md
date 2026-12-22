@@ -5,7 +5,7 @@ testing framework for the JVM. Fray.NET runs multithreaded .NET code under a
 deterministic, exploration-based scheduler: one controlled thread executes at
 a time, every synchronization operation is a scheduling point, and a pluggable
 scheduler decides which thread runs next. Failing schedules are recorded and
-can be [replayed](#reports-and-replay).
+can be [replayed](#reports-and-replay). It supports .NET 8, 10 and 11.
 
 ```csharp
 var result = FrayTestRunner.Run(() =>
@@ -111,7 +111,7 @@ Mono.Cecil, the approach proven by Microsoft Coyote. Plain threads, locks, tasks
 and fields are only controlled in assemblies that were rewritten.
 
 The tool for this is `fray-rewrite`. Install it in the directory of your
-solution (see [Packages](#packages); it needs the .NET 8 runtime):
+solution (see [Packages](#packages)). It runs on .NET 8 and all later versions:
 
 ```bash
 dotnet new tool-manifest
@@ -158,6 +158,9 @@ They appear as warnings of the build:
 
 To turn one off, add it to `NoWarn` in the test project. To let it fail the build,
 add it to `MSBuildWarningsAsErrors`.
+
+The `runtime-async` feature of .NET 11 has to stay off: Fray cannot control async
+methods that are compiled with it, and reports them as `AsyncHelpers`.
 
 At run time, a test fails if any of its code runs on a thread that Fray does not
 control, and names your assemblies that were not rewritten. Set
@@ -267,10 +270,16 @@ backings are rejected loudly under control.
 
 ## Building and testing
 
+Building needs the SDK of .NET 10 or later:
+
 ```bash
 cd dotnet
 dotnet test
 ```
+
+This runs the tests on every supported version of .NET that the SDK can build for,
+so all of them have to be installed. `dotnet test --framework net10.0` runs them on
+a single one.
 
 Timed operations are deterministic by default (`IgnoreTimedBlock`: timeouts
 fire only when nothing else can run). With `IgnoreTimedBlock = false` and

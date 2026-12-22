@@ -73,7 +73,7 @@ public static class ControlledMonitor
     }
 
     public static bool TryEnter(object obj, TimeSpan timeout) =>
-        TryEnter(obj, (int)timeout.TotalMilliseconds);
+        TryEnter(obj, timeout.ToMilliseconds());
 
     public static void TryEnter(object obj, ref bool lockTaken) =>
         lockTaken = TryEnter(obj);
@@ -102,7 +102,7 @@ public static class ControlledMonitor
     }
 
     public static bool Wait(object obj, TimeSpan timeout) =>
-        Wait(obj, (int)timeout.TotalMilliseconds);
+        Wait(obj, timeout.ToMilliseconds());
 
     public static void Pulse(object obj)
     {

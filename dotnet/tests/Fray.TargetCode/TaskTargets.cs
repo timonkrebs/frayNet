@@ -31,6 +31,25 @@ public static class TaskTargets
         }
     }
 
+#if NET9_0_OR_GREATER
+    public static void WaitsForAList()
+    {
+        var results = new int[3];
+        var tasks = Enumerable.Range(0, 3).Select(i => Task.Run(() => { results[i] = 1; })).ToList();
+        Task.WaitAll(tasks);
+        if (results.Sum() != 3)
+        {
+            throw new InvalidOperationException("A task is not done.");
+        }
+    }
+
+    public static void WaitsForAListWithAToken()
+    {
+        using var source = new CancellationTokenSource();
+        Task.WaitAll(new List<Task> { Task.Run(() => { }) }, source.Token);
+    }
+#endif
+
     public static void TaskLockedUpdate()
     {
         var counter = new Counter();

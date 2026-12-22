@@ -314,6 +314,27 @@ public static class ControlledTask
         }
     }
 
+    /// <summary>What <c>WaitAll(a, b)</c> means since .NET 9.</summary>
+    public static void WaitAll(ReadOnlySpan<Task> tasks) => WaitAll(tasks.ToArray());
+
+    /// <summary>What <c>WaitAll(list)</c> means since .NET 9.</summary>
+    public static void WaitAll(IEnumerable<Task> tasks, CancellationToken cancellationToken)
+    {
+        if (FrayRuntime.ControlledContext() == null)
+        {
+            Task.WaitAll(tasks.ToArray(), cancellationToken);
+            return;
+        }
+        if (cancellationToken.CanBeCanceled)
+        {
+            throw new NotSupportedException("Fray: Task.WaitAll with a CancellationToken is not supported.");
+        }
+        WaitAll(tasks.ToArray());
+    }
+
+    /// <summary>What <c>WhenAll(a, b)</c> means since .NET 9.</summary>
+    public static Task WhenAll(ReadOnlySpan<Task> tasks) => WhenAll(tasks.ToArray());
+
     public static Task WhenAll(IEnumerable<Task> tasks) => WhenAll(tasks.ToArray());
 
     public static Task WhenAll(params Task[] tasks)

@@ -52,6 +52,12 @@ public static class UncontrolledTargets
 
     public static async Task AwaitsSomethingElse() => await new CustomAwaitable();
 
+#if NET11_0_OR_GREATER
+    /// <summary>The runtime suspends such a method by itself, without a state machine.</summary>
+    [RuntimeAsyncMethodGeneration(true)]
+    public static async Task AwaitsWithinTheRuntime() => await Task.Run(() => { });
+#endif
+
     [MethodImpl(MethodImplOptions.Synchronized)]
     public static void LocksTheType() => _number++;
 
@@ -63,6 +69,11 @@ public static class UncontrolledTargets
         Interlocked.Increment(ref _number); // Controlled.
         return Volatile.Read(ref _number);
     }
+
+#if NET9_0_OR_GREATER
+    public static bool GivesNobodyATurn(ConcurrentDictionary<string, int>.AlternateLookup<ReadOnlySpan<char>> lookup) =>
+        lookup.TryAdd("1", 1);
+#endif
 
     public sealed class CustomAwaitable : INotifyCompletion
     {

@@ -60,6 +60,11 @@ public sealed class RedirectionTests : IDisposable
             .Select(call => fray.MainModule.MetadataResolver.Resolve(call).FullName).ToHashSet();
         var unused = replacements.SelectMany(type => fray.MainModule.GetType(type.FullName).Methods)
             .Where(method => method.IsPublic && !used.Contains(method.FullName))
+#if !NET9_0_OR_GREATER
+            // .NET 9 has more overloads and uses the same build of Fray.
+            .Where(method => !method.Parameters.Any(
+                parameter => parameter.ParameterType.Name is "ReadOnlySpan`1" or "CancellationToken"))
+#endif
             .Select(method => method.FullName);
         Assert.Equal(Array.Empty<string>(), unused);
     }

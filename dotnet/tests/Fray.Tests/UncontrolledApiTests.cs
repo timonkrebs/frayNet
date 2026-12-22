@@ -26,6 +26,9 @@ public class UncontrolledApiTests : IClassFixture<RewrittenAssemblyFixture>
             "Unsupported GetAwaiter().GetResult(): UncontrolledTargets.WaitsForAnAwaiter, " +
                 "UncontrolledTargets.WaitsForAnAwaiterWithinAsync",
             "Unsupported System.Lazy: Value",
+#if NET11_0_OR_GREATER
+            "Unsupported System.Runtime.CompilerServices.AsyncHelpers: Await",
+#endif
             "Unsupported System.Threading.CancellationTokenSource: constructor",
             "Unsupported System.Threading.Monitor: Wait(object, int, bool)",
             "Unsupported System.Threading.Mutex: ReleaseMutex",
@@ -39,6 +42,9 @@ public class UncontrolledApiTests : IClassFixture<RewrittenAssemblyFixture>
             "Unsupported await in an async void method: HardeningTargets.EventHandlingThreadOutlivesTheTest, " +
                 "SlimTargets.AsyncVoidUsage",
             "NoSchedulingPoint System.Collections.Concurrent.ConcurrentDictionary: TryAdd",
+#if NET9_0_OR_GREATER
+            "NoSchedulingPoint System.Collections.Concurrent.ConcurrentDictionary/AlternateLookup: TryAdd",
+#endif
             "NoSchedulingPoint System.Threading.CancellationToken: ThrowIfCancellationRequested",
             "NoSchedulingPoint System.Threading.Interlocked: CompareExchange(ref T, T, T)",
             "NoSchedulingPoint System.Threading.Volatile: Read",

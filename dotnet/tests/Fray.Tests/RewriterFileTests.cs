@@ -170,6 +170,12 @@ public sealed class RewriterFileTests : IDisposable
         return (libraryPath, dependencyPath);
     }
 
+    /// <summary>The tool is built for the oldest version of .NET, which is not installed everywhere.</summary>
+    [Fact]
+    public void TheToolAlsoRunsOnNewerVersionsOfDotNet() =>
+        Assert.Contains("\"rollForward\": \"Major\"",
+            File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fray.Rewriter.runtimeconfig.json")));
+
     [Fact]
     public void RefusesWhatItCannotRewrite()
     {

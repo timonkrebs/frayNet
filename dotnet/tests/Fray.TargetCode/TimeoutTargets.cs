@@ -56,6 +56,33 @@ public static class TimeoutTargets
         holder.Join();
     }
 
+    public static void TooLongTimeoutsAreRejected()
+    {
+        var gate = new object();
+        // More milliseconds than fit into an int.
+        var timeout = TimeSpan.FromDays(100);
+        lock (gate)
+        {
+            foreach (var wait in new Action[]
+            {
+                () => Thread.Sleep(timeout),
+                () => Monitor.TryEnter(gate, timeout),
+                () => Monitor.Wait(gate, timeout),
+            })
+            {
+                try
+                {
+                    wait();
+                }
+                catch (ArgumentOutOfRangeException)
+                {
+                    continue;
+                }
+                throw new InvalidOperationException("Accepted a timeout that .NET rejects.");
+            }
+        }
+    }
+
     private static void Expect(bool condition, string failure)
     {
         if (!condition)

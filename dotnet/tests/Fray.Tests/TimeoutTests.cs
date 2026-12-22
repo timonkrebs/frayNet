@@ -100,6 +100,16 @@ public class TimeoutTests : IClassFixture<RewrittenAssemblyFixture>
     }
 
     [Fact]
+    public void TooLongTimeoutsAreRejectedLikeInDotNet()
+    {
+        var target = Target("TooLongTimeoutsAreRejected");
+        var result = FrayTestRunner.Run(target, new FrayConfiguration { Iterations = 1 });
+        Assert.True(result.BugFound == null, result.ErrorReport);
+
+        target();
+    }
+
+    [Fact]
     public void InvalidTimeoutIsRejected()
     {
         var result = FrayTestRunner.Run(() => FrayThread.Sleep(-2), new FrayConfiguration { Iterations = 1 });

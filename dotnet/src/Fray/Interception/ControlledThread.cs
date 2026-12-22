@@ -154,7 +154,7 @@ public static class ControlledThread
         runContext.ThreadSleep(millisecondsTimeout);
     }
 
-    public static void Sleep(TimeSpan timeout) => Sleep((int)timeout.TotalMilliseconds);
+    public static void Sleep(TimeSpan timeout) => Sleep(timeout.ToMilliseconds());
 
     public static bool Yield()
     {
