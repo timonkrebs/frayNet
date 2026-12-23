@@ -31,9 +31,11 @@ internal sealed class Redirections : IDisposable
     private static string BuildFor(AssemblyDefinition assembly)
     {
         var own = typeof(FrayRuntime).Assembly.Location;
+        var newer = Path.Combine(Path.GetDirectoryName(own)!, "net10.0", Path.GetFileName(own));
         var needsNet10 = assembly.MainModule.AssemblyReferences
             .Any(reference => reference.Name == "System.Runtime" && reference.Version.Major >= 10);
-        return needsNet10 ? Path.Combine(Path.GetDirectoryName(own)!, "net10.0", Path.GetFileName(own)) : own;
+        // Whoever uses the rewriter as a library may only have one build.
+        return needsNet10 && File.Exists(newer) ? newer : own;
     }
 
     private Redirections(AssemblyDefinition fray)
