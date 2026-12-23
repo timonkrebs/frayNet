@@ -279,10 +279,19 @@ public static class AssemblyRewriter
         // Other threads wait until a static constructor has initialized its type.
         if (instrumentMemory && !(method.IsConstructor && method.IsStatic))
         {
-            instrumented += MemoryInstrumenter.Instrument(method, redirections);
+            instrumented += InstrumentAccesses(new InstrumentedMethod(method, redirections), body);
         }
 
         body.OptimizeMacros();
+    }
+
+    /// <summary>Returns how many instructions got a hook.</summary>
+    private static int InstrumentAccesses(InstrumentedMethod method, MethodBody body)
+    {
+        var memory = new MemoryInstrumenter(method);
+        var count = body.Instructions.ToList().Count(memory.TryInstrument);
+        method.Inserter.Complete();
+        return count;
     }
 
     /// <summary>Turns the body into <c>Enter(); try { body } finally { Leave(); }</c>.</summary>

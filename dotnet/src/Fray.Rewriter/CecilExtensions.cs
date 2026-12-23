@@ -14,6 +14,48 @@ internal static class CecilExtensions
         return type;
     }
 
+    /// <summary>
+    /// The type of a field or parameter from the outside: the <c>T</c> of a <c>List&lt;T&gt;</c>
+    /// is an int for a <c>List&lt;int&gt;</c>.
+    /// </summary>
+    public static TypeReference In(this TypeReference type, MemberReference member)
+    {
+        var owner = member.DeclaringType as IGenericInstance;
+        var method = member as IGenericInstance;
+        return owner == null && method == null ? type : Replace(type);
+
+        TypeReference Replace(TypeReference type)
+        {
+            switch (type.WithoutModifiers())
+            {
+                case GenericParameter parameter:
+                    var arguments = parameter.Type == GenericParameterType.Type ? owner : method;
+                    return arguments == null ? parameter : arguments.GenericArguments[parameter.Position];
+                case GenericInstanceType generic:
+                    var instance = new GenericInstanceType(generic.ElementType);
+                    foreach (var argument in generic.GenericArguments)
+                    {
+                        instance.GenericArguments.Add(Replace(argument));
+                    }
+                    return instance;
+                case ArrayType array:
+                    var result = new ArrayType(Replace(array.ElementType));
+                    result.Dimensions.Clear();
+                    foreach (var dimension in array.Dimensions)
+                    {
+                        result.Dimensions.Add(dimension);
+                    }
+                    return result;
+                case ByReferenceType reference:
+                    return new ByReferenceType(Replace(reference.ElementType));
+                case PointerType pointer:
+                    return new PointerType(Replace(pointer.ElementType));
+                default:
+                    return type;
+            }
+        }
+    }
+
     /// <summary>Returns null if the assembly that declares the field is not available.</summary>
     public static FieldDefinition? TryResolve(this FieldReference field) => TryResolve(field.Resolve);
 

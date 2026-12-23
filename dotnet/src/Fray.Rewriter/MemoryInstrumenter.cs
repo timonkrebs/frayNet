@@ -13,38 +13,26 @@ namespace Fray.Rewriter;
 /// </summary>
 internal sealed class MemoryInstrumenter
 {
-    private readonly MethodBody _body;
+    private readonly InstrumentedMethod _method;
     private readonly CodeInserter _inserter;
     private readonly ILProcessor _il;
     private readonly ModuleDefinition _module;
-    private readonly Redirections _redirections;
     private readonly Operands _operands;
     private readonly PrivateData _privateData;
-    private readonly Dictionary<(string Type, int Number), VariableDefinition> _variables = new();
     private readonly HashSet<Instruction> _saved = new();
     private int _merges;
 
-    private MemoryInstrumenter(MethodDefinition method, Redirections redirections)
+    public MemoryInstrumenter(InstrumentedMethod method)
     {
-        _body = method.Body;
-        _inserter = new CodeInserter(_body);
-        _il = _inserter.Il;
+        _method = method;
+        _inserter = method.Inserter;
+        _il = method.Il;
         _module = method.Module;
-        _redirections = redirections;
-        _operands = new Operands(method);
-        _privateData = new PrivateData(_body, _operands);
+        _operands = method.Operands;
+        _privateData = method.PrivateData;
     }
 
-    /// <summary>Returns how many accesses got a hook. The body must not contain macros such as <c>ldloc.0</c>.</summary>
-    public static int Instrument(MethodDefinition method, Redirections redirections)
-    {
-        var instrumenter = new MemoryInstrumenter(method, redirections);
-        var count = method.Body.Instructions.ToList().Count(instrumenter.TryInstrument);
-        instrumenter._inserter.Complete();
-        return count;
-    }
-
-    private bool TryInstrument(Instruction instruction)
+    public bool TryInstrument(Instruction instruction)
     {
         var types = _module.TypeSystem;
         switch (instruction.OpCode.Code)
@@ -63,7 +51,7 @@ internal sealed class MemoryInstrumenter
                     return false;
                 }
                 return instruction.OpCode.Code == Code.Stfld
-                    ? TryInstrumentReference(instruction, isWrite: true, TypeOf(field))
+                    ? TryInstrumentReference(instruction, isWrite: true, field.FieldType.In(field))
                     // Otherwise, the whole struct is on the stack, which is a copy.
                     : _operands.OriginsOf(instruction, 0).Any(IsAddress) && TryInstrumentReference(instruction, isWrite: false);
 
@@ -154,7 +142,7 @@ internal sealed class MemoryInstrumenter
                 _inserter.InsertBefore(access, _il.Create(OpCodes.Dup), id, CallTo(nameof(MemoryHooks.OnFieldRead)));
                 return true;
             default:
-                InsertBelow(access, new[] { TypeOf(field) },
+                _method.InsertBelow(access, new[] { field.FieldType.In(field) },
                     _ => new[] { _il.Create(OpCodes.Dup), id, CallTo(nameof(MemoryHooks.OnFieldWrite)) });
                 return true;
         }
@@ -191,42 +179,6 @@ internal sealed class MemoryInstrumenter
     private static int IdOf(FieldReference field) =>
         MemoryHooks.StableHash($"{field.DeclaringType.GetElementType().FullName}::{field.Name}");
 
-    /// <summary>The type of the field from the outside: the <c>T</c> of a <c>Box&lt;T&gt;</c> is an int for a <c>Box&lt;int&gt;</c>.</summary>
-    private static TypeReference TypeOf(FieldReference field)
-    {
-        return field.DeclaringType is GenericInstanceType owner ? Replace(field.FieldType) : field.FieldType;
-
-        TypeReference Replace(TypeReference type)
-        {
-            switch (type.WithoutModifiers())
-            {
-                case GenericParameter { Type: GenericParameterType.Type } parameter:
-                    return owner.GenericArguments[parameter.Position];
-                case GenericInstanceType generic:
-                    var instance = new GenericInstanceType(generic.ElementType);
-                    foreach (var argument in generic.GenericArguments)
-                    {
-                        instance.GenericArguments.Add(Replace(argument));
-                    }
-                    return instance;
-                case ArrayType array:
-                    var result = new ArrayType(Replace(array.ElementType));
-                    result.Dimensions.Clear();
-                    foreach (var dimension in array.Dimensions)
-                    {
-                        result.Dimensions.Add(dimension);
-                    }
-                    return result;
-                case ByReferenceType reference:
-                    return new ByReferenceType(Replace(reference.ElementType));
-                case PointerType pointer:
-                    return new PointerType(Replace(pointer.ElementType));
-                default:
-                    return type;
-            }
-        }
-    }
-
     // -----------------------------------------------------------------
     // Elements of arrays
     // -----------------------------------------------------------------
@@ -238,7 +190,7 @@ internal sealed class MemoryInstrumenter
         {
             return false;
         }
-        InsertBelow(access, above, stored => IndexIn(stored.Take(isWrite ? above.Length - 1 : above.Length))
+        _method.InsertBelow(access, above, stored => IndexIn(stored.Take(isWrite ? above.Length - 1 : above.Length))
             .Prepend(_il.Create(OpCodes.Dup))
             .Append(CallTo(isWrite ? nameof(MemoryHooks.OnElementWrite) : nameof(MemoryHooks.OnElementRead))));
         return true;
@@ -273,7 +225,7 @@ internal sealed class MemoryInstrumenter
             return true;
         }
         // Whether other threads know this place can only be found out at run time.
-        InsertBelow(access, value == null ? Array.Empty<TypeReference>() : new[] { value }, _ => new[]
+        _method.InsertBelow(access, value == null ? Array.Empty<TypeReference>() : new[] { value }, _ => new[]
         {
             _il.Create(OpCodes.Dup),
             CallTo(isWrite ? nameof(MemoryHooks.OnReferenceWrite) : nameof(MemoryHooks.OnReferenceRead)),
@@ -403,7 +355,7 @@ internal sealed class MemoryInstrumenter
                 };
 
             case Code.Ldflda when !IsInStruct(origin):
-                owner = GetVariable(_module.TypeSystem.Object, number);
+                owner = _method.GetVariable(_module.TypeSystem.Object, number);
                 if (!isSaved)
                 {
                     _inserter.InsertBefore(origin, _il.Create(OpCodes.Dup), _il.Create(OpCodes.Stloc, owner));
@@ -416,14 +368,14 @@ internal sealed class MemoryInstrumenter
 
             case Code.Ldelema:
             case Code.Call when origin.Operand is MethodReference { DeclaringType: ArrayType }:
-                owner = GetVariable(_module.TypeSystem.Object, number);
-                var index = GetVariable(_module.TypeSystem.IntPtr, number);
+                owner = _method.GetVariable(_module.TypeSystem.Object, number);
+                var index = _method.GetVariable(_module.TypeSystem.IntPtr, number);
                 if (!isSaved)
                 {
                     var indices = origin.Operand is MethodReference { DeclaringType: ArrayType array }
                         ? Enumerable.Repeat(_module.TypeSystem.Int32, array.Rank).ToArray()
                         : new[] { _module.TypeSystem.IntPtr };
-                    InsertBelow(origin, indices, stored => IndexIn(stored)
+                    _method.InsertBelow(origin, indices, stored => IndexIn(stored)
                         .Prepend(_il.Create(OpCodes.Stloc, owner)).Prepend(_il.Create(OpCodes.Dup))
                         .Append(_il.Create(OpCodes.Stloc, index)));
                 }
@@ -434,7 +386,7 @@ internal sealed class MemoryInstrumenter
                 };
 
             default:
-                var address = GetVariable(new ByReferenceType(_module.TypeSystem.Byte), number);
+                var address = _method.GetVariable(new ByReferenceType(_module.TypeSystem.Byte), number);
                 if (!isSaved)
                 {
                     _inserter.InsertAfter(origin, _il.Create(OpCodes.Dup), _il.Create(OpCodes.Stloc, address));
@@ -454,7 +406,7 @@ internal sealed class MemoryInstrumenter
     private Instruction[] HookForOneOf(IReadOnlyList<Instruction> origins, bool isWrite)
     {
         // Positive numbers and those next to zero are taken.
-        var address = GetVariable(new ByReferenceType(_module.TypeSystem.Byte), int.MinValue + _merges++);
+        var address = _method.GetVariable(new ByReferenceType(_module.TypeSystem.Byte), int.MinValue + _merges++);
         foreach (var origin in origins)
         {
             _inserter.InsertAfter(origin, _il.Create(OpCodes.Dup), _il.Create(OpCodes.Stloc, address));
@@ -516,44 +468,5 @@ internal sealed class MemoryInstrumenter
                 Code.Unbox or Code.Localloc or Code.Ldind_I or Code.Ldelem_I;
     }
 
-    // -----------------------------------------------------------------
-    // Code
-    // -----------------------------------------------------------------
-
-    private Instruction CallTo(string hook) =>
-        _il.Create(OpCodes.Call, _redirections.FindHelper(typeof(MemoryHooks), hook, _module));
-
-    private VariableDefinition GetVariable(TypeReference type, int number)
-    {
-        type = type.WithoutModifiers();
-        // Type parameters of a class and of its method can have the same name.
-        var name = type.ContainsGenericParameter
-            ? $"{type.FullName} {_variables.Count}"
-            : $"{type.FullName} {type.Scope}";
-        if (!_variables.TryGetValue((name, number), out var variable))
-        {
-            _variables[(name, number)] = variable = new VariableDefinition(type);
-            _body.Variables.Add(variable);
-            _body.InitLocals = true;
-        }
-        return variable;
-    }
-
-    /// <summary>
-    /// Inserts code that finds itself below the topmost operands: they are stored in
-    /// variables, which the code can use, and restored afterwards.
-    /// </summary>
-    private void InsertBelow(Instruction instruction, IReadOnlyList<TypeReference> above,
-        Func<VariableDefinition[], IEnumerable<Instruction>> code)
-    {
-        var stored = above.Select(GetVariable).ToArray();
-        _inserter.InsertBefore(instruction, Enumerable.Reverse(stored)
-            // The index of an array can be an int, too.
-            .SelectMany(v => v.VariableType == _module.TypeSystem.IntPtr
-                ? new[] { _il.Create(OpCodes.Conv_I), _il.Create(OpCodes.Stloc, v) }
-                : new[] { _il.Create(OpCodes.Stloc, v) })
-            .Concat(code(stored))
-            .Concat(stored.Select(v => _il.Create(OpCodes.Ldloc, v)))
-            .ToArray());
-    }
+    private Instruction CallTo(string hook) => _method.CallTo(typeof(MemoryHooks), hook);
 }
