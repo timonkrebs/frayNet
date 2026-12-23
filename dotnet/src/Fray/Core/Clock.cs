@@ -22,11 +22,20 @@ internal sealed class Clock
     /// </summary>
     private const int ToleranceMs = 500;
 
+    /// <summary>
+    /// A timer that ticks again and again would keep an execution going in which all
+    /// other threads are stuck. After so many ticks without any of them continuing,
+    /// time passes as if there were no such timers.
+    /// </summary>
+    private const int MaxTicksInVain = 1000;
+
     private readonly IRandomness _randomness;
     private readonly bool _isReal;
     private readonly int _toleranceMs;
     private readonly List<ModelTimer> _timers = new();
     private long _now;
+    private int _ticksInVain;
+    private int _round;
 
     public Clock(FrayConfiguration config, IRandomness randomness)
     {
@@ -38,14 +47,21 @@ internal sealed class Clock
     /// <summary>In milliseconds.</summary>
     public long Now => _isReal ? Environment.TickCount64 : _now;
 
-    public bool HasTimers => _timers.Count > 0;
+    public int TimerCount => _timers.Count;
+
+    /// <summary>Whether no thread waits for a tick, as far as one can tell.</summary>
+    public bool IgnoresTicks => _ticksInVain >= MaxTicksInVain;
+
+    /// <summary>A thread continues that does more than what timers have started.</summary>
+    public void OnProgress() => _ticksInVain = 0;
 
     public bool HasPassed(long deadline) => deadline != BlockedOperation.NotTimed && deadline <= Now;
 
     /// <summary>Calls <paramref name="elapsed"/> at the deadline, if any thread still waits for something then.</summary>
-    public ModelTimer StartTimer(long deadline, Action elapsed)
+    /// <param name="isTick">Whether it belongs to a timer that can start itself again.</param>
+    public ModelTimer StartTimer(long deadline, Action elapsed, bool isTick = false)
     {
-        var timer = new ModelTimer(this, deadline, elapsed);
+        var timer = new ModelTimer(this, deadline, elapsed, isTick);
         _timers.Add(timer);
         return timer;
     }
@@ -119,7 +135,10 @@ internal sealed class Clock
         }
         foreach (var timer in _timers)
         {
-            next = Math.Min(next ?? long.MaxValue, timer.Deadline);
+            if (!timer.IsTick || !IgnoresTicks)
+            {
+                next = Math.Min(next ?? long.MaxValue, timer.Deadline);
+            }
         }
         return anyWaits ? next : null;
     }
@@ -141,17 +160,24 @@ internal sealed class Clock
             return;
         }
         var now = _now;
-        var due = _timers.Where(timer => timer.Deadline <= until).ToList();
-        foreach (var timer in due.OrderBy(timer => _toleranceMs > 0 && due.Count > 1 ? _randomness.NextInt() : timer.Deadline))
+        _round++;
+        // A timer that ticks has a new deadline, which may have been reached as well.
+        while (_timers.Where(timer => timer.Deadline <= until && timer.Round != _round).ToList() is { Count: > 0 } due)
         {
-            // The threads that were woken run in any order, and so do they with regard to timers.
-            var isLate = _toleranceMs > 0 && threads.Any(thread => thread.State == FrayThreadState.Runnable) &&
-                _randomness.NextInt() % 2 == 0;
-            if (!isLate && _timers.Remove(timer))
+            foreach (var timer in due.OrderBy(timer =>
+                _toleranceMs > 0 && due.Count > 1 ? _randomness.NextInt() : timer.Deadline))
             {
-                // Whatever it wakes cannot continue at an earlier time.
-                _now = Math.Max(now, timer.Deadline);
-                timer.Elapsed();
+                timer.Round = _round;
+                // The threads that were woken run in any order, and so do they with regard to timers.
+                var isLate = _toleranceMs > 0 && threads.Any(thread => thread.State == FrayThreadState.Runnable) &&
+                    _randomness.NextInt() % 2 == 0;
+                if (!isLate && _timers.Remove(timer))
+                {
+                    // Whatever it wakes cannot continue at an earlier time.
+                    _now = Math.Max(now, timer.Deadline);
+                    _ticksInVain += timer.IsTick ? 1 : 0;
+                    timer.Elapsed();
+                }
             }
         }
         _now = now;
@@ -163,16 +189,22 @@ internal sealed class ModelTimer
 {
     private readonly Clock _clock;
 
-    public ModelTimer(Clock clock, long deadline, Action elapsed)
+    public ModelTimer(Clock clock, long deadline, Action elapsed, bool isTick)
     {
         _clock = clock;
         Deadline = deadline;
         Elapsed = elapsed;
+        IsTick = isTick;
     }
 
     public long Deadline { get; }
 
     public Action Elapsed { get; }
+
+    public bool IsTick { get; }
+
+    /// <summary>When the clock has last looked at it.</summary>
+    public int Round { get; set; }
 
     public void Stop() => _clock.Stop(this);
 }

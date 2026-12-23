@@ -43,7 +43,6 @@ internal sealed class UncontrolledApiScanner
         [Threading + "ReaderWriterLockSlim"] = "RecursionPolicy",
         [Threading + "CountdownEvent"] = "InitialCount",
         [Threading + "PeriodicTimer"] = "Period",
-        [Threading + "Timer"] = "ActiveCount",
         [Tasks + "Task"] =
             "CompletedTask FromResult FromException FromCanceled Id CurrentId AsyncState CreationOptions Factory " +
             "ConfigureAwait GetAwaiter Yield",
@@ -215,6 +214,13 @@ internal sealed class UncontrolledApiScanner
                 Report(UncontrolledApiKind.Unsupported, $"class derived from {type}",
                     WithoutArity(method.DeclaringType.Name), method, instruction);
             }
+            return;
+        }
+        if (instruction.OpCode.Code == Code.Call && target.Name == nameof(TimeProvider.CreateTimer) &&
+            type == typeof(TimeProvider).FullName)
+        {
+            // Only a derived class calls it directly. Fray controls all other calls.
+            Report(UncontrolledApiKind.Unsupported, type, "base." + target.Name, method, instruction);
             return;
         }
         var member = MemberName(target);

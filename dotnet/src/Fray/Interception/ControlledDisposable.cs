@@ -1,0 +1,58 @@
+using System.Runtime.CompilerServices;
+
+namespace Fray.Interception;
+
+/// <summary>
+/// Replacement for <see cref="IDisposable.Dispose"/>, used by the IL rewriter. A using
+/// block, for example, calls the method of the interface, not that of the class.
+/// </summary>
+[Replaces(typeof(IDisposable))]
+public static class ControlledDisposable
+{
+    public static void Dispose(IDisposable disposable)
+    {
+        switch (disposable)
+        {
+            case Timer timer:
+                ControlledTimer.Dispose(timer);
+                break;
+            case CancellationTokenRegistration registration:
+                ControlledCancellationTokenRegistration.Dispose(ref registration);
+                break;
+            default:
+                disposable.Dispose();
+                break;
+        }
+    }
+}
+
+/// <summary>Replacement for <see cref="IAsyncDisposable.DisposeAsync"/>, used by the IL rewriter.</summary>
+[Replaces(typeof(IAsyncDisposable))]
+public static class ControlledAsyncDisposable
+{
+    public static ValueTask DisposeAsync(IAsyncDisposable disposable) => disposable switch
+    {
+        Timer timer => ControlledTimer.DisposeAsync(timer),
+        CancellationTokenRegistration registration =>
+            ControlledCancellationTokenRegistration.DisposeAsync(ref registration),
+        _ => disposable.DisposeAsync(),
+    };
+}
+
+/// <summary>
+/// Replacement for <see cref="ConfiguredAsyncDisposable.DisposeAsync"/>, used by the IL
+/// rewriter: the end of <c>await using (x.ConfigureAwait(false))</c>.
+/// </summary>
+[Replaces(typeof(ConfiguredAsyncDisposable))]
+public static class ControlledConfiguredAsyncDisposable
+{
+    public static ConfiguredValueTaskAwaitable DisposeAsync(ref ConfiguredAsyncDisposable disposable) =>
+        ControlledAsyncDisposable.DisposeAsync(Source(ref disposable))
+            .ConfigureAwait(ContinueOnCapturedContext(ref disposable));
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_source")]
+    private static extern ref IAsyncDisposable Source(ref ConfiguredAsyncDisposable disposable);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_continueOnCapturedContext")]
+    private static extern ref bool ContinueOnCapturedContext(ref ConfiguredAsyncDisposable disposable);
+}

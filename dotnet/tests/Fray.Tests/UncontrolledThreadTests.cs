@@ -175,16 +175,16 @@ public class UncontrolledThreadTests : IClassFixture<RewrittenAssemblyFixture>
 
     /// <summary>The code is correct, but Fray does not notice the signal.</summary>
     [Theory]
-    [InlineData("WaitsForATimer", typeof(DeadlockException))]
-    [InlineData("WaitsForATimerWithATimeout", typeof(InvalidOperationException))]
+    [InlineData("WaitsForTheThreadPool", typeof(DeadlockException))]
+    [InlineData("WaitsForTheThreadPoolWithATimeout", typeof(InvalidOperationException))]
     public void ReportOfABugNamesWhatFrayDoesNotControl(string method, Type exception)
     {
         var target = Target<Action>(method);
         var result = FrayTestRunner.Run(target);
 
         Assert.IsType(exception, result.BugFound);
-        Assert.StartsWith("This may be a false alarm. The test has used System.Threading.Timer (constructor), " +
-            "which Fray does not control.", result.ErrorReport);
+        Assert.StartsWith("This may be a false alarm. The test has used System.Threading.ThreadPool " +
+            "(RegisterWaitForSingleObject), which Fray does not control.", result.ErrorReport);
 
         WithoutFray.Run(target);
     }
@@ -203,13 +203,13 @@ public class UncontrolledThreadTests : IClassFixture<RewrittenAssemblyFixture>
     }
 
     /// <summary>
-    /// Fray gives up waiting at once, so the test disposes what the timer is
-    /// going to signal. An exception in there would end this process.
+    /// Fray gives up waiting at once, so the test disposes what the thread pool
+    /// is going to signal. An exception in there would end this process.
     /// </summary>
     [Theory]
-    [InlineData("EventIsSetByATimer")]
-    [InlineData("SemaphoreIsReleasedByATimer")]
-    [InlineData("SlimSemaphoreIsReleasedByATimer")]
+    [InlineData("EventIsSetByTheThreadPool")]
+    [InlineData("SemaphoreIsReleasedByTheThreadPool")]
+    [InlineData("SlimSemaphoreIsReleasedByTheThreadPool")]
     public void SignalMayComeAfterTheEndOfTheTest(string method)
     {
         using var signaled = new ManualResetEventSlim();

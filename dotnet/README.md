@@ -152,7 +152,7 @@ They appear as warnings of the build:
 
 | Warning | Meaning |
 | ------- | ------- |
-| `FRAY001` | Blocks for real or runs code on other threads, such as `Timer`, `Parallel` or `BlockingCollection`. Tests that use it can hang, fail for no reason or miss bugs. |
+| `FRAY001` | Blocks for real or runs code on other threads, such as `Parallel`, `PeriodicTimer` or `BlockingCollection`. Tests that use it can hang, fail for no reason or miss bugs. |
 | `FRAY002` | Works, but Fray does not switch threads there, such as `ConcurrentDictionary` or `Volatile`. Bugs around it can be missed, and a loop that waits for a change can hang. |
 | `FRAY003` | One of your assemblies is used but has not been rewritten. This only happens if you name single assemblies instead of a directory. |
 
@@ -167,8 +167,8 @@ control, and names your assemblies that were not rewritten. Set
 `AllowUncontrolledThreads` if such threads do not matter for the test, for
 example the one of a logger.
 
-Fray does not notice signals from such threads, for example when the callback of a
-`Timer` sets an event. A test that waits for one fails with a deadlock, and a wait
+Fray does not notice signals from such threads, for example when a callback of a
+library sets an event. A test that waits for one fails with a deadlock, and a wait
 with a timeout gives up at once. Every report of a bug therefore names the APIs of
 `FRAY001` that the test has used before: the bug may be a false alarm.
 
@@ -209,6 +209,10 @@ scheduling points around memory accesses:
   callbacks of `CancelAsync` on a controlled thread, and makes whoever disposes a
   registration wait for a callback that is just running. A canceled token ends the
   waits above, and those for the events and semaphores below
+- `Timer` ticks in Fray's own [time](#time), and every callback runs on a controlled
+  thread of its own. As in .NET, a callback can overlap with the next one, start
+  after `Change` has stopped the timer, and still be running after `Dispose`. That
+  covers every way to dispose a timer, and the timers of a `TimeProvider` as well
 - **`async`/`await` is controlled**: calls into the compiler-generated
   machinery (`AsyncTaskMethodBuilder` / `AsyncTaskMethodBuilder<T>` /
   `TaskAwaiter`) are redirected to `ControlledAsync`. The real builder and
@@ -347,13 +351,15 @@ still, and then it jumps to the next one.
   `task.IsCompleted`, `resetEvent.IsSet` or `Monitor.TryEnter(gate)`, has nothing
   else to do, and neither has a loop that calls `Thread.Yield()`. If that goes for
   all the threads that do not wait, a millisecond passes with every round.
+- A `Timer` with a period never stops, but it does not hide a deadlock: if no other
+  thread continues for 1,000 ticks, Fray assumes that none of them waits for a tick.
 
 With `IgnoreTimedBlock = false`, timeouts always elapse in their order. This takes
 as long as in reality, unless `VirtualClock = true`.
 
 A test can also have a `TimeProvider` of its own and pass it to `Task.Delay`,
-`Task.WaitAsync` or a `CancellationTokenSource`. Their timeouts then elapse when one
-of the threads of the test says so.
+`Task.WaitAsync` or a `CancellationTokenSource`. If it creates timers of its own, the
+timeouts elapse when one of the threads of the test says so.
 
 ## Endless loops
 

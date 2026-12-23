@@ -28,7 +28,7 @@ internal static class ControlledCarrier
     internal static void UnsafeStart(RunContext runContext, Action body, string name) =>
         UnsafeStart(runContext, parent: null, UncontrolledCode.Current, body, name);
 
-    private static void UnsafeStart(RunContext runContext, ThreadContext? parent, UncontrolledCode? watcher,
+    private static ThreadContext UnsafeStart(RunContext runContext, ThreadContext? parent, UncontrolledCode? watcher,
         Action body, string name) =>
         Start(runContext, parent, waitForItsTurn =>
         {
@@ -45,18 +45,28 @@ internal static class ControlledCarrier
     internal static ModelTimer StartAt(RunContext runContext, long deadline, Func<bool> elapsed, Action body,
         string name)
     {
-        var parent = FrayRuntime.CurrentThreadContext;
-        var watcher = UncontrolledCode.Current;
+        var start = StartLater(runContext, body, name);
         return runContext.StartTimer(deadline, () =>
         {
             if (elapsed())
             {
-                UnsafeStart(runContext, parent, watcher, body, name);
+                start();
             }
         });
     }
 
-    private static void Start(RunContext runContext, ThreadContext? parent, Action<Action> body, string name,
+    /// <summary>
+    /// Returns what starts a thread for a timer. Whichever thread calls it, the
+    /// new one is a child of the current thread.
+    /// </summary>
+    internal static Func<ThreadContext> StartLater(RunContext runContext, Action body, string name)
+    {
+        var parent = FrayRuntime.CurrentThreadContext;
+        var watcher = UncontrolledCode.Current;
+        return () => UnsafeStart(runContext, parent, watcher, body, name);
+    }
+
+    private static ThreadContext Start(RunContext runContext, ThreadContext? parent, Action<Action> body, string name,
         bool isPoolThread, Action<Thread> start)
     {
         var started = new ManualResetEventSlim(false);
@@ -72,5 +82,6 @@ internal static class ControlledCarrier
         start(thread);
         // Rendezvous: the carrier registered itself and parked.
         started.Wait();
+        return context;
     }
 }

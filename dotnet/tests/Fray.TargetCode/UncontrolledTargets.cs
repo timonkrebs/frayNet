@@ -40,7 +40,15 @@ public static class UncontrolledTargets
         ThreadPool.QueueUserWorkItem(_ => { }); // Controlled.
         ThreadPool.RegisterWaitForSingleObject(handle, (_, _) => { }, null, 1, executeOnlyOnce: true);
         ThreadPool.UnsafeRegisterWaitForSingleObject(handle, (_, _) => { }, null, 1, executeOnlyOnce: true);
-        using var timer = new Timer(_ => { });
+        using var timer = new PeriodicTimer(TimeSpan.FromDays(1));
+        timer.WaitForNextTickAsync();
+    }
+
+    /// <summary>Its own timers are those of the system in the end.</summary>
+    public sealed class SlowTime : TimeProvider
+    {
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
+            base.CreateTimer(callback, state, 2 * dueTime, 2 * period);
     }
 
     public static Func<int> ReadsAnAwaiterLater() => Task.Run(() => 1).GetAwaiter().GetResult;

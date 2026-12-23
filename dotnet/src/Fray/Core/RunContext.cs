@@ -25,6 +25,9 @@ namespace Fray.Core;
 /// </summary>
 public sealed class RunContext
 {
+    /// <summary>In the report of a deadlock.</summary>
+    private const int MaxReportedThreads = 20;
+
     private readonly List<ThreadContext> _registeredThreads = new();
     private readonly List<ThreadContext> _runningThreads = new();
     private readonly List<ThreadContext> _enabledBuffer = new();
@@ -147,20 +150,25 @@ public sealed class RunContext
         report.Append($"Found at step {Step}.\n");
         if (e is DeadlockException)
         {
-            var waitsForSignal = false;
-            foreach (var thread in _runningThreads)
+            var blocked = _runningThreads.Where(thread => thread.State == FrayThreadState.Blocked)
+                .Select(thread => (thread, (thread.PendingOperation as BlockedOperation)?.ResourceInfo)).ToList();
+            foreach (var (thread, resource) in blocked.Take(MaxReportedThreads))
             {
-                if (thread.State == FrayThreadState.Blocked)
-                {
-                    var resource = (thread.PendingOperation as BlockedOperation)?.ResourceInfo;
-                    report.Append($"Blocked thread: {thread.Name} (index {thread.Index}), operation {thread.PendingOperation}, resource {resource}\n");
-                    waitsForSignal |= resource?.Type is ResourceType.Event or ResourceType.Semaphore;
-                }
+                report.Append($"Blocked thread: {thread.Name} (index {thread.Index}), operation {thread.PendingOperation}, resource {resource}\n");
             }
-            if (waitsForSignal)
+            if (blocked.Count > MaxReportedThreads)
+            {
+                report.Append($"{blocked.Count - MaxReportedThreads} more threads are blocked.\n");
+            }
+            if (blocked.Any(entry => entry.ResourceInfo?.Type is ResourceType.Event or ResourceType.Semaphore))
             {
                 report.Append("Fray does not notice signals from elsewhere, such as a callback of the operating " +
                               "system. If one of these threads waits for one, this is a false alarm.\n");
+            }
+            if (_clock.IgnoresTicks)
+            {
+                report.Append("A timer kept ticking for a long time, but this did not wake any of these threads. " +
+                              "If one of them waits for a later tick, this is a false alarm.\n");
             }
         }
         else
@@ -264,8 +272,13 @@ public sealed class RunContext
     }
 
     /// <summary>Registers a child thread, created by the currently running thread unless stated otherwise.</summary>
-    public ThreadContext ThreadCreate(Thread thread, string name, ThreadContext? parent = null) =>
-        RegisterThread(thread, name, (parent ?? CurrentThread()).Index);
+    public ThreadContext ThreadCreate(Thread thread, string name, ThreadContext? parent = null)
+    {
+        parent ??= CurrentThread();
+        var context = RegisterThread(thread, name, parent.Index);
+        context.IsTimerWork = parent.IsTimerWork;
+        return context;
+    }
 
     /// <summary>
     /// Entry point of a controlled child thread: registers itself on its own OS
@@ -460,7 +473,11 @@ public sealed class RunContext
     /// Calls <paramref name="elapsed"/> at the deadline, on whatever thread is
     /// about to be suspended then: it must not contain a scheduling point.
     /// </summary>
-    internal ModelTimer StartTimer(long deadline, Action elapsed) => _clock.StartTimer(deadline, elapsed);
+    /// <param name="isTick">Whether it belongs to a timer that can start itself again.</param>
+    internal ModelTimer StartTimer(long deadline, Action elapsed, bool isTick = false) =>
+        _clock.StartTimer(deadline, elapsed, isTick);
+
+    internal int TimerCount => _clock.TimerCount;
 
     // ---------------------------------------------------------------------
     // Monitor / lock operations
@@ -956,6 +973,10 @@ public sealed class RunContext
         _currentThreadIndex = nextThread.Index;
         nextThread.State = FrayThreadState.Running;
         _clock.MoveTo(nextThread.WakesAt);
+        if (!nextThread.IsTimerWork)
+        {
+            _clock.OnProgress();
+        }
         if (currentThread != nextThread)
         {
             foreach (var observer in Observers)
@@ -1001,7 +1022,7 @@ public sealed class RunContext
     private LivenessException CutOff()
     {
         var reason = new LivenessException(Config.MaxScheduledSteps);
-        var timeoutPending = _clock.HasTimers || _runningThreads.Any(t =>
+        var timeoutPending = _clock.TimerCount > 0 || _runningThreads.Any(t =>
             t.State == FrayThreadState.Blocked && t.PendingOperation is BlockedOperation { IsTimed: true });
         if (Config.ReportLivelocks && !timeoutPending)
         {

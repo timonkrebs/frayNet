@@ -77,7 +77,9 @@ public static class ControlledCancellationTokenSource
 
     public static CancellationTokenSource Create(TimeSpan delay, TimeProvider timeProvider) =>
         // With its own time, the test cancels the source itself.
-        timeProvider == TimeProvider.System ? Create(delay) : new CancellationTokenSource(delay, timeProvider);
+        ControlledTimeProvider.IsSystem(timeProvider)
+            ? Create(delay)
+            : new CancellationTokenSource(delay, timeProvider);
 
     public static CancellationTokenSource CreateLinkedTokenSource(CancellationToken token) =>
         FrayRuntime.ControlledContext() == null

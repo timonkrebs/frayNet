@@ -309,7 +309,7 @@ public static class ControlledTask
         Delay(delay, timeProvider, CancellationToken.None);
 
     public static Task Delay(TimeSpan delay, TimeProvider timeProvider, CancellationToken cancellationToken) =>
-        timeProvider == TimeProvider.System
+        ControlledTimeProvider.IsSystem(timeProvider)
             ? Delay(delay, cancellationToken)
             : Track(Task.Delay(delay, timeProvider, cancellationToken));
 
@@ -526,9 +526,8 @@ public static class ControlledTask
 
         private CarrierTime(RunContext runContext) => _runContext = runContext;
 
-        /// <summary>A test can have a time of its own.</summary>
         public static TimeProvider InsteadOf(TimeProvider timeProvider, RunContext runContext) =>
-            timeProvider == System ? new CarrierTime(runContext) : timeProvider;
+            ControlledTimeProvider.IsSystem(timeProvider) ? new CarrierTime(runContext) : timeProvider;
 
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
             new Timer(ControlledCarrier.StartAt(_runContext, _runContext.DeadlineFor((long)dueTime.TotalMilliseconds),

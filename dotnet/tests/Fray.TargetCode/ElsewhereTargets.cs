@@ -5,26 +5,27 @@ namespace Fray.TargetCode;
 /// <summary>Plain code that depends on more than Fray controls. It is correct unless it says otherwise.</summary>
 public static class ElsewhereTargets
 {
-    // What the signals below are for is used once before a timer can signal it.
+    // What the signals below are for is used once before anybody can signal it.
     // Fray takes over its state then and does not notice any changes afterwards.
-    private const string TooEarly = "The timer has not even been started.";
+    private const string TooEarly = "The signal has not even been requested.";
 
-    // Keeps it from being collected before it has fired.
-    private static Timer? _timer;
+    /// <summary>Fray does not control this: the thread pool gives up waiting for something that never happens.</summary>
+    private static void SignalAfter(int milliseconds, Action signal) => ThreadPool.RegisterWaitForSingleObject(
+        new AutoResetEvent(false), (_, _) => signal(), null, milliseconds, executeOnlyOnce: true);
 
-    public static void WaitsForATimer()
+    public static void WaitsForTheThreadPool()
     {
         using var signal = new AutoResetEvent(false);
         Expect(!signal.WaitOne(0), TooEarly);
-        using var timer = new Timer(_ => signal.Set(), null, 1, Timeout.Infinite);
+        SignalAfter(1, () => signal.Set());
         signal.WaitOne();
     }
 
-    public static void WaitsForATimerWithATimeout()
+    public static void WaitsForTheThreadPoolWithATimeout()
     {
         using var signal = new ManualResetEvent(false);
         Expect(!signal.WaitOne(0), TooEarly);
-        using var timer = new Timer(_ => signal.Set(), null, 1, Timeout.Infinite);
+        SignalAfter(1, () => signal.Set());
         Expect(signal.WaitOne(10_000), "There was no signal.");
     }
 
@@ -55,33 +56,39 @@ public static class ElsewhereTargets
         Expect((first ? one : two).IsWriterLockHeld, "It is not held.");
     }
 
-    public static void EventIsSetByATimer(Action then)
+    public static void EventIsSetByTheThreadPool(Action then)
     {
         using var signal = new ManualResetEvent(false);
         Expect(!signal.WaitOne(0), TooEarly);
-        SignalLater(() => signal.Set(), then);
+        SignalAfter(20, () =>
+        {
+            signal.Set();
+            then();
+        });
         signal.WaitOne();
     }
 
-    public static void SemaphoreIsReleasedByATimer(Action then)
+    public static void SemaphoreIsReleasedByTheThreadPool(Action then)
     {
         using var signal = new Semaphore(0, 1);
         Expect(!signal.WaitOne(0), TooEarly);
-        SignalLater(() => signal.Release(), then);
+        SignalAfter(20, () =>
+        {
+            signal.Release();
+            then();
+        });
         signal.WaitOne();
     }
 
-    public static void SlimSemaphoreIsReleasedByATimer(Action then)
+    public static void SlimSemaphoreIsReleasedByTheThreadPool(Action then)
     {
         using var signal = new SemaphoreSlim(0);
         Expect(!signal.Wait(0), TooEarly);
-        SignalLater(() => signal.Release(), then);
+        SignalAfter(20, () =>
+        {
+            signal.Release();
+            then();
+        });
         signal.Wait();
     }
-
-    private static void SignalLater(Action signal, Action then) => _timer = new Timer(_ =>
-    {
-        signal();
-        then();
-    }, null, 20, Timeout.Infinite);
 }

@@ -237,7 +237,8 @@ public static class AssemblyRewriter
                 }
                 continue;
             }
-            if (code is Code.Call or Code.Ldftn && target.Name is ".ctor" or nameof(WaitHandle.WaitOne))
+            if (code is Code.Call or Code.Ldftn && target.Name is ".ctor" or nameof(WaitHandle.WaitOne)
+                or nameof(TimeProvider.CreateTimer))
             {
                 // A derived class uses its base class: that creates no object,
                 // and base.WaitOne() has to stay the real one, or the
