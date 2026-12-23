@@ -225,6 +225,11 @@ internal sealed class UncontrolledApiScanner
             Report(UncontrolledApiKind.Unsupported, type, "base." + target.Name, method, instruction);
             return;
         }
+        if (instruction.OpCode.Code == Code.Call && MemoryInstrumenter.IsVolatileAccess(target))
+        {
+            // Fray switches threads there, like at any other access to a field.
+            return;
+        }
         var member = MemberName(target);
         if (!IsConcurrencyType(type) || !Matters(type, member, target))
         {

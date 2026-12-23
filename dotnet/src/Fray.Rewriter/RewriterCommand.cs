@@ -9,7 +9,7 @@ public static class RewriterCommand
     private const string Usage = """
         Usage: fray-rewrite <assembly.dll or directory>... [options]
 
-        Redirects threads, locks, tasks and field accesses of the assemblies to Fray,
+        Redirects threads, locks, tasks and memory accesses of the assemblies to Fray,
         so that plain .NET code can be tested. The rewritten assemblies need Fray.dll
         next to them at run time. A directory stands for all assemblies in it that
         were built from source, but not for packages.
@@ -19,7 +19,8 @@ public static class RewriterCommand
           -o, --output FILE  Where to write the result (default: <assembly>.fray.dll).
           --name NAME        Give the rewritten assembly a new name, so that it can be
                              loaded next to the original.
-          --no-memory        Do not add scheduling points before field accesses.
+          --no-memory        Do not add scheduling points before accesses to fields,
+                             arrays and other memory.
           -h, --help         Show this help.
         """;
 
@@ -145,7 +146,7 @@ public static class RewriterCommand
         output.WriteLine(result.AlreadyRewritten
             ? $"{input} has already been rewritten."
             : $"Rewrote {input} ({result.RedirectedCalls} calls redirected, " +
-              $"{result.InstrumentedFieldAccesses} field accesses instrumented).");
+              $"{result.InstrumentedMemoryAccesses} memory accesses instrumented).");
         foreach (var api in result.UncontrolledApis)
         {
             output.WriteLine(Describe(input, api));

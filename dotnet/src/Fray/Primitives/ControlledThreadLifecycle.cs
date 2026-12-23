@@ -20,6 +20,8 @@ internal static class ControlledThreadLifecycle
     internal static void RunControlledBody(RunContext runContext, ThreadContext context,
         ManualResetEventSlim started, Action<Action> body, Action? completed)
     {
+        byte local = 0;
+        OwnStack.StartsBelow(ref local);
         try
         {
             body(() => runContext.ThreadRun(context, started));

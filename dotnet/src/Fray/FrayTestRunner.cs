@@ -198,6 +198,8 @@ public static class FrayTestRunner
             Exception? harnessError = null;
             var iterationThread = new Thread(() =>
             {
+                byte local = 0;
+                OwnStack.StartsBelow(ref local);
                 try
                 {
                     context.Start();

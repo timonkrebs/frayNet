@@ -44,6 +44,16 @@ internal sealed class CodeInserter
         }
     }
 
+    /// <summary>Inserts code that only runs right after <paramref name="instruction"/>, not if a branch leads there.</summary>
+    public void InsertAfter(Instruction instruction, params Instruction[] code)
+    {
+        foreach (var inserted in code)
+        {
+            Il.InsertAfter(instruction, inserted);
+            instruction = inserted;
+        }
+    }
+
     /// <summary>
     /// Retargets branches and exception-handler boundaries that point to an
     /// instruction with inserted code (exclusive region ends keep excluding it).

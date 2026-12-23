@@ -5,16 +5,12 @@ namespace Fray.Interception;
 /// <summary>
 /// Replacements for <see cref="Interlocked"/> used by the IL rewriter: each
 /// operation is a single scheduling point followed by the real atomic op.
-/// The address of a <c>ref</c> argument cannot be hashed, so all interlocked
-/// operations conservatively share one race resource.
 /// </summary>
 [Replaces(typeof(Interlocked))]
 public static class ControlledInterlocked
 {
-    private const int InterlockedResource = 0;
-
     internal static void Hook(MemoryOpType type = MemoryOpType.MemoryWrite) =>
-        FrayRuntime.ControlledContext()?.MemoryOperation(InterlockedResource, type);
+        FrayRuntime.ControlledContext()?.MemoryOperation(MemoryHooks.AnyReference, type);
 
     private static ref T Before<T>(ref T location, MemoryOpType type = MemoryOpType.MemoryWrite)
     {

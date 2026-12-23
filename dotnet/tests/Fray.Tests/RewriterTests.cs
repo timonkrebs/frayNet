@@ -16,7 +16,7 @@ public sealed class RewrittenAssemblyFixture
     public Assembly Assembly { get; }
     public RewriteResult Result { get; }
 
-    /// <summary>Has fewer scheduling points: field accesses are not instrumented.</summary>
+    /// <summary>Has fewer scheduling points: memory accesses are not instrumented.</summary>
     public Assembly CallsOnlyAssembly { get; }
 
     public RewrittenAssemblyFixture()
@@ -63,7 +63,7 @@ public class RewriterTests : IClassFixture<RewrittenAssemblyFixture>
     public void RewritesCallsAndFields()
     {
         Assert.True(_fixture.Result.RedirectedCalls > 0, "no calls were redirected");
-        Assert.True(_fixture.Result.InstrumentedFieldAccesses > 0, "no field accesses were instrumented");
+        Assert.True(_fixture.Result.InstrumentedMemoryAccesses > 0, "no memory accesses were instrumented");
     }
 
     [Fact]

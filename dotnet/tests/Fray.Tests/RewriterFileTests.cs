@@ -101,7 +101,7 @@ public sealed class RewriterFileTests : IDisposable
 
         var second = Rewrite(path, path);
         Assert.True(second.AlreadyRewritten);
-        Assert.Equal((0, 0), (second.RedirectedCalls, second.InstrumentedFieldAccesses));
+        Assert.Equal((0, 0), (second.RedirectedCalls, second.InstrumentedMemoryAccesses));
         Assert.Equal(rewritten, File.ReadAllBytes(path));
 
         // A copy is still written where one was asked for.
@@ -159,8 +159,8 @@ public sealed class RewriterFileTests : IDisposable
         Directory.CreateDirectory(Path.GetDirectoryName(alone)!);
         File.Copy(library, alone);
 
-        // The field belongs to the dependency, so only its own rewriting would instrument it.
-        Assert.Equal(0, Rewrite(library, library).InstrumentedFieldAccesses);
+        // The field belongs to the dependency.
+        Assert.Equal(1, Rewrite(library, library).InstrumentedMemoryAccesses);
 
         var error = Assert.Throws<RewriteException>(() => Rewrite(alone, alone));
         Assert.Contains($"{alone} uses {Path.GetFileName(dependency)}, which is not next to it", error.Message);
@@ -272,7 +272,7 @@ public sealed class RewriterFileTests : IDisposable
         // The format in which MSBuild recognizes a warning.
         Assert.Matches(@"(?m)^\S+UncontrolledTargets\.cs\(\d+\): warning FRAY001: " +
             @"System\.IAsyncResult is not controlled by Fray \(AsyncWaitHandle; 1 place\)\.", output);
-        Assert.Matches(@"(?m)^\S+UncontrolledTargets\.cs\(\d+\): warning FRAY002: System\.Threading\.Volatile ", output);
+        Assert.Matches(@"(?m)^\S+UncontrolledTargets\.cs\(\d+\): warning FRAY002: System\.Threading\.Thread ", output);
 
         File.Delete(Path.ChangeExtension(path, ".pdb"));
         Assert.Contains($"{path}: warning FRAY001: System.IAsyncResult is not controlled by " +

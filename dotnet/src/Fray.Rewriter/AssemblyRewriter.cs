@@ -20,7 +20,7 @@ public sealed class RewriterOptions
     /// <summary>Renames the rewritten assembly (avoids identity clashes when the original is also loaded).</summary>
     public string? NewAssemblyName { get; init; }
 
-    /// <summary>Insert scheduling points before accesses to fields declared in the assembly.</summary>
+    /// <summary>Insert scheduling points before accesses to memory that threads can share.</summary>
     public bool InstrumentMemoryAccesses { get; init; } = true;
 }
 
@@ -28,7 +28,7 @@ public sealed class RewriteResult
 {
     public required string OutputPath { get; init; }
     public int RedirectedCalls { get; init; }
-    public int InstrumentedFieldAccesses { get; init; }
+    public int InstrumentedMemoryAccesses { get; init; }
 
     /// <summary>The input had been rewritten before; its code was not changed again.</summary>
     public bool AlreadyRewritten { get; init; }
@@ -44,8 +44,8 @@ public sealed class RewriteResult
 /// Rewrites an assembly so its concurrency operations run under the Fray
 /// engine: calls to <see cref="Monitor"/>, <see cref="Thread"/> (including
 /// constructors), and <see cref="Interlocked"/> are redirected to the
-/// <c>Fray.Interception</c> shims, and accesses to fields declared in the
-/// assembly get scheduling-point hooks. This is the .NET analog of the JVM
+/// <c>Fray.Interception</c> shims, and accesses to memory that threads can
+/// share get scheduling-point hooks. This is the .NET analog of the JVM
 /// implementation's bytecode instrumentation agent; outside a Fray run the
 /// shims fall through to the original BCL behavior.
 /// </summary>
@@ -83,7 +83,7 @@ public static class AssemblyRewriter
         {
             OutputPath = options.OutputPath,
             RedirectedCalls = redirected,
-            InstrumentedFieldAccesses = instrumented,
+            InstrumentedMemoryAccesses = instrumented,
             AlreadyRewritten = alreadyRewritten,
             UncontrolledApis = uncontrolledApis,
         };
@@ -276,19 +276,10 @@ public static class AssemblyRewriter
             redirected++;
         }
 
-        // Skip constructors: hooks would observe partially constructed
-        // objects (and `this` before the base call is not verifiable).
-        if (instrumentMemory && !method.IsConstructor)
+        // Other threads wait until a static constructor has initialized its type.
+        if (instrumentMemory && !(method.IsConstructor && method.IsStatic))
         {
-            var inserter = new CodeInserter(body);
-            foreach (var instruction in body.Instructions.ToList())
-            {
-                if (TryInstrumentFieldAccess(body, inserter, module, redirections, instruction))
-                {
-                    instrumented++;
-                }
-            }
-            inserter.Complete();
+            instrumented += MemoryInstrumenter.Instrument(method, redirections);
         }
 
         body.OptimizeMacros();
@@ -372,109 +363,5 @@ public static class AssemblyRewriter
             inserter.Complete();
             body.OptimizeMacros();
         }
-    }
-
-    /// <summary>
-    /// Where the compiler keeps what it creates only once, such as the delegate for a
-    /// lambda that captures nothing. It does not matter which thread does so. But with a
-    /// scheduling point, a schedule would depend on whether the code has run before.
-    /// </summary>
-    private static bool IsCompilerCache(FieldDefinition field) =>
-        field.IsStatic && field.DeclaringType.Name.StartsWith('<') &&
-        // Unlike a type of the test that is only visible in its file.
-        field.DeclaringType.CustomAttributes.Any(a =>
-            a.AttributeType.FullName == typeof(CompilerGeneratedAttribute).FullName);
-
-    private static bool TryInstrumentFieldAccess(MethodBody body, CodeInserter inserter, ModuleDefinition module,
-        Redirections redirections, Instruction instruction)
-    {
-        var il = inserter.Il;
-        var code = instruction.OpCode.Code;
-        if (code is not (Code.Ldfld or Code.Stfld or Code.Ldsfld or Code.Stsfld))
-        {
-            return false;
-        }
-        var fieldReference = (FieldReference)instruction.Operand;
-        // Only fields declared in the assembly being rewritten. Others are not
-        // even looked up: their assembly may not be available.
-        if (fieldReference.DeclaringType.GetElementType().Scope != module)
-        {
-            return false;
-        }
-        var fieldDefinition = fieldReference.Resolve();
-        if (fieldDefinition == null || IsCompilerCache(fieldDefinition))
-        {
-            return false;
-        }
-        // Instance hooks pass the target as object: only safe for classes
-        // (a value-type target on the stack would need boxing).
-        if (code is Code.Ldfld or Code.Stfld && fieldDefinition.DeclaringType.IsValueType)
-        {
-            return false;
-        }
-        // Stores need a temporary local of the field's type.
-        if (code == Code.Stfld && fieldReference.FieldType.ContainsGenericParameter)
-        {
-            return false;
-        }
-
-        var fieldId = MemoryHooks.StableHash($"{fieldDefinition.DeclaringType.FullName}::{fieldDefinition.Name}");
-
-        List<Instruction> hook;
-        switch (code)
-        {
-            case Code.Ldfld:
-            {
-                // [obj] -> dup, push id, hook(obj, id) -> [obj]
-                var onFieldRead = redirections.FindHelper(typeof(MemoryHooks), nameof(MemoryHooks.OnFieldRead), module);
-                hook = new List<Instruction>
-                {
-                    il.Create(OpCodes.Dup),
-                    il.Create(OpCodes.Ldc_I4, fieldId),
-                    il.Create(OpCodes.Call, onFieldRead),
-                };
-                break;
-            }
-            case Code.Stfld:
-            {
-                // [obj, value] -> stash value, dup obj, hook, restore value.
-                var onFieldWrite = redirections.FindHelper(typeof(MemoryHooks), nameof(MemoryHooks.OnFieldWrite), module);
-                var temporary = new VariableDefinition(module.ImportReference(fieldReference.FieldType));
-                body.Variables.Add(temporary);
-                body.InitLocals = true;
-                hook = new List<Instruction>
-                {
-                    il.Create(OpCodes.Stloc, temporary),
-                    il.Create(OpCodes.Dup),
-                    il.Create(OpCodes.Ldc_I4, fieldId),
-                    il.Create(OpCodes.Call, onFieldWrite),
-                    il.Create(OpCodes.Ldloc, temporary),
-                };
-                break;
-            }
-            case Code.Ldsfld:
-            {
-                var onStaticRead = redirections.FindHelper(typeof(MemoryHooks), nameof(MemoryHooks.OnStaticFieldRead), module);
-                hook = new List<Instruction>
-                {
-                    il.Create(OpCodes.Ldc_I4, fieldId),
-                    il.Create(OpCodes.Call, onStaticRead),
-                };
-                break;
-            }
-            default:
-            {
-                var onStaticWrite = redirections.FindHelper(typeof(MemoryHooks), nameof(MemoryHooks.OnStaticFieldWrite), module);
-                hook = new List<Instruction>
-                {
-                    il.Create(OpCodes.Ldc_I4, fieldId),
-                    il.Create(OpCodes.Call, onStaticWrite),
-                };
-                break;
-            }
-        }
-
-        inserter.InsertBefore(instruction, hook.ToArray());
-        return true;
     }
 }

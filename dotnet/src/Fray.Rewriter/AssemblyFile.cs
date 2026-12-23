@@ -35,7 +35,7 @@ internal static class AssemblyFile
     {
         // References are searched next to the assembly and in the installed
         // frameworks (such as ASP.NET Core), not in the current directory.
-        var resolver = new DefaultAssemblyResolver();
+        var resolver = new InMemoryResolver();
         foreach (var directory in resolver.GetSearchDirectories())
         {
             resolver.RemoveSearchDirectory(directory);
@@ -57,6 +57,16 @@ internal static class AssemblyFile
             SymbolReaderProvider = withSymbols ? new DefaultSymbolReaderProvider(throwIfNoSymbol: false) : null,
             ThrowIfSymbolsAreNotMatching = false,
         });
+    }
+
+    /// <summary>Closes files right away, too: they may be the next ones to be replaced.</summary>
+    private sealed class InMemoryResolver : DefaultAssemblyResolver
+    {
+        public override AssemblyDefinition Resolve(AssemblyNameReference name, ReaderParameters parameters)
+        {
+            parameters.InMemory = true;
+            return base.Resolve(name, parameters);
+        }
     }
 
     /// <summary>Of a framework directory such as <c>10.0.1</c> or <c>11.0.0-preview.1</c>.</summary>

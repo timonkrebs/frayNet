@@ -55,7 +55,7 @@ public class UncontrolledApiTests : IClassFixture<RewrittenAssemblyFixture>
             "NoSchedulingPoint System.Threading.Tasks.Task: Exception, IsCanceled, IsCompletedSuccessfully, " +
                 "IsFaulted, Status",
             "NoSchedulingPoint System.Threading.Tasks.ValueTask: IsCompletedSuccessfully",
-            "NoSchedulingPoint System.Threading.Volatile: Read",
+            "NoSchedulingPoint System.Threading.Thread: SpinWait",
         }, _fixture.Result.UncontrolledApis.Select(Describe));
     }
 
