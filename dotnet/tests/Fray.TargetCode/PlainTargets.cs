@@ -36,6 +36,44 @@ public static class PlainTargets
         }
     }
 
+    private static int _count;
+
+    private static void IncrementCount() => _count++;
+
+    /// <summary>The compiler keeps the delegates for both threads in static fields of its own.</summary>
+    public static void LostUpdateInStaticCode()
+    {
+        _count = 0;
+        var t1 = new Thread(IncrementCount);
+        var t2 = new Thread(() => _count++);
+        t1.Start();
+        t2.Start();
+        t1.Join();
+        t2.Join();
+        if (_count != 2)
+        {
+            throw new InvalidOperationException($"Lost update: {_count} instead of 2.");
+        }
+    }
+
+    private static int _run;
+
+    /// <summary>Every second time, .NET calls the code from another method of its own.</summary>
+    public static void IncrementsWithinDotNet()
+    {
+        Func<int[], Predicate<int>, bool> call = _run++ % 2 == 0 ? Array.Exists : Array.TrueForAll;
+        var counter = new Counter();
+        void Increment() => call(new[] { 1 }, _ =>
+        {
+            counter.Increment();
+            return true;
+        });
+        var thread = new Thread(Increment);
+        thread.Start();
+        Increment();
+        thread.Join();
+    }
+
     public static void LockedUpdate()
     {
         var counter = new Counter();

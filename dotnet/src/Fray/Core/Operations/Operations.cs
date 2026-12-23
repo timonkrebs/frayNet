@@ -1,3 +1,6 @@
+using System.Diagnostics;
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using Fray.Core.Contexts;
 
 namespace Fray.Core.Operations;
@@ -46,30 +49,31 @@ public abstract class RacingOperation : Operation
 
     private static int ComputeStackTraceHash()
     {
-        var stackTrace = new System.Diagnostics.StackTrace(fNeedFileInfo: false);
-        var engineAssembly = typeof(RacingOperation).Assembly;
+        var frames = new StackTrace(fNeedFileInfo: false).GetFrames()
+            .Where(frame => frame.GetMethod()?.DeclaringType is { } type && type.Assembly != typeof(RacingOperation).Assembly)
+            .ToList();
+        // The runtime optimizes code while it runs, so that the same place can look
+        // different or be missing the next time. Rewritten code and debug builds stay as they are.
+        var reliableFrames = frames.Where(frame => !IsOptimized(frame.GetMethod()!.DeclaringType!.Assembly)).ToList();
         unchecked
         {
             var hash = (int)2166136261;
-            var taken = 0;
-            for (var i = 0; i < stackTrace.FrameCount && taken < 2; i++)
+            foreach (var frame in (reliableFrames.Count > 0 ? reliableFrames : frames).Take(2))
             {
-                var frame = stackTrace.GetFrame(i);
-                var method = frame?.GetMethod();
-                if (method?.DeclaringType == null || method.DeclaringType.Assembly == engineAssembly)
-                {
-                    continue;
-                }
-                var site = $"{method.DeclaringType.FullName}.{method.Name}:{frame!.GetILOffset()}";
-                foreach (var c in site)
+                var method = frame.GetMethod()!;
+                foreach (var c in $"{method.DeclaringType!.FullName}.{method.Name}:{frame.GetILOffset()}")
                 {
                     hash = (hash ^ c) * 16777619;
                 }
-                taken++;
             }
             return hash;
         }
     }
+
+    private static readonly ConditionalWeakTable<Assembly, object> OptimizedAssemblies = new();
+
+    private static bool IsOptimized(Assembly assembly) => (bool)OptimizedAssemblies.GetValue(assembly,
+        static a => a.GetCustomAttribute<DebuggableAttribute>() is not { IsJITOptimizerDisabled: true });
 }
 
 /// <summary>The thread is executing regular (non-synchronizing) code.</summary>

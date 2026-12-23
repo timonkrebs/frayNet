@@ -1,3 +1,6 @@
+using System.Buffers.Binary;
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using Fray.Interception;
@@ -163,8 +166,32 @@ public static class AssemblyRewriter
         }
         assembly.CustomAttributes.Add(new CustomAttribute(
             redirections.FindHelper(typeof(FrayRewrittenAttribute), ".ctor", module)));
+        DisableOptimizations(assembly);
         module.Mvid = RewrittenId(module.Mvid, redirections.Id, instrumentMemory);
         return (redirected, instrumented);
+    }
+
+    /// <summary>
+    /// Fray recognizes a place in the code by the stack trace. That would change as
+    /// soon as the runtime optimizes the code, because inlined methods are missing in it.
+    /// </summary>
+    private static void DisableOptimizations(AssemblyDefinition assembly)
+    {
+        var attributes = assembly.CustomAttributes;
+        for (var i = 0; i < attributes.Count; i++)
+        {
+            // Every compiler writes [assembly: Debuggable(modes)], which is stored as a
+            // prefix of two bytes, the modes and the number of named arguments (none).
+            if (attributes[i].AttributeType.FullName == typeof(DebuggableAttribute).FullName &&
+                attributes[i].GetBlob() is { Length: 8 } value)
+            {
+                const DebuggableAttribute.DebuggingModes debugBuild =
+                    DebuggableAttribute.DebuggingModes.Default | DebuggableAttribute.DebuggingModes.DisableOptimizations;
+                var modes = BinaryPrimitives.ReadInt32LittleEndian(value.AsSpan(2)) | (int)debugBuild;
+                BinaryPrimitives.WriteInt32LittleEndian(value.AsSpan(2), modes);
+                attributes[i] = new CustomAttribute(attributes[i].Constructor, value);
+            }
+        }
     }
 
     /// <summary>
@@ -330,6 +357,17 @@ public static class AssemblyRewriter
         return instruction;
     }
 
+    /// <summary>
+    /// Where the compiler keeps what it creates only once, such as the delegate for a
+    /// lambda that captures nothing. It does not matter which thread does so. But with a
+    /// scheduling point, a schedule would depend on whether the code has run before.
+    /// </summary>
+    private static bool IsCompilerCache(FieldDefinition field) =>
+        field.IsStatic && field.DeclaringType.Name.StartsWith('<') &&
+        // Unlike a type of the test that is only visible in its file.
+        field.DeclaringType.CustomAttributes.Any(a =>
+            a.AttributeType.FullName == typeof(CompilerGeneratedAttribute).FullName);
+
     private static bool TryInstrumentFieldAccess(MethodBody body, ILProcessor il, ModuleDefinition module,
         Redirections redirections, Instruction instruction)
     {
@@ -346,7 +384,7 @@ public static class AssemblyRewriter
             return false;
         }
         var fieldDefinition = fieldReference.Resolve();
-        if (fieldDefinition == null)
+        if (fieldDefinition == null || IsCompilerCache(fieldDefinition))
         {
             return false;
         }

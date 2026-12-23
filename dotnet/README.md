@@ -239,6 +239,8 @@ scheduling points around memory accesses:
 - reads and writes of fields *declared in the rewritten assembly* get
   `MemoryHooks` scheduling points (disable with `--no-memory`), so plain
   `counter++` races are explored without any wrappers
+- release builds run without optimizations, like debug builds: Fray recognizes
+  places in the code by their stack traces, where inlined methods would be missing
 - static constructors are marked, because the runtime blocks every other thread
   that needs the type while one runs: Fray does not switch threads in there unless
   the thread has to wait itself
@@ -394,7 +396,7 @@ a `ReplayScheduler` follows the recording instead.
 its own folder, and `Replay`. A replay that diverges fails the test, because it
 cannot tell whether the bug is gone.
 
-Three things to know when a replay diverges:
+Four things to know when a replay diverges:
 
 - A report belongs to the version of Fray that has written it. Others may take
   different steps.
@@ -402,8 +404,9 @@ Three things to know when a replay diverges:
   the execution (such as `AllowSpuriousWakeups` or `IgnoreTimedBlock`) to the
   same values as in the failing run.
 - Code that initializes static fields on first use takes extra steps the first
-  time it runs in a process. The compiler generates such a field for a method
-  group like `new Thread(StaticMethod)`. A failure of rewritten code that was
-  found in a later iteration can therefore diverge when it is replayed in a new
-  process. Setting `Seed` instead avoids that, because it starts over with the
-  first iteration.
+  time it runs in a process. A failure that was found in a later iteration can
+  therefore diverge when it is replayed in a new process. Setting `Seed` instead
+  avoids that, because it starts over with the first iteration.
+- `SchedulerKind.Surw` recognizes places in the code by their stack traces, which
+  change when .NET optimizes the code. It does not do that with rewritten code and
+  debug builds. Release builds that only use the wrappers can diverge.

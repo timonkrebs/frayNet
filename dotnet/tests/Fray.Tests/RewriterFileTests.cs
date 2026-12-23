@@ -60,6 +60,38 @@ public sealed class RewriterFileTests : IDisposable
             Directory.GetFileSystemEntries(_directory).Select(Path.GetFileName).Order());
     }
 
+    [Theory]
+    [InlineData(SchedulerKind.Random)]
+    [InlineData(SchedulerKind.Pct)]
+    [InlineData(SchedulerKind.Pos)]
+    [InlineData(SchedulerKind.Surw)]
+    public void FailuresReplayWhereTheCodeHasNotRunBefore(SchedulerKind scheduler)
+    {
+        var path = CopyTarget();
+        Rewrite(path, path);
+        var laterFailures = 0;
+        for (var seed = 0; seed < 10; seed++)
+        {
+            // Static fields are new in every copy, as they are in a new process.
+            var failure = FrayTestRunner.Run(LoadTarget(path, "LostUpdateInStaticCode"), new FrayConfiguration
+            {
+                Scheduler = scheduler,
+                Iterations = 500,
+                Seed = seed,
+                ReportDirectory = Path.Combine(_directory, $"report-{seed}"),
+            });
+            Assert.True(failure.ReportPath != null, $"seed {seed}: no failure found");
+            laterFailures += failure.Iterations > 1 ? 1 : 0;
+
+            var replay = FrayTestRunner.Run(LoadTarget(path, "LostUpdateInStaticCode"),
+                FrayConfiguration.Replay(failure.ReportPath!));
+
+            Assert.True(replay.ReplayDivergence == null, $"seed {seed}: {replay.ReplayDivergence}");
+            Assert.Equal(failure.BugFound!.Message, replay.BugFound?.Message);
+        }
+        Assert.True(laterFailures > 0, "Every failure occurred the first time the code ran.");
+    }
+
     [Fact]
     public void DoesNotInstrumentAnAssemblyTwice()
     {

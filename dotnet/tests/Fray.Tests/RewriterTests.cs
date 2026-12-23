@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.Loader;
 using Fray.Core;
@@ -63,6 +64,26 @@ public class RewriterTests : IClassFixture<RewrittenAssemblyFixture>
     {
         Assert.True(_fixture.Result.RedirectedCalls > 0, "no calls were redirected");
         Assert.True(_fixture.Result.InstrumentedFieldAccesses > 0, "no field accesses were instrumented");
+    }
+
+    [Fact]
+    public void TheRuntimeDoesNotOptimizeRewrittenCode()
+    {
+        // Matters for release builds. Optimized code has other stack traces.
+        Assert.True(_fixture.Assembly.GetCustomAttribute<DebuggableAttribute>()!.IsJITOptimizerDisabled);
+    }
+
+    [Fact]
+    public void RecognizesCodeByItsOwnCallsOnly()
+    {
+        var result = FrayTestRunner.Run(Target("IncrementsWithinDotNet"), new FrayConfiguration
+        {
+            Scheduler = SchedulerKind.Fifo,
+            Iterations = 2,
+            TrackTimelineCoverage = true,
+        });
+        Assert.True(result.BugFound == null, result.ErrorReport);
+        Assert.Equal(1, result.CoveredTimelines);
     }
 
     [Theory]
