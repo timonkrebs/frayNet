@@ -394,8 +394,10 @@ a `ReplayScheduler` follows the recording instead.
 its own folder, and `Replay`. A replay that diverges fails the test, because it
 cannot tell whether the bug is gone.
 
-Two things to know when a replay diverges:
+Three things to know when a replay diverges:
 
+- A report belongs to the version of Fray that has written it. Others may take
+  different steps.
 - The report does not contain the configuration. Set the options that influence
   the execution (such as `AllowSpuriousWakeups` or `IgnoreTimedBlock`) to the
   same values as in the failing run.
