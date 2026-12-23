@@ -160,6 +160,7 @@ public class MemoryTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("parameter of a constructor")]
     [InlineData("reference to an element")]
     [InlineData("method of a struct")]
+    [InlineData("calculated pointer")]
     public void OneAccessIsOneStep(string kind) =>
         Assert.Equal(1, Steps.Count(() => Target<Action<string>>("AccessesOnce")(kind)));
 
@@ -240,6 +241,7 @@ public class MemoryTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("text")]
     [InlineData("readonly field")]
     [InlineData("new struct")]
+    [InlineData("sum")]
     [InlineData("constant of .NET")]
     public void DataOfASingleThreadNeedsNoSchedulingPoints(string kind)
     {

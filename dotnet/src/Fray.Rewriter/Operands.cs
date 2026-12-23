@@ -52,6 +52,9 @@ internal sealed class Operands
     public Instruction? OriginOf(Instruction user, int operand) =>
         OriginsOf(user, operand) is { Count: 1 } origins ? origins[0] : null;
 
+    /// <summary>How many operands the instruction takes.</summary>
+    public int CountOf(Instruction user) => Pops(user);
+
     /// <summary>All that may have pushed the operand, or nothing if that is not known.</summary>
     public IReadOnlyList<Instruction> OriginsOf(Instruction user, int operand) =>
         Find(user, operand)?.Origins ?? Array.Empty<Instruction>();

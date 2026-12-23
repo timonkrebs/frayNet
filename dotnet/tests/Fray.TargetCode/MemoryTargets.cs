@@ -447,6 +447,12 @@ public static class MemoryTargets
             case "new struct":
                 Expect(new Range(1, 5).Length == 4, "new struct");
                 break;
+            case "sum":
+                for (var i = 0; i < 100; i++)
+                {
+                    Expect(Math.Max(i + 1, i - 1) == i + 1 && Math.Abs(i - 0.5) < 100, "sum");
+                }
+                break;
             case "constant of .NET":
                 Expect(string.Empty.Length == 0, "constant of .NET");
                 break;
@@ -486,7 +492,7 @@ public static class MemoryTargets
     public static void AccessesOnce(string kind) =>
         AccessOnce(kind, new int[3], new long[3], new[] { "a", "b" }, new int[2, 2], new Point[2], new Box<Point>());
 
-    private static void AccessOnce(string kind, int[] numbers, long[] longs, string[] texts, int[,] grid, Point[] points,
+    private static unsafe void AccessOnce(string kind, int[] numbers, long[] longs, string[] texts, int[,] grid, Point[] points,
         Box<Point> box)
     {
         switch (kind)
@@ -524,6 +530,12 @@ public static class MemoryTargets
             case "parameter of a constructor": Expect(new Copy(new Box<int>()) != null, kind); break;
             case "reference to an element": Set(ref numbers[1]); break;
             case "method of a struct": points[1].Reset(); break;
+            case "calculated pointer":
+                fixed (int* first = numbers)
+                {
+                    Expect(int.TryParse("5", out first[1]), kind);
+                }
+                break;
             default: throw new ArgumentOutOfRangeException(nameof(kind), kind, null);
         }
     }

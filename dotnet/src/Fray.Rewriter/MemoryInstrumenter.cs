@@ -475,8 +475,33 @@ internal sealed class MemoryInstrumenter
             (field.DeclaringType.IsValueType || _operands.OriginsOf(fieldAccess, 0).Any(IsAddress));
     }
 
-    /// <summary>Whether the instruction pushes an address for sure.</summary>
-    private static bool IsAddress(Instruction instruction)
+    /// <summary>Whether the instruction pushes an address, possibly after some arithmetic.</summary>
+    private bool IsAddress(Instruction instruction)
+    {
+        var visited = new HashSet<Instruction>();
+        var pending = new Stack<Instruction>();
+        pending.Push(instruction);
+        while (pending.TryPop(out var next))
+        {
+            if (PushesAddress(next))
+            {
+                return true;
+            }
+            if (next.OpCode.Code is Code.Add or Code.Sub or Code.Conv_I or Code.Conv_U && visited.Add(next))
+            {
+                for (var operand = _operands.CountOf(next) - 1; operand >= 0; operand--)
+                {
+                    foreach (var origin in _operands.OriginsOf(next, operand))
+                    {
+                        pending.Push(origin);
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private static bool PushesAddress(Instruction instruction)
     {
         var type = instruction.OpCode.Code switch
         {
@@ -488,9 +513,7 @@ internal sealed class MemoryInstrumenter
         };
         return type?.WithoutModifiers() is ByReferenceType or PointerType ||
             instruction.OpCode.Code is Code.Ldloca or Code.Ldarga or Code.Ldflda or Code.Ldsflda or Code.Ldelema or
-                Code.Unbox or Code.Localloc or Code.Ldind_I or Code.Ldelem_I or
-                // Pointer arithmetic
-                Code.Add or Code.Sub or Code.Conv_I or Code.Conv_U;
+                Code.Unbox or Code.Localloc or Code.Ldind_I or Code.Ldelem_I;
     }
 
     // -----------------------------------------------------------------
