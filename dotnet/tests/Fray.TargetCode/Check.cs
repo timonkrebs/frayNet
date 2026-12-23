@@ -23,4 +23,18 @@ internal static class Check
         }
         throw new InvalidOperationException($"{typeof(TException).Name} was not thrown.");
     }
+
+    /// <summary>Lets two threads do the same at the same time.</summary>
+    public static void Both(Action action)
+    {
+        var threads = new[] { new Thread(() => action()), new Thread(() => action()) };
+        foreach (var thread in threads)
+        {
+            thread.Start();
+        }
+        foreach (var thread in threads)
+        {
+            thread.Join();
+        }
+    }
 }

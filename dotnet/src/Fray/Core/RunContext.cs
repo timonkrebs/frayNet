@@ -6,6 +6,7 @@ using Fray.Core.Observers;
 using Fray.Core.Operations;
 using Fray.Core.Randomness;
 using Fray.Core.Scheduling;
+using Fray.Interception;
 
 namespace Fray.Core;
 
@@ -50,6 +51,12 @@ public sealed class RunContext
     private int _currentThreadIndex = -1;
     private int _mainThreadIndex = -1;
     private bool _mainExiting;
+
+    /// <summary>How often <see cref="FindUnknownLock"/> may look: this often, and then once for so many decisions.</summary>
+    private const int FreeLockSearches = 20;
+    private const int DecisionsPerLockSearch = 10;
+    private int _lockSearches;
+    private int _decisions;
 
     public FrayConfiguration Config { get; }
     public IScheduler Scheduler { get; }
@@ -842,6 +849,10 @@ public sealed class RunContext
     public void MemoryOperation(int resourceId, MemoryOpType type)
     {
         var context = CurrentThread();
+        if (FindUnknownLock(context))
+        {
+            return;
+        }
         context.PendingOperation = new MemoryOperation(resourceId, type);
         context.State = FrayThreadState.Runnable;
         ScheduleNextOperation(true);
@@ -905,7 +916,7 @@ public sealed class RunContext
         {
             if (thread.State == FrayThreadState.Runnable)
             {
-                if (thread.StaticConstructorDepth > 0)
+                if (thread.MustNotBeInterrupted)
                 {
                     _enabledBuffer.Clear();
                     _enabledBuffer.Add(thread);
@@ -931,7 +942,8 @@ public sealed class RunContext
 
         AbortIfWindingDown(currentThread);
 
-        if (currentThread.StaticConstructorDepth > 0 && currentThread.State == FrayThreadState.Runnable)
+        FindUnknownLock(currentThread);
+        if (currentThread.MustNotBeInterrupted && currentThread.State == FrayThreadState.Runnable)
         {
             // There is nothing to choose. Not asking the scheduler keeps the
             // schedule independent of whether the constructor, which runs only
@@ -962,6 +974,7 @@ public sealed class RunContext
         }
 
         CountStep(currentThread);
+        _decisions++;
 
         ThreadContext nextThread;
         try
@@ -1001,6 +1014,24 @@ public sealed class RunContext
             // waiting for (see ForceUnblockAllBlockedThreads).
             AbortIfWindingDown(currentThread);
         }
+    }
+
+    /// <summary>
+    /// Finds out about <see cref="ThreadContext.MayHoldUnknownLock"/>. That takes the time
+    /// of several steps, so tests that compare a lot do not look every time: when in
+    /// doubt, the thread is not interrupted.
+    /// </summary>
+    private bool FindUnknownLock(ThreadContext currentThread)
+    {
+        if (currentThread.StaticConstructorDepth > 0)
+        {
+            // It is not interrupted anyway, and nothing may depend on whether the
+            // constructor has already run before.
+            return false;
+        }
+        return currentThread.MayHoldUnknownLock ??=
+            _lockSearches++ > FreeLockSearches + _decisions / DecisionsPerLockSearch ||
+            CallbackHooks.AreUnderLock(currentThread.CallbackDepth);
     }
 
     private void CountStep(ThreadContext currentThread)

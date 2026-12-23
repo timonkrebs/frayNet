@@ -60,6 +60,28 @@ public sealed class ThreadContext
     /// <summary>In how many nested static constructors the thread is (see <see cref="StaticConstructorHooks"/>).</summary>
     internal int StaticConstructorDepth { get; set; }
 
+    private int _callbackDepth;
+
+    /// <summary>In how many nested methods like <c>Equals</c> the thread is (see <see cref="CallbackHooks"/>).</summary>
+    internal int CallbackDepth
+    {
+        get => _callbackDepth;
+        set
+        {
+            _callbackDepth = value;
+            MayHoldUnknownLock = value == 0 ? false : null;
+        }
+    }
+
+    /// <summary>
+    /// Whether somebody Fray does not know has called such a method and may hold a
+    /// lock. It is null until the thread reaches a scheduling point in there.
+    /// </summary>
+    internal bool? MayHoldUnknownLock { get; set; } = false;
+
+    /// <summary>Whether other threads may only run if this one waits.</summary>
+    internal bool MustNotBeInterrupted => StaticConstructorDepth > 0 || MayHoldUnknownLock == true;
+
     /// <summary>
     /// Set once Fray unwinds this thread. Whatever its code throws afterwards is
     /// a side effect of the abort, not a finding.

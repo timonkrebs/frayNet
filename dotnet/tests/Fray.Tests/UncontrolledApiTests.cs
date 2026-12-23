@@ -43,7 +43,8 @@ public class UncontrolledApiTests : IClassFixture<RewrittenAssemblyFixture>
             "Unsupported await in an async void method: HardeningTargets.EventHandlingThreadOutlivesTheTest, " +
                 "SlimTargets.AsyncVoidUsage",
             "Unsupported class derived from System.Threading.EventWaitHandle: CountingEvent",
-            "NoSchedulingPoint System.Collections.Concurrent.ConcurrentDictionary: TryAdd",
+            "NoSchedulingPoint System.Collections.Concurrent.ConcurrentDictionary: Count, IsEmpty, TryAdd, TryRemove, " +
+                "TryUpdate",
 #if NET9_0_OR_GREATER
             "NoSchedulingPoint System.Collections.Concurrent.ConcurrentDictionary/AlternateLookup: TryAdd",
 #endif

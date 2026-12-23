@@ -160,7 +160,11 @@ public static class AssemblyRewriter
                 ProcessMethod(method, module, redirections, instrumentMemory, ref redirected, ref instrumented);
                 if (method.IsConstructor && method.IsStatic)
                 {
-                    GuardStaticConstructor(method, module, redirections);
+                    Guard(method, typeof(StaticConstructorHooks), module, redirections);
+                }
+                else if (CallbackHooks.IsCallback(method.Name, method.IsVirtual))
+                {
+                    Guard(method, typeof(CallbackHooks), module, redirections);
                 }
             }
         }
@@ -290,23 +294,41 @@ public static class AssemblyRewriter
         body.OptimizeMacros();
     }
 
-    /// <summary>
-    /// Turns the body into <c>Enter(); try { body } finally { Leave(); }</c>
-    /// (see <see cref="StaticConstructorHooks"/>).
-    /// </summary>
-    private static void GuardStaticConstructor(MethodDefinition method, ModuleDefinition module, Redirections redirections)
+    /// <summary>Turns the body into <c>Enter(); try { body } finally { Leave(); }</c>.</summary>
+    private static void Guard(MethodDefinition method, Type hooks, ModuleDefinition module, Redirections redirections)
     {
         var body = method.Body;
         body.SimplifyMacros();
         var il = body.GetILProcessor();
-        var hooks = typeof(StaticConstructorHooks);
         var first = body.Instructions[0];
-        var leave = il.Create(OpCodes.Call, redirections.FindHelper(hooks, nameof(StaticConstructorHooks.Leave), module));
+        var leave = il.Create(OpCodes.Call, redirections.FindHelper(hooks, nameof(CallbackHooks.Leave), module));
         var end = il.Create(OpCodes.Ret);
-        foreach (var instruction in body.Instructions.Where(i => i.OpCode.Code == Code.Ret))
+        var afterwards = end;
+        var result = method.ReturnType.MetadataType == MetadataType.Void ? null : new VariableDefinition(method.ReturnType);
+        if (result != null)
         {
-            instruction.OpCode = OpCodes.Leave;
-            instruction.Operand = end;
+            body.Variables.Add(result);
+            body.InitLocals = true;
+            afterwards = il.Create(OpCodes.Ldloc, result);
+        }
+        foreach (var instruction in body.Instructions.ToList())
+        {
+            if (instruction.OpCode.Code == Code.Tail)
+            {
+                // Nothing may follow such a call.
+                instruction.OpCode = OpCodes.Nop;
+            }
+            else if (instruction.OpCode.Code == Code.Ret && result == null)
+            {
+                instruction.OpCode = OpCodes.Leave;
+                instruction.Operand = afterwards;
+            }
+            else if (instruction.OpCode.Code == Code.Ret)
+            {
+                instruction.OpCode = OpCodes.Stloc;
+                instruction.Operand = result;
+                il.InsertAfter(instruction, il.Create(OpCodes.Leave, afterwards));
+            }
         }
         // Null stands for the end of the method, which moves now.
         foreach (var handler in body.ExceptionHandlers.Where(h => h.HandlerEnd == null))
@@ -314,16 +336,20 @@ public static class AssemblyRewriter
             handler.HandlerEnd = leave;
         }
         il.InsertBefore(first,
-            il.Create(OpCodes.Call, redirections.FindHelper(hooks, nameof(StaticConstructorHooks.Enter), module)));
+            il.Create(OpCodes.Call, redirections.FindHelper(hooks, nameof(CallbackHooks.Enter), module)));
         il.Append(leave);
         il.Append(il.Create(OpCodes.Endfinally));
+        if (afterwards != end)
+        {
+            il.Append(afterwards);
+        }
         il.Append(end);
         body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Finally)
         {
             TryStart = first,
             TryEnd = leave,
             HandlerStart = leave,
-            HandlerEnd = end,
+            HandlerEnd = afterwards,
         });
         body.OptimizeMacros();
     }
