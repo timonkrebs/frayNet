@@ -108,7 +108,8 @@ public static class WaitHandleTargets
     public static void AbandonedMutexIsReportedOnce()
     {
         var mutex = AbandonedMutex();
-        var e = Throws<AbandonedMutexException>(() => mutex.WaitOne(0));
+        // Not with a timeout of 0: up to .NET 10, this can take a moment after the end of the thread.
+        var e = Throws<AbandonedMutexException>(() => mutex.WaitOne());
         Expect(e is { Mutex: null, MutexIndex: -1 }, "Wrong mutex.");
         mutex.ReleaseMutex(); // It belongs to this thread nevertheless, once.
         Throws<ApplicationException>(mutex.ReleaseMutex);
