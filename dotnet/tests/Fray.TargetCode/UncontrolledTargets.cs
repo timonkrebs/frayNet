@@ -58,6 +58,12 @@ public static class UncontrolledTargets
 
     public static async Task AwaitsSomethingElse() => await new CustomAwaitable();
 
+#if NET10_0_OR_GREATER
+    /// <summary>Only the last call awaits something, the others describe what.</summary>
+    public static ValueTask<int> LeavesTheAwaitingToLinq(IEnumerable<int> numbers) =>
+        numbers.ToAsyncEnumerable().Where(number => number > 0).CountAsync();
+#endif
+
 #if NET11_0_OR_GREATER
     /// <summary>The runtime suspends such a method by itself, without a state machine.</summary>
     [RuntimeAsyncMethodGeneration(true)]

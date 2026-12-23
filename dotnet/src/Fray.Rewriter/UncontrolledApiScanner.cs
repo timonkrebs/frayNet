@@ -15,6 +15,7 @@ internal sealed class UncontrolledApiScanner
     private const string Threading = "System.Threading.";
     private const string Tasks = "System.Threading.Tasks.";
     private const string CompilerServices = "System.Runtime.CompilerServices.";
+    private const string AsyncLinq = "System.Linq.AsyncEnumerable";
 
     /// <summary>Members that neither wait, nor run code on other threads, nor show their progress.</summary>
     private static readonly Dictionary<string, string> Harmless = new()
@@ -114,7 +115,8 @@ internal sealed class UncontrolledApiScanner
     private static readonly HashSet<string> OtherConcurrencyTypes = new()
     {
         "System.Lazy", "System.TimeProvider", "System.Timers.Timer", "System.ComponentModel.BackgroundWorker",
-        "System.Linq.ParallelEnumerable", "System.Collections.Generic.IAsyncEnumerator", "System.IAsyncResult",
+        "System.Linq.ParallelEnumerable", AsyncLinq, "System.Collections.Generic.IAsyncEnumerator",
+        "System.IAsyncResult",
     };
 
     /// <summary>What Fray can resume an async method from.</summary>
@@ -254,6 +256,8 @@ internal sealed class UncontrolledApiScanner
             (member is "Dispose" or "Close" && type != Threading + "CancellationTokenRegistration") ||
             // Delegates run where they are called.
             member is "Invoke" or "GetAwaiter" ||
+            // The others return a stream, and whoever enumerates that is reported.
+            (type == AsyncLinq && !member.EndsWith("Async", StringComparison.Ordinal)) ||
             type.EndsWith("Exception") || type.EndsWith("EventArgs") || type.EndsWith("Options"))
         {
             return false;

@@ -22,6 +22,9 @@ public class UncontrolledApiTests : IClassFixture<RewrittenAssemblyFixture>
             "Unsupported Fray.TargetCode.UncontrolledTargets/CustomAwaitable: await",
             "Unsupported GetAwaiter().GetResult(): UncontrolledTargets.ReadsAnAwaiterLater",
             "Unsupported System.IAsyncResult: AsyncWaitHandle",
+#if NET10_0_OR_GREATER
+            "Unsupported System.Linq.AsyncEnumerable: CountAsync",
+#endif
 #if NET11_0_OR_GREATER
             "Unsupported System.Runtime.CompilerServices.AsyncHelpers: Await",
 #endif
