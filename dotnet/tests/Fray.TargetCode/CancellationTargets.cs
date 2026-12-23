@@ -492,6 +492,8 @@ public static class CancellationTargets
             token => task.Wait(TimeSpan.FromMinutes(1), token),
             token => Task.WaitAll(new[] { Task.CompletedTask, task }, token),
             token => Task.WaitAll(new[] { task, Task.CompletedTask }, 60_000, token),
+            token => Task.WaitAny(new[] { task, task }, token),
+            token => Task.WaitAny(new[] { task }, 60_000, token),
             handle.Wait,
             token => handle.Wait(60_000, token),
             token => handle.Wait(TimeSpan.FromMinutes(1), token),
@@ -522,6 +524,7 @@ public static class CancellationTargets
             });
             Expect(handle.Wait(timeout, token), "The event has timed out.");
             Expect(promise.Task.Wait(timeout, token), "The task has timed out.");
+            Expect(Task.WaitAny(new[] { promise.Task }, timeout, token) == 0, "The only task has timed out.");
             Expect(Task.WaitAll(new[] { promise.Task, signaler }, timeout, token), "The tasks have timed out.");
         }
     }
@@ -538,6 +541,7 @@ public static class CancellationTargets
             !task.Wait(TimeSpan.FromMilliseconds(10)), "The task has not completed.");
         Expect(!Task.WaitAll(new[] { task }, 10, token) && !Task.WaitAll(new[] { task }, 10) &&
             !Task.WaitAll(new[] { task }, TimeSpan.FromMilliseconds(10)), "The tasks have not completed.");
+        Expect(Task.WaitAny(new[] { task }, 10, token) == -1, "None of the tasks has completed.");
     }
 
     /// <summary>What decides if the wait is over for several reasons.</summary>
@@ -551,6 +555,8 @@ public static class CancellationTargets
         Throws<OperationCanceledException>(() => pending.Wait(canceled));
         Expect(!pending.Wait(0, canceled), "The task has not completed.");
         Throws<OperationCanceledException>(() => Task.WaitAll(new[] { Task.CompletedTask }, canceled));
+        Throws<OperationCanceledException>(() => Task.WaitAny(new[] { Task.CompletedTask, null! }, canceled));
+        Throws<OperationCanceledException>(() => Task.WaitAny(new[] { pending }, 0, canceled));
         using var handle = new ManualResetEventSlim(true);
         Throws<OperationCanceledException>(() => handle.Wait(canceled));
         Throws<OperationCanceledException>(() => handle.Wait(-2, canceled));

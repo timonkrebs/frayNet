@@ -148,6 +148,20 @@ public static class ControlledTask
                 CarrierScheduler.ForContinuations).Unwrap();
     }
 
+    /// <summary>
+    /// For what .NET itself does when a task has completed. The thread that completes
+    /// it does so, unless the task does not want that.
+    /// </summary>
+    internal static void OnCompletion(Task task, Action reaction)
+    {
+        RequireControlled(task);
+        task.ContinueWith(_ => reaction(), CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously | TaskContinuationOptions.HideScheduler,
+            task.CreationOptions.HasFlag(TaskCreationOptions.RunContinuationsAsynchronously)
+                ? CarrierScheduler.ForContinuations
+                : CarrierScheduler.Inline);
+    }
+
     /// <summary>Whether a thread under Fray's control will complete the task.</summary>
     internal static bool IsPending(Task task) => !task.IsCompleted && Entries.TryGetValue(task, out _);
 
@@ -418,7 +432,7 @@ public static class ControlledTask
     }
 
     /// <summary>False also for arguments that .NET rejects at once.</summary>
-    private static bool HasToWait(Task[]? tasks) =>
+    internal static bool HasToWait(Task[]? tasks) =>
         tasks != null && !tasks.Contains(null) && tasks.Any(task => !task.IsCompleted);
 
     /// <summary>What <c>WaitAll(a, b)</c> means since .NET 9.</summary>
@@ -427,6 +441,26 @@ public static class ControlledTask
     /// <summary>What <c>WaitAll(list)</c> means since .NET 9.</summary>
     public static void WaitAll(IEnumerable<Task> tasks, CancellationToken cancellationToken) =>
         WaitAll(tasks?.ToArray()!, cancellationToken);
+
+    public static int WaitAny(params Task[] tasks) => WaitAny(tasks, Timeout.Infinite, CancellationToken.None);
+
+    public static int WaitAny(Task[] tasks, CancellationToken cancellationToken) =>
+        WaitAny(tasks, Timeout.Infinite, cancellationToken);
+
+    public static int WaitAny(Task[] tasks, int millisecondsTimeout) =>
+        WaitAny(tasks, millisecondsTimeout, CancellationToken.None);
+
+    public static int WaitAny(Task[] tasks, TimeSpan timeout) => WaitAny(tasks, timeout.ToMilliseconds());
+
+    public static int WaitAny(Task[] tasks, int millisecondsTimeout, CancellationToken cancellationToken)
+    {
+        if (millisecondsTimeout < Timeout.Infinite || cancellationToken.IsCancellationRequested ||
+            ControlledTaskCombinators.FirstOf(tasks) is not { } first)
+        {
+            return Task.WaitAny(tasks, millisecondsTimeout, cancellationToken);
+        }
+        return Wait(first, millisecondsTimeout, cancellationToken) ? Array.IndexOf(tasks, first.Result) : -1;
+    }
 
     // -----------------------------------------------------------------
     // WaitAsync
@@ -517,20 +551,6 @@ public static class ControlledTask
             }
         }
     }
-
-    // -----------------------------------------------------------------
-    // WhenAll
-    // -----------------------------------------------------------------
-
-    /// <summary>What <c>WhenAll(a, b)</c> means since .NET 9.</summary>
-    public static Task WhenAll(ReadOnlySpan<Task> tasks) => WhenAll(tasks.ToArray());
-
-    public static Task WhenAll(IEnumerable<Task> tasks) => WhenAll(tasks?.ToArray()!);
-
-    public static Task WhenAll(params Task[] tasks) =>
-        FrayRuntime.ControlledContext() == null || !HasToWait(tasks)
-            ? Task.WhenAll(tasks)
-            : Track(Task.WhenAll(Array.ConvertAll(tasks, KeepOffThreadPool)));
 
     public static bool GetIsCompleted(Task task)
     {

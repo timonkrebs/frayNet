@@ -1,0 +1,110 @@
+using System.Diagnostics.CodeAnalysis;
+using Fray.Core;
+using Fray.Core.Operations;
+
+namespace Fray.Interception;
+
+/// <summary>
+/// Replacements for the methods of <see cref="Task"/> that make one task out of many,
+/// used by the IL rewriter.
+/// </summary>
+[Replaces(typeof(Task))]
+public static class ControlledTaskCombinators
+{
+    // -----------------------------------------------------------------
+    // WhenAll
+    // -----------------------------------------------------------------
+
+    /// <summary>What <c>WhenAll(a, b)</c> means since .NET 9.</summary>
+    public static Task WhenAll(ReadOnlySpan<Task> tasks) => WhenAll(tasks.ToArray());
+
+    public static Task WhenAll(IEnumerable<Task> tasks) => WhenAll(tasks?.ToArray()!);
+
+    public static Task WhenAll(params Task[] tasks) =>
+        FrayRuntime.ControlledContext() == null || !ControlledTask.HasToWait(tasks)
+            ? Task.WhenAll(tasks)
+            : ControlledTask.Track(Task.WhenAll(Array.ConvertAll(tasks, ControlledTask.KeepOffThreadPool)));
+
+    /// <inheritdoc cref="WhenAll(ReadOnlySpan{Task})"/>
+    public static Task<TResult[]> WhenAll<TResult>(ReadOnlySpan<Task<TResult>> tasks) => WhenAll(tasks.ToArray());
+
+    public static Task<TResult[]> WhenAll<TResult>(IEnumerable<Task<TResult>> tasks) => WhenAll(tasks?.ToArray()!);
+
+    public static Task<TResult[]> WhenAll<TResult>(params Task<TResult>[] tasks) =>
+        FrayRuntime.ControlledContext() == null || !ControlledTask.HasToWait(tasks)
+            ? Task.WhenAll(tasks)
+            : ControlledTask.Track(Task.WhenAll(Array.ConvertAll(tasks, ControlledTask.KeepOffThreadPool)));
+
+    // -----------------------------------------------------------------
+    // WhenAny
+    // -----------------------------------------------------------------
+
+    public static Task<Task> WhenAny(Task task1, Task task2) =>
+        FirstOf(new[] { task1, task2 }) ?? Task.WhenAny(task1, task2);
+
+    public static Task<Task> WhenAny(params Task[] tasks) => FirstOf(tasks) ?? Task.WhenAny(tasks);
+
+    /// <summary>What <c>WhenAny(a, b, c)</c> means since .NET 9.</summary>
+    public static Task<Task> WhenAny(ReadOnlySpan<Task> tasks) => WhenAny(tasks.ToArray());
+
+    public static Task<Task> WhenAny(IEnumerable<Task> tasks)
+    {
+        EnumerateOnce(ref tasks);
+        return FirstOf(tasks?.ToArray()) ?? Task.WhenAny(tasks!);
+    }
+
+    public static Task<Task<TResult>> WhenAny<TResult>(Task<TResult> task1, Task<TResult> task2) =>
+        FirstOf(new[] { task1, task2 }) ?? Task.WhenAny(task1, task2);
+
+    public static Task<Task<TResult>> WhenAny<TResult>(params Task<TResult>[] tasks) =>
+        FirstOf(tasks) ?? Task.WhenAny(tasks);
+
+    /// <inheritdoc cref="WhenAny(ReadOnlySpan{Task})"/>
+    public static Task<Task<TResult>> WhenAny<TResult>(ReadOnlySpan<Task<TResult>> tasks) => WhenAny(tasks.ToArray());
+
+    public static Task<Task<TResult>> WhenAny<TResult>(IEnumerable<Task<TResult>> tasks)
+    {
+        EnumerateOnce(ref tasks);
+        return FirstOf(tasks?.ToArray()) ?? Task.WhenAny(tasks!);
+    }
+
+    /// <summary>
+    /// Enumerating can start the tasks. .NET distinguishes arrays and lists from other
+    /// collections when it rejects a null among them.
+    /// </summary>
+    private static void EnumerateOnce<TTask>([NotNullIfNotNull(nameof(tasks))] ref IEnumerable<TTask>? tasks)
+    {
+        if (tasks is not (null or TTask[] or List<TTask>))
+        {
+            tasks = Array.AsReadOnly(tasks.ToArray());
+        }
+    }
+
+    /// <summary>Null if .NET can tell at once which one it is, or rejects the tasks.</summary>
+    internal static Task<TTask>? FirstOf<TTask>(TTask[]? tasks) where TTask : Task
+    {
+        if (FrayRuntime.ControlledContext() is not { } runContext || tasks is not { Length: > 0 } ||
+            !tasks.All(task => task is { IsCompleted: false }))
+        {
+            return null;
+        }
+        // The test can change its array in the meantime.
+        tasks = tasks.ToArray();
+        foreach (var task in tasks)
+        {
+            // Like .NET, look at one after the other: one that completes late can be
+            // found before one that has completed after its turn.
+            runContext.BeforeObjectOperation(task, MemoryOpType.MemoryRead);
+            if (task.IsCompleted)
+            {
+                return Task.FromResult(task);
+            }
+        }
+        var first = new TaskCompletionSource<TTask>();
+        foreach (var task in tasks)
+        {
+            ControlledTask.OnCompletion(task, () => first.TrySetResult(task));
+        }
+        return ControlledTask.Track(first.Task);
+    }
+}

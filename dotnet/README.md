@@ -152,7 +152,7 @@ They appear as warnings of the build:
 
 | Warning | Meaning |
 | ------- | ------- |
-| `FRAY001` | Blocks for real or runs code on other threads, such as `Timer`, `Parallel` or `Task.WhenAny`. Tests that use it can hang, fail for no reason or miss bugs. |
+| `FRAY001` | Blocks for real or runs code on other threads, such as `Timer`, `Parallel` or `BlockingCollection`. Tests that use it can hang, fail for no reason or miss bugs. |
 | `FRAY002` | Works, but Fray does not switch threads there, such as `ConcurrentDictionary` or `Volatile`. Bugs around it can be missed, and a loop that waits for a change can hang. |
 | `FRAY003` | One of your assemblies is used but has not been rewritten. This only happens if you name single assemblies instead of a directory. |
 
@@ -196,9 +196,9 @@ scheduling points around memory accesses:
   its own. That covers all overloads of `Task.Run`, `Task.Factory.StartNew`,
   `new Task(...)`, `Start`, `RunSynchronously` and `ContinueWith`, with children that
   are attached to their parents, and `ThreadPool.QueueUserWorkItem`.
-  `Wait`, `WaitAsync`, `Result`, `GetAwaiter().GetResult()`, `WaitAll`, `WhenAll`,
-  `Unwrap`, `IsCompleted` (a yield point, so spin loops make progress), `Task.Delay`
-  and `TaskCompletionSource` become model operations
+  `Wait`, `WaitAsync`, `Result`, `GetAwaiter().GetResult()`, `WaitAll`, `WaitAny`,
+  `WhenAll`, `WhenAny`, `Unwrap`, `IsCompleted` (a yield point, so spin loops make
+  progress), `Task.Delay` and `TaskCompletionSource` become model operations
 - a `TaskScheduler` or `SynchronizationContext` that you implement yourself works
   like in .NET once its code is rewritten: async code that was started there also
   continues there. `ConcurrentExclusiveSchedulerPair` works as well, except for
