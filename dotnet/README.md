@@ -234,6 +234,8 @@ scheduling points around memory accesses:
   become model operations as well, together with `WaitAny`, `WaitAll` and
   `SignalAndWait`. A mutex with a name is shared within the test, but not with
   other processes. Events and semaphores with a name are not supported
+- `Lazy` and `LazyInitializer` create their values as in .NET, in every mode. A
+  thread that needs a value while another one creates it waits in the model
 - reads and writes of fields *declared in the rewritten assembly* get
   `MemoryHooks` scheduling points (disable with `--no-memory`), so plain
   `counter++` races are explored without any wrappers

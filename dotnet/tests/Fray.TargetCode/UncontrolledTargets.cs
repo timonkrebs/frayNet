@@ -9,7 +9,7 @@ namespace Fray.TargetCode;
 /// </summary>
 public static class UncontrolledTargets
 {
-    private static readonly Lazy<int> Lazy = new(() => 1);
+    private static readonly ReaderWriterLock Writing = new();
     private static int _number;
     private static string? _text;
 
@@ -22,7 +22,7 @@ public static class UncontrolledTargets
         WaitHandle.WaitAny(new[] { semaphore.AvailableWaitHandle, operation.AsyncWaitHandle });
         Monitor.Wait(monitor, 1, exitContext: false);
         Monitor.Wait(monitor); // Controlled, unlike the overload above.
-        _number += Lazy.Value;
+        Writing.AcquireWriterLock(1);
         Changed?.Invoke();
     }
 

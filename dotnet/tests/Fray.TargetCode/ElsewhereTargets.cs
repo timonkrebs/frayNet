@@ -28,23 +28,31 @@ public static class ElsewhereTargets
         Expect(signal.WaitOne(10_000), "There was no signal.");
     }
 
-    /// <summary>The second thread waits for the first one to create the value.</summary>
-    public static void SharesALazyValue()
+    /// <summary>A thread can have to wait for the other one.</summary>
+    public static void SharesALock()
     {
+        var writing = new ReaderWriterLock();
         var number = 0;
-        var lazy = new Lazy<int>(() => ++number);
-        var thread = new Thread(() => Expect(lazy.Value == 1, "Created twice."));
+        void Count()
+        {
+            writing.AcquireWriterLock(Timeout.Infinite);
+            number++;
+            writing.ReleaseWriterLock();
+        }
+
+        var thread = new Thread(Count);
         thread.Start();
-        Expect(lazy.Value == 1, "Created twice.");
+        Count();
         thread.Join();
+        Expect(number == 2, "Lost update.");
     }
 
     /// <summary>Always fails. The compiled code jumps right to the call that Fray does not control.</summary>
-    public static void FailsWithEitherValue(bool first)
+    public static void FailsWithEitherLock(bool first)
     {
-        var one = new Lazy<int>(1);
-        var two = new Lazy<int>(2);
-        Expect((first ? one : two).Value == 0, "It is not 0.");
+        var one = new ReaderWriterLock();
+        var two = new ReaderWriterLock();
+        Expect((first ? one : two).IsWriterLockHeld, "It is not held.");
     }
 
     public static void EventIsSetByATimer(Action then)

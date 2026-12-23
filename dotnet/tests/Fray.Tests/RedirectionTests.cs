@@ -170,7 +170,7 @@ public sealed class RedirectionTests : IDisposable
         Assert.DoesNotContain("Increment", UncontrolledMembers());
         var id = IdOfResult();
 
-        WriteFray(module => module.Types.Remove(module.GetType("Fray.Interception.ControlledInterlocked")));
+        WriteFray(module => module.GetType("Fray.Interception.ControlledInterlocked").CustomAttributes.Clear());
         Assert.Contains("Increment", UncontrolledMembers());
         // The runtime takes files with the same id for the same assembly.
         Assert.NotEqual(id, IdOfResult());

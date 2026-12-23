@@ -13,7 +13,7 @@ public static class ControlledInterlocked
 {
     private const int InterlockedResource = 0;
 
-    private static void Hook() =>
+    internal static void Hook() =>
         FrayRuntime.ControlledContext()?.MemoryOperation(InterlockedResource, MemoryOpType.MemoryWrite);
 
     public static int Increment(ref int location)

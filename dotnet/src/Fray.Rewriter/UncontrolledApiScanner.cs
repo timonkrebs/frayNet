@@ -109,7 +109,6 @@ internal sealed class UncontrolledApiScanner
         ["System.Collections.Concurrent.ConcurrentStack"] = "*",
         ["System.Collections.Concurrent.IProducerConsumerCollection"] = "*",
         ["System.IAsyncResult"] = "IsCompleted",
-        ["System.Lazy"] = "IsValueCreated",
         ["System.ComponentModel.BackgroundWorker"] = "CancellationPending IsBusy CancelAsync",
     };
 
@@ -226,11 +225,6 @@ internal sealed class UncontrolledApiScanner
         var kind = NoSchedulingPoint.TryGetValue(type, out var members) && Contains(members, member)
             ? UncontrolledApiKind.NoSchedulingPoint
             : UncontrolledApiKind.Unsupported;
-        // Lazily initializing without a lock never waits.
-        if (type == Threading + "LazyInitializer" && target.Parameters.Count < 3)
-        {
-            kind = UncontrolledApiKind.NoSchedulingPoint;
-        }
         Report(kind, type, Signature(member, target), method, instruction);
     }
 

@@ -22,12 +22,12 @@ public class UncontrolledApiTests : IClassFixture<RewrittenAssemblyFixture>
             "Unsupported Fray.TargetCode.UncontrolledTargets/CustomAwaitable: await",
             "Unsupported GetAwaiter().GetResult(): UncontrolledTargets.ReadsAnAwaiterLater",
             "Unsupported System.IAsyncResult: AsyncWaitHandle",
-            "Unsupported System.Lazy: Value",
 #if NET11_0_OR_GREATER
             "Unsupported System.Runtime.CompilerServices.AsyncHelpers: Await",
 #endif
             "Unsupported System.Threading.EventWaitHandle: constructor(bool, EventResetMode, string)",
             "Unsupported System.Threading.Monitor: Wait(object, int, bool)",
+            "Unsupported System.Threading.ReaderWriterLock: AcquireWriterLock, IsWriterLockHeld, ReleaseWriterLock",
             "Unsupported System.Threading.Semaphore: constructor(int, int, string)",
             "Unsupported System.Threading.SemaphoreSlim: AvailableWaitHandle",
             "Unsupported System.Threading.Tasks.TaskFactory: ContinueWhenAll",

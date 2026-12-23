@@ -158,15 +158,16 @@ public class UncontrolledThreadTests : IClassFixture<RewrittenAssemblyFixture>
         Assert.Equal(uncontrolledThread, result.ErrorReport!.Contains("ran on 1 thread(s)"));
     }
 
-    /// <summary>The thread blocks in the Lazy, but a lock in an assembly that was not rewritten would look the same.</summary>
+    /// <summary>It blocks in the lock, but one in an assembly that was not rewritten would look the same.</summary>
     [Fact]
     public void ReportOfAHangNamesAllPossibleReasons()
     {
-        var target = Target<Action>("SharesALazyValue");
+        var target = Target<Action>("SharesALock");
         var result = FrayTestRunner.Run(target, new FrayConfiguration { Seed = 42, IterationTimeoutMs = 1_000 });
 
         Assert.IsType<FrayInternalException>(result.BugFound);
-        Assert.Contains("The test has used System.Lazy (Value), which Fray does not control.", result.ErrorReport);
+        Assert.Contains("The test has used System.Threading.ReaderWriterLock (AcquireWriterLock), " +
+            "which Fray does not control.", result.ErrorReport);
         Assert.Contains("Not rewritten: ", result.ErrorReport);
 
         WithoutFray.Run(target);
@@ -193,11 +194,12 @@ public class UncontrolledThreadTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData(true)]
     public void NoticesAnApiHoweverTheCodeGetsThere(bool first)
     {
-        var target = Target<Action<bool>>("FailsWithEitherValue");
+        var target = Target<Action<bool>>("FailsWithEitherLock");
         var result = FrayTestRunner.Run(() => target(first));
 
-        Assert.Equal("It is not 0.", result.BugFound?.Message);
-        Assert.StartsWith("This may be a false alarm. The test has used System.Lazy (Value)", result.ErrorReport);
+        Assert.Equal("It is not held.", result.BugFound?.Message);
+        Assert.StartsWith("This may be a false alarm. The test has used System.Threading.ReaderWriterLock " +
+            "(IsWriterLockHeld)", result.ErrorReport);
     }
 
     /// <summary>
