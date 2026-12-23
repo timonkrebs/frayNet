@@ -22,6 +22,9 @@ internal sealed class UncontrolledCode
     /// <param name="allowThreads">Whether it does not matter what other threads do.</param>
     public UncontrolledCode(bool allowThreads) => _allowThreads = allowThreads;
 
+    /// <summary>The one that watches the calling thread, if any.</summary>
+    public static UncontrolledCode? Current => Watcher.Value;
+
     public bool HasThreads => !_threads.IsEmpty;
 
     /// <summary>Watches the calling thread and everything that it starts from now on.</summary>

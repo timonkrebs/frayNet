@@ -191,10 +191,23 @@ public static class AssemblyRewriter
         {
             var code = instruction.OpCode.Code;
             if (code is not (Code.Call or Code.Callvirt or Code.Newobj or Code.Ldftn or Code.Ldvirtftn) ||
-                instruction.Operand is not MethodReference target ||
-                // There is only a pointer to the instance then, beneath the arguments.
-                instruction.Previous?.OpCode.Code == Code.Constrained)
+                instruction.Operand is not MethodReference target)
             {
+                continue;
+            }
+            if (instruction.Previous is { OpCode.Code: Code.Constrained } prefix)
+            {
+                // The end of a using block with a struct, for example: a method
+                // of an interface is called through a pointer to the instance.
+                // That is just what a replacement for a method of a struct expects.
+                if (redirections.Find(target, module, (TypeReference)prefix.Operand) is { } implementation)
+                {
+                    prefix.OpCode = OpCodes.Nop;
+                    prefix.Operand = null;
+                    instruction.OpCode = OpCodes.Call;
+                    instruction.Operand = implementation;
+                    redirected++;
+                }
                 continue;
             }
             if (code is Code.Call or Code.Ldftn && target.Name is ".ctor" or nameof(WaitHandle.WaitOne))

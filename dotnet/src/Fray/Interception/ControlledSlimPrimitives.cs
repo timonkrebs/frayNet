@@ -92,19 +92,35 @@ public static class ControlledManualResetEventSlim
     private static Model GetModel(RunContext runContext, ManualResetEventSlim resetEvent) =>
         runContext.StateOf(resetEvent, () => new Model { IsSet = resetEvent.IsSet });
 
-    public static void Wait(ManualResetEventSlim resetEvent) => Wait(resetEvent, Timeout.Infinite);
+    public static void Wait(ManualResetEventSlim resetEvent) =>
+        Wait(resetEvent, Timeout.Infinite, CancellationToken.None);
 
-    public static bool Wait(ManualResetEventSlim resetEvent, int millisecondsTimeout)
+    public static void Wait(ManualResetEventSlim resetEvent, CancellationToken cancellationToken) =>
+        Wait(resetEvent, Timeout.Infinite, cancellationToken);
+
+    public static bool Wait(ManualResetEventSlim resetEvent, int millisecondsTimeout) =>
+        Wait(resetEvent, millisecondsTimeout, CancellationToken.None);
+
+    public static bool Wait(ManualResetEventSlim resetEvent, TimeSpan timeout) =>
+        Wait(resetEvent, timeout.ToMilliseconds(), CancellationToken.None);
+
+    public static bool Wait(ManualResetEventSlim resetEvent, TimeSpan timeout, CancellationToken cancellationToken) =>
+        Wait(resetEvent, timeout.ToMilliseconds(), cancellationToken);
+
+    public static bool Wait(ManualResetEventSlim resetEvent, int millisecondsTimeout,
+        CancellationToken cancellationToken)
     {
         var runContext = FrayRuntime.ControlledContext();
         if (runContext == null)
         {
-            return resetEvent.Wait(millisecondsTimeout);
+            return resetEvent.Wait(millisecondsTimeout, cancellationToken);
         }
-        var blockedUntil = runContext.DeadlineFor(millisecondsTimeout);
-        var model = GetModel(runContext, resetEvent);
         runContext.BeforeObjectOperation(resetEvent, MemoryOpType.MemoryRead);
-        return runContext.WaitUntil(resetEvent, ResourceType.Event, () => model.IsSet, blockedUntil);
+        // Throws if the event is disposed or the token canceled, even if the event is set.
+        resetEvent.Wait(0, cancellationToken);
+        var model = GetModel(runContext, resetEvent);
+        return runContext.WaitUntil(resetEvent, ResourceType.Event, () => model.IsSet,
+            runContext.DeadlineFor(millisecondsTimeout), cancellationToken);
     }
 
     public static void Set(ManualResetEventSlim resetEvent)
@@ -129,6 +145,8 @@ public static class ControlledManualResetEventSlim
             return;
         }
         runContext.BeforeObjectOperation(resetEvent, MemoryOpType.MemoryWrite);
+        // Throws if the event is disposed.
+        resetEvent.Wait(0);
         GetModel(runContext, resetEvent).IsSet = false;
     }
 

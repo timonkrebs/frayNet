@@ -67,6 +67,22 @@ internal sealed class Redirections : IDisposable
         {
             return null;
         }
+        return Refer(replacement, target, module);
+    }
+
+    /// <summary>
+    /// What replaces <paramref name="target"/>, usually a method of an interface,
+    /// where it is called on an instance of the struct <paramref name="type"/>.
+    /// </summary>
+    public MethodReference? Find(MethodReference target, ModuleDefinition module, TypeReference type) =>
+        target.HasThis && !target.HasGenericParameters && type is not GenericInstanceType && type.Scope != module &&
+        _replacements.TryGetValue(KeyOf(target, type), out var replacement) &&
+        replacement.Parameters[0].ParameterType.IsByReference
+            ? Refer(replacement, target, module)
+            : null;
+
+    private static MethodReference Refer(MethodDefinition replacement, MethodReference target, ModuleDefinition module)
+    {
         var reference = module.ImportReference(replacement);
         if (!replacement.HasGenericParameters)
         {
@@ -103,10 +119,10 @@ internal sealed class Redirections : IDisposable
     // A key consists of the declaring type and the signature of the replacement:
     // Namespace.Type`1::Name(Namespace.Type`1<!!0>,System.Func`2<!!0,!!1>)
 
-    private static string KeyOf(MethodReference method)
+    private static string KeyOf(MethodReference method) => KeyOf(method.GetElementMethod(), method.DeclaringType);
+
+    private static string KeyOf(MethodReference method, TypeReference type)
     {
-        method = method.GetElementMethod();
-        var type = method.DeclaringType;
         var typeArguments = (type as GenericInstanceType)?.GenericArguments.Count ?? type.GenericParameters.Count;
         var parameters = method.Parameters.Select(p => Describe(p.ParameterType, typeArguments));
         var name = method.Name;

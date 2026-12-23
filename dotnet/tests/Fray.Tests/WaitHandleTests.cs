@@ -137,7 +137,7 @@ public class WaitHandleTests : IClassFixture<RewrittenAssemblyFixture>
     [Fact]
     public void RefusesToWaitForAHandleItDoesNotModel()
     {
-        var bug = Assert.IsType<NotSupportedException>(Explore(Target("WaitsForACancellationToo")).BugFound);
-        Assert.Contains("CancellationToken.WaitHandle", bug.Message);
+        var bug = Assert.IsType<NotSupportedException>(Explore(Target("WaitsForASlimSemaphoreToo")).BugFound);
+        Assert.Contains("SemaphoreSlim.AvailableWaitHandle", bug.Message);
     }
 }

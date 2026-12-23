@@ -33,7 +33,7 @@ internal sealed class UncontrolledApiScanner
             "SetMinThreads SetMaxThreads GetMinThreads GetMaxThreads GetAvailableThreads ThreadCount " +
             "PendingWorkItemCount CompletedWorkItemCount",
         [Threading + "CancellationToken"] = "None CanBeCanceled Equals GetHashCode op_Equality op_Inequality",
-        [Threading + "CancellationTokenSource"] = "Token CreateLinkedTokenSource",
+        [Threading + "CancellationTokenSource"] = "Token",
         [Threading + "CancellationTokenRegistration"] = "Token Equals GetHashCode op_Equality op_Inequality",
         [Threading + "SynchronizationContext"] =
             "Current SetSynchronizationContext CreateCopy OperationStarted OperationCompleted " +
@@ -93,9 +93,9 @@ internal sealed class UncontrolledApiScanner
         [Threading + "Interlocked"] = "*",
         [Threading + "Volatile"] = "*",
         [Threading + "SpinWait"] = "*",
+        // Only what a delegate refers to: it cannot be redirected, because the struct is boxed then.
         [Threading + "CancellationToken"] =
             "IsCancellationRequested ThrowIfCancellationRequested Register UnsafeRegister",
-        [Threading + "CancellationTokenSource"] = "IsCancellationRequested Cancel TryReset",
         [Threading + "CancellationTokenRegistration"] = "Unregister",
         [Tasks + "Task"] = "IsCompleted IsCompletedSuccessfully IsFaulted IsCanceled Status Exception",
         [Tasks + "ValueTask"] = "IsCompleted IsCompletedSuccessfully IsFaulted IsCanceled",

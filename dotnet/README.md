@@ -193,10 +193,16 @@ scheduling points around memory accesses:
   wrapped with the Fray lifecycle protocol)
 - the task-parallel subset of `Task` becomes `ControlledTask`: the delegates of
   `Task.Run`, including async ones, execute on controlled carrier threads (user
-  code keeps holding a real `Task`), and `Wait`, `Result`,
+  code keeps holding a real `Task`), and `Wait`, `WaitAsync`, `Result`,
   `GetAwaiter().GetResult()`, `WaitAll`, `WhenAll`, `ContinueWith`
   (single-argument overloads), `IsCompleted` (a yield point, so spin loops make
   progress), `Task.Delay`, and `TaskCompletionSource` become model operations
+- `CancellationTokenSource`, `CancellationToken` and `CancellationTokenRegistration`
+  stay real: canceling a source runs the callbacks right there. Fray adds the
+  scheduling points, lets `CancelAfter` elapse in its own [time](#time), runs the
+  callbacks of `CancelAsync` on a controlled thread, and makes whoever disposes a
+  registration wait for a callback that is just running. A canceled token ends the
+  waits above, and those for the events and semaphores below
 - **`async`/`await` is controlled**: calls into the compiler-generated
   machinery (`AsyncTaskMethodBuilder` / `AsyncTaskMethodBuilder<T>` /
   `TaskAwaiter`) are redirected to `ControlledAsync`. The real builder and
@@ -251,7 +257,7 @@ with a `NotSupportedException` instead of stalling the exploration. That concern
 `async void`, custom awaiters, `IValueTaskSource`-backed ValueTasks, and
 `ContinueWith` overloads taking options, a scheduler or a token, for example.
 The same goes for `WaitAny` and `WaitAll` with a handle that Fray does not control,
-such as `CancellationToken.WaitHandle`, next to one that it does.
+such as `SemaphoreSlim.AvailableWaitHandle`, next to one that it does.
 
 ## Engine vs. instrumentation
 
@@ -335,6 +341,10 @@ still, and then it jumps to the next one.
 
 With `IgnoreTimedBlock = false`, timeouts always elapse in their order. This takes
 as long as in reality, unless `VirtualClock = true`.
+
+A test can also have a `TimeProvider` of its own and pass it to `Task.Delay`,
+`Task.WaitAsync` or a `CancellationTokenSource`. Their timeouts then elapse when one
+of the threads of the test says so.
 
 ## Endless loops
 

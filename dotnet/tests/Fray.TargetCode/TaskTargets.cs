@@ -46,7 +46,12 @@ public static class TaskTargets
     public static void WaitsForAListWithAToken()
     {
         using var source = new CancellationTokenSource();
-        Task.WaitAll(new List<Task> { Task.Run(() => { }) }, source.Token);
+        var isDone = false;
+        Task.WaitAll(new List<Task> { Task.Run(() => { isDone = true; }) }, source.Token);
+        if (!isDone)
+        {
+            throw new InvalidOperationException("The task is not done.");
+        }
     }
 #endif
 

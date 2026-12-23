@@ -1,0 +1,73 @@
+using Fray.Core;
+using Xunit;
+
+namespace Fray.Tests;
+
+/// <summary>Rewritten code that cancels, and that waits until something is canceled.</summary>
+public class CancellationTests : IClassFixture<RewrittenAssemblyFixture>
+{
+    private readonly RewrittenAssemblyFixture _fixture;
+
+    public CancellationTests(RewrittenAssemblyFixture fixture) => _fixture = fixture;
+
+    private Action Target(string method) =>
+        _fixture.Assembly.GetType("Fray.TargetCode.CancellationTargets")!.GetMethod(method)!.CreateDelegate<Action>();
+
+    private static FrayResult Explore(Action target) =>
+        FrayTestRunner.Run(target, new FrayConfiguration { Iterations = 300, Seed = 42 });
+
+    [Theory]
+    [InlineData("CallbacksRunWhereTheSourceIsCanceled")]
+    [InlineData("EveryWayToRegisterACallback")]
+    [InlineData("CallbacksMayFail")]
+    [InlineData("ContextOfCallbacks")]
+    [InlineData("DisposingARegistrationWaitsForItsCallback")]
+    [InlineData("TheEndOfABlockWaitsForTheCallback")]
+    [InlineData("AwaitsTheEndOfACallback")]
+    [InlineData("DisposingALinkedSourceWaitsForItsCallbacks")]
+    [InlineData("UnregisteringDoesNotWait")]
+    [InlineData("CallbacksMayDisposeEverything")]
+    [InlineData("LinkedSources")]
+    [InlineData("SourcesCancelThemselves")]
+    [InlineData("SourcesKeepGoing")]
+    [InlineData("CallbacksRunElsewhere")]
+    [InlineData("RejectsWhatDotNetRejects")]
+    [InlineData("LoopsEndOnceCanceled")]
+    [InlineData("LoopsEndInTime")]
+    [InlineData("WaitsEndOnceCanceled")]
+    [InlineData("WaitsWithATokenCanSucceed")]
+    [InlineData("WaitsWithATokenCanTimeOut")]
+    [InlineData("WaitsWithACanceledToken")]
+    [InlineData("DelaysEndOnceCanceled")]
+    [InlineData("WaitsAsynchronously")]
+    [InlineData("HandlesOfTokens")]
+    [InlineData("TestsCanHaveTheirOwnTime")]
+    [InlineData("PromisesEndInEveryWay")]
+    public void BehavesLikeInDotNet(string method)
+    {
+        var result = Explore(Target(method));
+        Assert.True(result.BugFound == null, result.ErrorReport);
+        Assert.Equal(0, result.AbortedIterations);
+
+        WithoutFray.Run(Target(method));
+    }
+
+    [Theory]
+    [InlineData("AssumesThatTheCallbackHasRun", "The callback has not run yet.")]
+    [InlineData("AssumesThatCancelAsyncWaits", "The callback has not run yet.")]
+    [InlineData("AssumesThatUnregisteringWaits", "The callback is still running.")]
+    [InlineData("AssumesThatNobodyCancelsInBetween", "Canceled in between.")]
+    [InlineData("AssumesThatTheDelayEndsWithTheCancellation", "The delay is not over yet.")]
+    [InlineData("AssumesThatTheWorkIsFasterThanItsTimeout", "The timeout was faster.")]
+    [InlineData("DisposesASourceThatIsStillUsed", "The CancellationTokenSource has been disposed.")]
+    [InlineData("FailsOnATimer", "Failed on a timer.")]
+    public void FindsBugs(string method, string message) =>
+        Assert.Contains(message, Explore(Target(method)).BugFound?.Message);
+
+    [Theory]
+    [InlineData("DisposesARegistrationWithinTheLockOfItsCallback")]
+    [InlineData("NobodyCancels")]
+    [InlineData("NobodyCancelsTheDelay")]
+    public void FindsDeadlocks(string method) =>
+        Assert.IsType<DeadlockException>(Explore(Target(method)).BugFound);
+}

@@ -16,11 +16,10 @@ public static class UncontrolledTargets
     // The compiler makes events thread-safe with Interlocked: not worth a report.
     public static event Action? Changed;
 
-    public static void BlocksForReal(CancellationToken token, IAsyncResult operation, SemaphoreSlim semaphore,
-        object monitor)
+    public static void BlocksForReal(IAsyncResult operation, SemaphoreSlim semaphore, object monitor)
     {
         // It is not the waiting that Fray does not control, but where the handles come from.
-        WaitHandle.WaitAny(new[] { token.WaitHandle, operation.AsyncWaitHandle });
+        WaitHandle.WaitAny(new[] { semaphore.AvailableWaitHandle, operation.AsyncWaitHandle });
         semaphore.Wait(TimeSpan.FromSeconds(1));
         semaphore.Wait(); // Controlled, unlike the overload above.
         Monitor.Wait(monitor, 1, exitContext: false);
@@ -41,8 +40,6 @@ public static class UncontrolledTargets
         ThreadPool.QueueUserWorkItem(_ => { });
         ThreadPool.UnsafeQueueUserWorkItem(_ => { }, null);
         using var timer = new Timer(_ => { });
-        using var delayed = new CancellationTokenSource(1000);
-        using var harmless = new CancellationTokenSource();
     }
 
     public static Func<int> ReadsAnAwaiterLater() => Task.Run(() => 1).GetAwaiter().GetResult;
@@ -69,7 +66,9 @@ public static class UncontrolledTargets
     public static int GivesNobodyATurn(ConcurrentDictionary<int, int> dictionary, CancellationToken token)
     {
         dictionary.TryAdd(1, 1);
-        token.ThrowIfCancellationRequested();
+        token.ThrowIfCancellationRequested(); // Controlled, unlike a delegate that calls it.
+        Action check = token.ThrowIfCancellationRequested;
+        check();
         Interlocked.CompareExchange(ref _text, "", null);
         Interlocked.Increment(ref _number); // Controlled.
         return Volatile.Read(ref _number);

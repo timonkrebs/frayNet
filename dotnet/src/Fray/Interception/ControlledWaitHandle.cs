@@ -8,9 +8,10 @@ namespace Fray.Interception;
 /// <summary>
 /// Replacements for the methods of <see cref="WaitHandle"/>, the base class of
 /// mutexes, events and semaphores, used by the IL rewriter. Only handles that
-/// rewritten code has created are modeled. Fray does not know when others are
-/// signaled, <see cref="CancellationToken.WaitHandle"/> for example, so waiting
-/// for them blocks for real.
+/// rewritten code has created or got from a <see cref="CancellationToken"/> are
+/// modeled. Fray does not know when others are signaled,
+/// <see cref="SemaphoreSlim.AvailableWaitHandle"/> for example, so waiting for
+/// them blocks for real.
 /// </summary>
 [Replaces(typeof(WaitHandle))]
 public static class ControlledWaitHandle
@@ -62,7 +63,7 @@ public static class ControlledWaitHandle
         {
             throw new NotSupportedException(
                 "Fray: cannot wait for handles that rewritten code has created together with others, " +
-                "such as CancellationToken.WaitHandle.");
+                "such as SemaphoreSlim.AvailableWaitHandle.");
         }
         runContext.BeforeHandleOperation(models);
         return waitHandles.Any(waitHandle => waitHandle.SafeWaitHandle.IsClosed) ? null : models;

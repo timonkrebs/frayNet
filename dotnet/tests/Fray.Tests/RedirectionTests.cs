@@ -63,11 +63,41 @@ public sealed class RedirectionTests : IDisposable
             .Where(method => method.IsPublic && !used.Contains(method.FullName))
 #if !NET9_0_OR_GREATER
             // .NET 9 has more overloads and uses the same build of Fray.
-            .Where(method => !method.Parameters.Any(
-                parameter => parameter.ParameterType.Name is "ReadOnlySpan`1" or "CancellationToken"))
+            .Where(method => !method.Parameters.Any(parameter => parameter.ParameterType.Name == "ReadOnlySpan`1") &&
+                !(method.Name == "WaitAll" && method.Parameters[0].ParameterType.Name == "IEnumerable`1"))
 #endif
             .Select(method => method.FullName);
         Assert.Equal(Array.Empty<string>(), unused);
+    }
+
+    /// <summary>The compiler calls the interfaces of a struct like this, for example at the end of a using block.</summary>
+    [Fact]
+    public void ReplacesMethodsOfAStructThatAreCalledThroughAnInterface()
+    {
+        var result = Rewrite((module, il) =>
+        {
+            foreach (var (type, name) in new[]
+            {
+                (typeof(CancellationTokenRegistration), typeof(IDisposable)),
+                (typeof(CancellationTokenRegistration), typeof(IAsyncDisposable)),
+                // Not replaced: another struct, and a class, of which there is a pointer to the reference.
+                (typeof(AsyncFlowControl), typeof(IDisposable)),
+                (typeof(CancellationTokenSource), typeof(IDisposable)),
+            })
+            {
+                il.Emit(OpCodes.Ldnull);
+                il.Emit(OpCodes.Constrained, module.ImportReference(type));
+                il.Emit(OpCodes.Callvirt, module.ImportReference(name.GetMethods().Single()));
+            }
+        });
+
+        Assert.Equal(new[]
+        {
+            "Fray.Interception.ControlledCancellationTokenRegistration::Dispose",
+            "Fray.Interception.ControlledCancellationTokenRegistration::DisposeAsync",
+            "System.IDisposable::Dispose",
+            "System.IDisposable::Dispose",
+        }, CallsOf(result).Select(call => $"{call.DeclaringType.FullName}::{call.Name}"));
     }
 
     /// <summary>

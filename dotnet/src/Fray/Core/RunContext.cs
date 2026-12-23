@@ -249,12 +249,9 @@ public sealed class RunContext
         return context;
     }
 
-    /// <summary>Registers a child thread created by the currently running thread.</summary>
-    public ThreadContext ThreadCreate(Thread thread, string name)
-    {
-        var parent = CurrentThread();
-        return RegisterThread(thread, name, parent.Index);
-    }
+    /// <summary>Registers a child thread, created by the currently running thread unless stated otherwise.</summary>
+    public ThreadContext ThreadCreate(Thread thread, string name, ThreadContext? parent = null) =>
+        RegisterThread(thread, name, (parent ?? CurrentThread()).Index);
 
     /// <summary>
     /// Entry point of a controlled child thread: registers itself on its own OS
@@ -354,23 +351,44 @@ public sealed class RunContext
 
     /// <summary>
     /// Blocks the current thread until <paramref name="attempt"/> succeeds. It is
-    /// repeated whenever somebody calls <see cref="Wake"/> for the resource, and a
-    /// last time once the timeout has elapsed. Returns whether it succeeded. This
-    /// is no scheduling point unless the thread has to block.
+    /// repeated whenever somebody calls <see cref="Wake(object)"/> for the
+    /// resource, and a last time once the timeout has elapsed or the wait was
+    /// canceled. Returns whether it succeeded. This is no scheduling point unless
+    /// the thread has to block.
     /// </summary>
     internal bool WaitUntil(object resource, ResourceType type, Func<bool> attempt,
-        long blockedUntil = BlockedOperation.NotTimed)
+        long blockedUntil = BlockedOperation.NotTimed, CancellationToken cancellationToken = default)
     {
-        var context = CurrentThread();
-        while (!attempt())
+        if (attempt())
         {
-            if (_clock.HasPassed(blockedUntil))
-            {
-                return Polled(false);
-            }
-            Block(context, new WaitBlocked(resource, type, blockedUntil), canInterrupt: true);
+            return true;
         }
-        return true;
+        var context = CurrentThread();
+        var registration = cancellationToken.UnsafeRegister(_ =>
+        {
+            if (FrayRuntime.ControlledContext() == this)
+            {
+                Wake(context);
+            }
+        }, null);
+        try
+        {
+            do
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (_clock.HasPassed(blockedUntil))
+                {
+                    return Polled(false);
+                }
+                Block(context, new WaitBlocked(resource, type, blockedUntil), canInterrupt: true);
+            }
+            while (!attempt());
+            return true;
+        }
+        finally
+        {
+            registration.Unregister();
+        }
     }
 
     /// <summary>Lets the threads that wait for the resource try again.</summary>
@@ -378,12 +396,19 @@ public sealed class RunContext
     {
         foreach (var thread in _registeredThreads)
         {
-            if (thread.State == FrayThreadState.Blocked &&
-                thread.PendingOperation is WaitBlocked wait && wait.Resource == resource)
+            if (thread.PendingOperation is WaitBlocked wait && wait.Resource == resource)
             {
-                thread.WakesAt = _clock.Now;
-                wait.Unblock(thread, InterruptionType.ResourceAvailable);
+                Wake(thread);
             }
+        }
+    }
+
+    private void Wake(ThreadContext thread)
+    {
+        if (thread is { State: FrayThreadState.Blocked, PendingOperation: WaitBlocked wait })
+        {
+            thread.WakesAt = _clock.Now;
+            wait.Unblock(thread, InterruptionType.ResourceAvailable);
         }
     }
 

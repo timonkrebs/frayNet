@@ -13,6 +13,7 @@ public enum ResourceType
     Sleep,
     Thread,
     Task,
+    Callback,
 }
 
 /// <summary>Identifies the resource a thread is blocked on, for reports.</summary>

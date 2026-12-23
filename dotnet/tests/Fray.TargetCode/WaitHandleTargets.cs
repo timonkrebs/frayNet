@@ -742,11 +742,11 @@ public static class WaitHandleTargets
     /// <summary>Passes the event on as an argument, so that no field access gives other threads a turn.</summary>
     private static ThreadStart Bind(Action<EventWaitHandle> action, EventWaitHandle signal) => () => action(signal);
 
-    public static void WaitsForACancellationToo()
+    public static void WaitsForASlimSemaphoreToo()
     {
-        using var source = new CancellationTokenSource();
+        using var semaphore = new SemaphoreSlim(1);
         using var signal = new ManualResetEvent(false);
-        WaitHandle.WaitAny(new[] { signal, source.Token.WaitHandle });
+        WaitHandle.WaitAny(new[] { signal, semaphore.AvailableWaitHandle });
     }
 
     // -----------------------------------------------------------------

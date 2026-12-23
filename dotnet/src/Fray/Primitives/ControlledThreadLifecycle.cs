@@ -11,16 +11,18 @@ namespace Fray;
 /// </summary>
 internal static class ControlledThreadLifecycle
 {
+    /// <param name="body">
+    /// Must call its argument first, which waits until it is the turn of the thread.
+    /// </param>
     /// <param name="completed">
     /// Called when the thread is about to end; null if nobody can wait for that.
     /// </param>
     internal static void RunControlledBody(RunContext runContext, ThreadContext context,
-        ManualResetEventSlim started, Action body, Action? completed)
+        ManualResetEventSlim started, Action<Action> body, Action? completed)
     {
-        runContext.ThreadRun(context, started);
         try
         {
-            body();
+            body(() => runContext.ThreadRun(context, started));
         }
         catch (TargetTerminateException)
         {
@@ -41,6 +43,14 @@ internal static class ControlledThreadLifecycle
             runContext.ThreadCompleted(context);
         }
     }
+
+    internal static void RunControlledBody(RunContext runContext, ThreadContext context,
+        ManualResetEventSlim started, Action body, Action? completed) =>
+        RunControlledBody(runContext, context, started, waitForItsTurn =>
+        {
+            waitForItsTurn();
+            body();
+        }, completed);
 
     /// <summary>Lets the threads continue that wait in <see cref="Join"/>.</summary>
     internal static void Complete(RunContext runContext, object thread, Action markCompleted)

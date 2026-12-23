@@ -26,12 +26,10 @@ public class UncontrolledApiTests : IClassFixture<RewrittenAssemblyFixture>
 #if NET11_0_OR_GREATER
             "Unsupported System.Runtime.CompilerServices.AsyncHelpers: Await",
 #endif
-            "Unsupported System.Threading.CancellationToken: WaitHandle",
-            "Unsupported System.Threading.CancellationTokenSource: constructor",
             "Unsupported System.Threading.EventWaitHandle: constructor(bool, EventResetMode, string)",
             "Unsupported System.Threading.Monitor: Wait(object, int, bool)",
             "Unsupported System.Threading.Semaphore: constructor(int, int, string)",
-            "Unsupported System.Threading.SemaphoreSlim: Wait(TimeSpan)",
+            "Unsupported System.Threading.SemaphoreSlim: AvailableWaitHandle, Wait(TimeSpan)",
             "Unsupported System.Threading.Tasks.TaskFactory: StartNew",
             "Unsupported System.Threading.ThreadPool: QueueUserWorkItem, UnsafeQueueUserWorkItem",
             "Unsupported System.Threading.Timer: constructor",
@@ -45,8 +43,7 @@ public class UncontrolledApiTests : IClassFixture<RewrittenAssemblyFixture>
 #if NET9_0_OR_GREATER
             "NoSchedulingPoint System.Collections.Concurrent.ConcurrentDictionary/AlternateLookup: TryAdd",
 #endif
-            "NoSchedulingPoint System.Threading.CancellationToken: ThrowIfCancellationRequested",
-            "NoSchedulingPoint System.Threading.CancellationTokenSource: Cancel",
+            "NoSchedulingPoint System.Threading.CancellationToken: ThrowIfCancellationRequested()",
             "NoSchedulingPoint System.Threading.Interlocked: CompareExchange(ref T, T, T)",
             "NoSchedulingPoint System.Threading.Tasks.Task: Exception, IsCanceled, IsCompletedSuccessfully, " +
                 "IsFaulted, Status",

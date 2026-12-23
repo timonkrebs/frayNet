@@ -357,19 +357,17 @@ public class RewriterTests : IClassFixture<RewrittenAssemblyFixture>
     }
 
 #if NET9_0_OR_GREATER
-    [Fact]
-    public void WaitsForAListOfTasks()
+    [Theory]
+    [InlineData("WaitsForAList")]
+    [InlineData("WaitsForAListWithAToken")]
+    public void WaitsForAListOfTasks(string method)
     {
-        var result = FrayTestRunner.Run(TaskTarget("WaitsForAList"), new FrayConfiguration
+        var result = FrayTestRunner.Run(TaskTarget(method), new FrayConfiguration
         {
             Iterations = 200,
             Seed = 7,
         });
         Assert.True(result.BugFound == null, result.BugFound?.ToString());
-
-        // The token cannot end the wait, so this is better refused.
-        result = FrayTestRunner.Run(TaskTarget("WaitsForAListWithAToken"), new FrayConfiguration { Iterations = 1 });
-        Assert.IsType<NotSupportedException>(result.BugFound);
     }
 #endif
 
