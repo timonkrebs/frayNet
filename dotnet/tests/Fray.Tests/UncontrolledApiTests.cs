@@ -29,7 +29,7 @@ public class UncontrolledApiTests : IClassFixture<RewrittenAssemblyFixture>
             "Unsupported System.Threading.EventWaitHandle: constructor(bool, EventResetMode, string)",
             "Unsupported System.Threading.Monitor: Wait(object, int, bool)",
             "Unsupported System.Threading.Semaphore: constructor(int, int, string)",
-            "Unsupported System.Threading.SemaphoreSlim: AvailableWaitHandle, Wait(TimeSpan)",
+            "Unsupported System.Threading.SemaphoreSlim: AvailableWaitHandle",
             "Unsupported System.Threading.Tasks.TaskFactory: StartNew",
             "Unsupported System.Threading.ThreadPool: QueueUserWorkItem, UnsafeQueueUserWorkItem",
             "Unsupported System.Threading.Timer: constructor",

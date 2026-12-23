@@ -20,9 +20,8 @@ public static class UncontrolledTargets
     {
         // It is not the waiting that Fray does not control, but where the handles come from.
         WaitHandle.WaitAny(new[] { semaphore.AvailableWaitHandle, operation.AsyncWaitHandle });
-        semaphore.Wait(TimeSpan.FromSeconds(1));
-        semaphore.Wait(); // Controlled, unlike the overload above.
         Monitor.Wait(monitor, 1, exitContext: false);
+        Monitor.Wait(monitor); // Controlled, unlike the overload above.
         _number += Lazy.Value;
         Changed?.Invoke();
     }

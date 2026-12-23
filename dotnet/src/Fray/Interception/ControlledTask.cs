@@ -377,22 +377,11 @@ public static class ControlledTask
         }
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         EnsurePromiseEntry(completion.Task);
-        CompleteLater(runContext, completion.Task, milliseconds, () => completion.TrySetResult(),
-            () => completion.TrySetCanceled(cancellationToken), cancellationToken);
-        return completion.Task;
-    }
-
-    /// <summary>
-    /// Completes a promise once the time is up or the token is canceled, unless
-    /// somebody else does so before.
-    /// </summary>
-    internal static void CompleteLater(RunContext runContext, Task task, long milliseconds, Func<bool> timeOut,
-        Func<bool> cancel, CancellationToken cancellationToken)
-    {
         ModelTimer? timer = null;
-        var registration = cancellationToken.UnsafeRegister(_ =>
+        var cancellation = cancellationToken.UnsafeRegister(_ =>
         {
-            if (FrayRuntime.ControlledContext() == runContext && Complete(task, cancel))
+            if (FrayRuntime.ControlledContext() == runContext &&
+                Complete(completion.Task, () => completion.TrySetCanceled(cancellationToken)))
             {
                 timer?.Stop();
             }
@@ -401,13 +390,14 @@ public static class ControlledTask
         {
             timer = runContext.StartTimer(runContext.DeadlineFor(milliseconds), () =>
             {
-                registration.Unregister();
-                if (timeOut())
+                cancellation.Unregister();
+                if (completion.TrySetResult())
                 {
-                    HasCompleted(runContext, task);
+                    HasCompleted(runContext, completion.Task);
                 }
             });
         }
+        return completion.Task;
     }
 
     // -----------------------------------------------------------------
