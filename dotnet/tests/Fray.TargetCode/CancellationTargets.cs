@@ -170,6 +170,8 @@ public static class CancellationTargets
         });
         var canceler = new Thread(parent.Cancel);
         canceler.Start();
+        // The callback may be running afterwards.
+        Thread.Yield();
         linked.Dispose();
         Expect(steps is 0 or 2, "The callback is still running.");
         canceler.Join();
@@ -319,6 +321,18 @@ public static class CancellationTargets
         Expect(reused.IsCancellationRequested, "Not canceled.");
     }
 
+    /// <summary>Even if this happens just when its time is up.</summary>
+    public static void AResetSourceIsNotCanceled()
+    {
+        using var source = new CancellationTokenSource(10);
+        Thread.Sleep(10);
+        if (source.TryReset())
+        {
+            Thread.Sleep(10);
+            Expect(!source.IsCancellationRequested, "It has been reset.");
+        }
+    }
+
     public static void CallbacksRunElsewhere()
     {
         static async Task Run()
@@ -448,6 +462,11 @@ public static class CancellationTargets
     {
         using var source = new CancellationTokenSource(20);
         while (!source.IsCancellationRequested)
+        {
+        }
+        using var other = new CancellationTokenSource(20);
+        var token = other.Token;
+        while (!token.IsCancellationRequested)
         {
         }
         var delay = Task.Delay(20);
@@ -643,6 +662,14 @@ public static class CancellationTargets
         using var delayed = new CancellationTokenSource(10);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(delayed.Token);
         linked.Token.WaitHandle.WaitOne();
+
+        // Like code that is not rewritten.
+        using var canceledElsewhere = new CancellationTokenSource();
+        var handle = canceledElsewhere.Token.WaitHandle;
+        Expect(!handle.WaitOne(0), "Not canceled yet.");
+        typeof(CancellationTokenSource).GetMethod("Cancel", Type.EmptyTypes)!.Invoke(canceledElsewhere, null);
+        Expect(handle.WaitOne(0), "It is canceled.");
+
         source.Dispose();
         Throws<ObjectDisposedException>(() => _ = token.WaitHandle);
     }
@@ -761,6 +788,31 @@ public static class CancellationTargets
     // -----------------------------------------------------------------
     // Bugs
     // -----------------------------------------------------------------
+
+    public static void AssumesThatItIsAlreadyCanceled()
+    {
+        using var source = new CancellationTokenSource();
+        var token = source.Token;
+        var worker = new Thread(() => Expect(token.IsCancellationRequested, "Not canceled yet."));
+        worker.Start();
+        source.Cancel();
+        worker.Join();
+    }
+
+    /// <summary>The callback has done everything, but its thread still has to leave it.</summary>
+    public static void AssumesThatTheCallbackHasEnded()
+    {
+        using var source = new CancellationTokenSource();
+        var isDone = false;
+        var registration = source.Token.Register(() => isDone = true);
+        var canceler = new Thread(source.Cancel);
+        canceler.Start();
+        if (isDone)
+        {
+            Expect(registration.DisposeAsync().AsTask().IsCompleted, "The callback has not ended yet.");
+        }
+        canceler.Join();
+    }
 
     public static void AssumesThatTheCallbackHasRun()
     {

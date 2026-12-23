@@ -127,6 +127,22 @@ public static class LazyTargets
         thread.Join();
     }
 
+    /// <summary>A bug: the other thread still has to call the constructor.</summary>
+    public static void AssumesThatTheValueIsCreatedAtOnce()
+    {
+        var lazy = new Lazy<object>(OneWins);
+        var isAsking = false;
+        var thread = new Thread(() =>
+        {
+            var asked = lazy;
+            isAsking = true;
+            _ = asked.Value;
+        });
+        thread.Start();
+        Expect(!isAsking || lazy.IsValueCreated, "It has not been created yet.");
+        thread.Join();
+    }
+
     public static void AnotherThreadCreatesTheValue()
     {
         var lazy = new Lazy<int>(() => 1);
@@ -343,6 +359,27 @@ public static class LazyTargets
         var thread = new Thread(() => LazyInitializer.EnsureInitialized(ref holder.Value, holder.Factory.Create));
         thread.Start();
         Expect(holder.Factory.Calls == 0 || holder.Value != null, "It is not there yet.");
+        thread.Join();
+    }
+
+    /// <summary>A bug: somebody else can be faster, even though this thread has told them not to try anymore.</summary>
+    public static void AssumesThatNobodyElseInitializes()
+    {
+        var holder = new Holder();
+        var isTaken = false;
+        var thread = new Thread(() =>
+        {
+            if (isTaken)
+            {
+                LazyInitializer.EnsureInitialized(ref holder.Value, () => new object());
+            }
+        });
+        var own = holder;
+        Func<object> create = own.Factory.Create;
+        thread.Start();
+        isTaken = true;
+        LazyInitializer.EnsureInitialized(ref own.Value, create);
+        Expect(holder.Factory.Calls == 1, "Somebody else was faster.");
         thread.Join();
     }
 

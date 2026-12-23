@@ -164,11 +164,13 @@ public static class SemaphoreTargets
         using var source = new CancellationTokenSource();
         var first = semaphore.WaitAsync();
         Expect(!semaphore.Wait(0) && !semaphore.Wait(10), "Got a permit.");
-        var releaser = new Thread(() => semaphore.Release(2));
-        releaser.Start();
-        semaphore.Wait();
+        var blocked = new Thread(semaphore.Wait);
+        blocked.Start();
+        Thread.Sleep(10);
+        semaphore.Release();
         Expect(first.Wait(60_000), "The first one was passed over.");
-        releaser.Join();
+        semaphore.Release();
+        blocked.Join();
 
         var second = semaphore.WaitAsync();
         source.CancelAfter(10);
@@ -185,6 +187,34 @@ public static class SemaphoreTargets
         Expect(canceled?.CancellationToken == source.Token, "Not canceled, or by somebody else.");
         semaphore.Release();
         second.Wait();
+    }
+
+    public static void AThreadThatIsAlreadyBlockedComesFirst(Predicate<Thread> isBlocked)
+    {
+        using var semaphore = new SemaphoreSlim(0);
+        var blocked = new Thread(semaphore.Wait);
+        blocked.Start();
+        do
+        {
+            Thread.Sleep(10);
+        }
+        while (!isBlocked(blocked));
+        var second = semaphore.WaitAsync();
+        semaphore.Release();
+        Expect(blocked.Join(60_000) && !second.IsCompleted, "The first one was passed over.");
+        semaphore.Release();
+        second.Wait();
+    }
+
+    public static void AReleaseDoesNotRunContinuations()
+    {
+        using var semaphore = new SemaphoreSlim(0);
+        using var isReleased = new ManualResetEventSlim();
+        var continuation = semaphore.WaitAsync()
+            .ContinueWith(_ => isReleased.Wait(), TaskContinuationOptions.ExecuteSynchronously);
+        semaphore.Release();
+        isReleased.Set();
+        continuation.Wait();
     }
 
     // -----------------------------------------------------------------

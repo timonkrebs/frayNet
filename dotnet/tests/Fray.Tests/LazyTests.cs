@@ -46,8 +46,10 @@ public class LazyTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("AssumesThatOnlyOneThreadCreatesTheValue", "Created twice.")]
     [InlineData("SharesWhatIsNotThreadSafe", "ValueFactory attempted to access the Value property")]
     [InlineData("AssumesThatTheValueIsThere", "It is not there yet.")]
+    [InlineData("AssumesThatTheValueIsCreatedAtOnce", "It has not been created yet.")]
     [InlineData("AssumesThatOnlyOneThreadInitializes", "Created twice.")]
     [InlineData("AssumesThatItIsInitialized", "It is not there yet.")]
+    [InlineData("AssumesThatNobodyElseInitializes", "Somebody else was faster.")]
     public void FindsBugs(string method, string message) =>
         Assert.Contains(message, Explore(Target<Action>(method)).BugFound?.Message);
 

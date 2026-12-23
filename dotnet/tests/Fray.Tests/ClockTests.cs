@@ -22,6 +22,7 @@ public class ClockTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("LongSemaphoreWait")]
     [InlineData("LongMonitorWait")]
     [InlineData("LongLockWait")]
+    [InlineData("LongWaitDuringForgottenDelays")]
     [InlineData("LongJoin")]
     [InlineData("LongTaskWait")]
     [InlineData("ZeroTimeoutsDoNotWait")]
@@ -42,9 +43,12 @@ public class ClockTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("PollsAnEvent")]
     [InlineData("PollsAnEventByWaiting")]
     [InlineData("PollsASemaphore")]
+    [InlineData("PollsASemaphoreAsynchronously")]
+    [InlineData("PollsALazyValue")]
     [InlineData("PollsALock")]
     [InlineData("PollsAThread")]
     [InlineData("PollsAFieldAndYields")]
+    [InlineData("PollsAnArrayAndSleepsForNoTime")]
     public void PollingLetsTimePass(string method)
     {
         foreach (var scheduler in new[] { SchedulerKind.Random, SchedulerKind.Pos })
@@ -55,6 +59,35 @@ public class ClockTests : IClassFixture<RewrittenAssemblyFixture>
         }
 
         WithoutFray.Run(Target(method));
+    }
+
+    [Fact]
+    public void AFailureEndsWhoeverWaitsForATimeout()
+    {
+        var result = FrayTestRunner.Run(Target("FailsWhileOthersPoll"), new FrayConfiguration
+        {
+            Iterations = 300,
+            Seed = 42,
+            ExploreMode = true,
+        });
+
+        Assert.Equal("Always fails.", result.BugFound?.Message);
+        Assert.Equal(300, result.Iterations);
+    }
+
+    [Fact]
+    public void ALoopWithATimeoutAheadIsNotAFinding()
+    {
+        var result = FrayTestRunner.Run(Target("SpinsUntilADelayIsOver"), new FrayConfiguration
+        {
+            Iterations = 3,
+            Seed = 42,
+            MaxScheduledSteps = 1_000,
+            ReportLivelocks = true,
+        });
+
+        Assert.True(result.BugFound == null, result.ErrorReport);
+        Assert.Equal(3, result.AbortedIterations);
     }
 
     [Theory]

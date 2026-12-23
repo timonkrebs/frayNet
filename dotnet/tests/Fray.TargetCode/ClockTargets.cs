@@ -39,6 +39,24 @@ public static class ClockTargets
         });
     }
 
+    /// <summary>The time does not pass any faster because of delays that nobody waits for.</summary>
+    public static void LongWaitDuringForgottenDelays()
+    {
+        using var isDone = new ManualResetEventSlim();
+        var worker = new Thread(() =>
+        {
+            for (var i = 0; i < 30; i++)
+            {
+                _ = Task.Delay(400);
+                Thread.Sleep(10);
+            }
+            isDone.Set();
+        });
+        worker.Start();
+        Expect(isDone.Wait(5_000), "Gave up.");
+        worker.Join();
+    }
+
     public static void LongLockWait()
     {
         var gate = new object();
@@ -109,6 +127,22 @@ public static class ClockTargets
             }
         });
 
+    public static void PollsASemaphoreAsynchronously() =>
+        WhileAnotherThreadSleeps(new SemaphoreSlim(0), s => s.Release(), s =>
+        {
+            while (!s.WaitAsync(0).Result)
+            {
+            }
+        });
+
+    public static void PollsALazyValue() =>
+        WhileAnotherThreadSleeps(new Lazy<int>(() => 1), lazy => _ = lazy.Value, lazy =>
+        {
+            while (!lazy.IsValueCreated)
+            {
+            }
+        });
+
     public static void PollsALock() =>
         WhileAnotherThreadSleeps(new object(), Monitor.Exit, gate =>
         {
@@ -136,6 +170,51 @@ public static class ClockTargets
                 Thread.Yield();
             }
         });
+    }
+
+    /// <summary>Whoever reads from an array does not give the others a turn, but whoever sleeps does.</summary>
+    public static void PollsAnArrayAndSleepsForNoTime()
+    {
+        static void End(object? state) => ((bool[])state!)[0] = true;
+
+        var isDone = new bool[1];
+        var other = new Thread(End);
+        other.Start(isDone);
+        while (!isDone[0])
+        {
+            Thread.Sleep(0);
+        }
+        other.Join();
+    }
+
+    /// <summary>A loop that only looks at a field lets no time pass, but there is something that will end it.</summary>
+    public static void SpinsUntilADelayIsOver()
+    {
+        var isOver = false;
+        Task.Delay(10).ContinueWith(_ => isOver = true);
+        while (!isOver)
+        {
+        }
+    }
+
+    /// <summary>Always fails, while timers are running and other threads wait for them.</summary>
+    public static void FailsWhileOthersPoll()
+    {
+        for (var i = 0; i < 3; i++)
+        {
+            var source = new CancellationTokenSource(2 + i);
+            source.Token.Register(() => Thread.Yield());
+            var delay = Task.Delay(2 + i);
+            delay.ContinueWith(_ => Thread.Yield());
+            new Thread(() =>
+            {
+                while (!delay.IsCompleted || !source.IsCancellationRequested)
+                {
+                }
+            }).Start();
+        }
+        Thread.Yield();
+        Expect(false, "Always fails.");
     }
 
     // Two threads that wake up at nearly the same time may do so in any order.

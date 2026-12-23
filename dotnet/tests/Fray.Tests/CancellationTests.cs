@@ -30,6 +30,7 @@ public class CancellationTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("LinkedSources")]
     [InlineData("SourcesCancelThemselves")]
     [InlineData("SourcesKeepGoing")]
+    [InlineData("AResetSourceIsNotCanceled")]
     [InlineData("CallbacksRunElsewhere")]
     [InlineData("RejectsWhatDotNetRejects")]
     [InlineData("LoopsEndOnceCanceled")]
@@ -53,6 +54,8 @@ public class CancellationTests : IClassFixture<RewrittenAssemblyFixture>
     }
 
     [Theory]
+    [InlineData("AssumesThatItIsAlreadyCanceled", "Not canceled yet.")]
+    [InlineData("AssumesThatTheCallbackHasEnded", "The callback has not ended yet.")]
     [InlineData("AssumesThatTheCallbackHasRun", "The callback has not run yet.")]
     [InlineData("AssumesThatCancelAsyncWaits", "The callback has not run yet.")]
     [InlineData("AssumesThatUnregisteringWaits", "The callback is still running.")]

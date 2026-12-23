@@ -24,6 +24,7 @@ public class SemaphoreTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("EveryKindOfWaitGetsAPermit")]
     [InlineData("EveryKindOfWaitTimesOut")]
     [InlineData("AThreadWaitsBehindTheOthers")]
+    [InlineData("AReleaseDoesNotRunContinuations")]
     [InlineData("WaitsEndOnceCanceled")]
     [InlineData("ACanceledTokenTakesNoPermit")]
     [InlineData("APermitIsNeverLost")]
@@ -35,6 +36,19 @@ public class SemaphoreTests : IClassFixture<RewrittenAssemblyFixture>
         Assert.Equal(0, result.AbortedIterations);
 
         WithoutFray.Run(Target(method));
+    }
+
+    [Fact]
+    public void AThreadThatIsAlreadyBlockedComesFirst()
+    {
+        var target = _fixture.Assembly.GetType("Fray.TargetCode.SemaphoreTargets")!
+            .GetMethod(nameof(AThreadThatIsAlreadyBlockedComesFirst))!.CreateDelegate<Action<Predicate<Thread>>>();
+        void Run() => target(thread => thread.ThreadState.HasFlag(ThreadState.WaitSleepJoin));
+
+        var result = Explore(Run);
+        Assert.True(result.BugFound == null, result.ErrorReport);
+
+        WithoutFray.Run(Run);
     }
 
     [Theory]

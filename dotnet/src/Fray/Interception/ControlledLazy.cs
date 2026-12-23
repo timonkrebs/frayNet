@@ -112,7 +112,7 @@ public static class ControlledLazy
         {
             // Fray may have ended the thread while it created the value. .NET keeps
             // the exception, but the next iteration may use the same object.
-            if (runContext.IsWindingDown && !entry.Current.IsValueCreated)
+            if (runContext.IsWindingDown)
             {
                 entry.Reset();
             }
