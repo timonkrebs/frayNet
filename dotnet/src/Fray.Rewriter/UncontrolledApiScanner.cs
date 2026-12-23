@@ -224,7 +224,7 @@ internal sealed class UncontrolledApiScanner
             return;
         }
         var member = MemberName(target);
-        if (!IsConcurrencyType(type) || !Matters(type, member, target, method))
+        if (!IsConcurrencyType(type) || !Matters(type, member, target))
         {
             return;
         }
@@ -241,7 +241,7 @@ internal sealed class UncontrolledApiScanner
             (type.Contains("Async") || type.Contains("Await"))) ||
         OtherConcurrencyTypes.Contains(type);
 
-    private static bool Matters(string type, string member, MethodReference target, MethodDefinition caller)
+    private static bool Matters(string type, string member, MethodReference target)
     {
         if (target.Name is "set_SafeWaitHandle" or "set_Handle")
         {
@@ -258,23 +258,17 @@ internal sealed class UncontrolledApiScanner
         {
             return false;
         }
-        if (member == ".ctor")
+        return member != ".ctor" || type switch
         {
-            return type switch
-            {
-                // These start something by themselves.
-                Threading + "Timer" => true,
-                Threading + "CancellationTokenSource" => target.Parameters.Count > 0,
-                // Fray only knows the handles that it creates. An event or a
-                // semaphore with a name belongs to all processes.
-                Threading + "Mutex" or Threading + "EventWaitHandle" or Threading + "AutoResetEvent" or
-                    Threading + "ManualResetEvent" or Threading + "Semaphore" => true,
-                _ => false,
-            };
-        }
-        // The compiler makes every event thread-safe in this way.
-        return !(type == Threading + "Interlocked" && (caller.IsAddOn || caller.IsRemoveOn) &&
-            caller.CustomAttributes.Any(a => a.AttributeType.Name == "CompilerGeneratedAttribute"));
+            // These start something by themselves.
+            Threading + "Timer" => true,
+            Threading + "CancellationTokenSource" => target.Parameters.Count > 0,
+            // Fray only knows the handles that it creates. An event or a
+            // semaphore with a name belongs to all processes.
+            Threading + "Mutex" or Threading + "EventWaitHandle" or Threading + "AutoResetEvent" or
+                Threading + "ManualResetEvent" or Threading + "Semaphore" => true,
+            _ => false,
+        };
     }
 
     /// <summary>The suspension of an async method, already redirected to Fray.</summary>

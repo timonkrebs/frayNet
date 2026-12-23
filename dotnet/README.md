@@ -230,10 +230,12 @@ scheduling points around memory accesses:
   Task → model join), and `ValueTask<T>.Result` becomes a model join with
   ValueTask exception semantics. Uncontrolled code keeps the allocation-free
   fast path
-- `Interlocked.*` becomes `ControlledInterlocked`; `SemaphoreSlim`
-  (`Wait`/`WaitAsync`/`Release`/`CurrentCount`) and `ManualResetEventSlim`
-  (`Wait`/`Set`/`Reset`/`IsSet`) become model operations; an `async void`
-  suspension is rejected loudly instead of escaping to the thread pool
+- `Interlocked` becomes `ControlledInterlocked`, with every overload of .NET 8 and 10,
+  such as those for `bool` and enums. That includes subscriptions to an event, which
+  the compiler implements with `CompareExchange`
+- `SemaphoreSlim` (`Wait`/`WaitAsync`/`Release`/`CurrentCount`) and
+  `ManualResetEventSlim` (`Wait`/`Set`/`Reset`/`IsSet`) become model operations; an
+  `async void` suspension is rejected loudly instead of escaping to the thread pool
 - `Mutex`, `AutoResetEvent`, `ManualResetEvent`, `EventWaitHandle` and `Semaphore`
   become model operations as well, together with `WaitAny`, `WaitAll` and
   `SignalAndWait`. A mutex with a name is shared within the test, but not with

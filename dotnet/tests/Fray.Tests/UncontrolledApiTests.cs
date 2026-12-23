@@ -45,7 +45,9 @@ public class UncontrolledApiTests : IClassFixture<RewrittenAssemblyFixture>
             "NoSchedulingPoint System.Collections.Concurrent.ConcurrentDictionary/AlternateLookup: TryAdd",
 #endif
             "NoSchedulingPoint System.Threading.CancellationToken: ThrowIfCancellationRequested()",
-            "NoSchedulingPoint System.Threading.Interlocked: CompareExchange(ref T, T, T)",
+#if NET11_0_OR_GREATER
+            "NoSchedulingPoint System.Threading.Interlocked: Or(ref T, T)",
+#endif
             "NoSchedulingPoint System.Threading.Tasks.Task: Exception, IsCanceled, IsCompletedSuccessfully, " +
                 "IsFaulted, Status",
             "NoSchedulingPoint System.Threading.Tasks.ValueTask: IsCompletedSuccessfully",
@@ -64,8 +66,6 @@ public class UncontrolledApiTests : IClassFixture<RewrittenAssemblyFixture>
         Assert.Matches(@"ElsewhereTargets\.cs\(\d+\)$", threadPool.Location);
         Assert.Equal("ElsewhereTargets.SignalAfter", threadPool.Caller);
         Assert.Equal(3, threadPool.Count);
-        // Not counting the event, which the compiler implements in the same way.
-        Assert.Equal(1, Find("System.Threading.Interlocked").Count);
     }
 
     [Fact]

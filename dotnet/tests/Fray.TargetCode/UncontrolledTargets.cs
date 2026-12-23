@@ -11,10 +11,6 @@ public static class UncontrolledTargets
 {
     private static readonly ReaderWriterLock Writing = new();
     private static int _number;
-    private static string? _text;
-
-    // The compiler makes events thread-safe with Interlocked: not worth a report.
-    public static event Action? Changed;
 
     public static void BlocksForReal(IAsyncResult operation, SemaphoreSlim semaphore, object monitor)
     {
@@ -23,7 +19,6 @@ public static class UncontrolledTargets
         Monitor.Wait(monitor, 1, exitContext: false);
         Monitor.Wait(monitor); // Controlled, unlike the overload above.
         Writing.AcquireWriterLock(1);
-        Changed?.Invoke();
     }
 
     public static void BelongsToOthers()
@@ -67,6 +62,8 @@ public static class UncontrolledTargets
     /// <summary>The runtime suspends such a method by itself, without a state machine.</summary>
     [RuntimeAsyncMethodGeneration(true)]
     public static async Task AwaitsWithinTheRuntime() => await Task.Run(() => { });
+
+    public static int CombinesFlagsOfAnyType() => Interlocked.Or<int>(ref _number, 1);
 #endif
 
     [MethodImpl(MethodImplOptions.Synchronized)]
@@ -78,7 +75,6 @@ public static class UncontrolledTargets
         token.ThrowIfCancellationRequested(); // Controlled, unlike a delegate that calls it.
         Action check = token.ThrowIfCancellationRequested;
         check();
-        Interlocked.CompareExchange(ref _text, "", null);
         Interlocked.Increment(ref _number); // Controlled.
         return Volatile.Read(ref _number);
     }
