@@ -30,6 +30,7 @@ public class SemaphoreTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("ACanceledTokenTakesNoPermit")]
     [InlineData("APermitIsNeverLost")]
     [InlineData("RejectsWhatDotNetRejects")]
+    [InlineData("TheLongestTimeSpanIsTooLong")]
     public void BehavesLikeInDotNet(string method)
     {
         var result = Explore(Target(method));

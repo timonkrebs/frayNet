@@ -314,10 +314,13 @@ public static class SemaphoreTargets
     public static void RejectsWhatDotNetRejects()
     {
         using var semaphore = new SemaphoreSlim(0, 2);
+#if !NET10_0
+        // Only .NET 10 does not check the timeout in these two.
         Throws<ArgumentOutOfRangeException>(() => semaphore.Wait(-2));
+        Throws<ArgumentOutOfRangeException>(() => _ = semaphore.WaitAsync(-2));
+#endif
         Throws<ArgumentOutOfRangeException>(() => semaphore.Wait(-2, new CancellationToken(true)));
         Throws<ArgumentOutOfRangeException>(() => semaphore.Wait(TimeSpan.FromMilliseconds(-2)));
-        Throws<ArgumentOutOfRangeException>(() => _ = semaphore.WaitAsync(-2));
         Throws<ArgumentOutOfRangeException>(() => _ = semaphore.WaitAsync(TimeSpan.FromMilliseconds(-2)));
         Throws<ArgumentOutOfRangeException>(() => semaphore.Release(0));
         Throws<ArgumentOutOfRangeException>(() => semaphore.Release(-1));
@@ -338,6 +341,22 @@ public static class SemaphoreTargets
         Throws<ObjectDisposedException>(() => _ = semaphore.WaitAsync(TimeSpan.Zero));
         Throws<ObjectDisposedException>(() => semaphore.Release());
         Expect(semaphore.CurrentCount == 2, $"{semaphore.CurrentCount} permits.");
+    }
+
+    /// <summary>Not an infinite timeout: .NET 8 always rejects it, newer versions once an asynchronous wait is necessary.</summary>
+    public static void TheLongestTimeSpanIsTooLong()
+    {
+        using var semaphore = new SemaphoreSlim(2);
+        async Task<bool> WaitAsync() => await semaphore.WaitAsync(TimeSpan.MaxValue);
+#if NET10_0_OR_GREATER
+        Expect(semaphore.Wait(TimeSpan.MaxValue) && WaitAsync().Result, "There was a permit.");
+#else
+        Throws<ArgumentOutOfRangeException>(() => semaphore.Wait(TimeSpan.MaxValue));
+        semaphore.Wait();
+        semaphore.Wait();
+#endif
+        Expect(FailureOf(WaitAsync()).Result is ArgumentOutOfRangeException { ParamName: "timeout" }, "It waits.");
+        Expect(semaphore.Release() == 0, "There was a permit left.");
     }
 
     /// <summary>A bug: the first worker fails and keeps its permit.</summary>

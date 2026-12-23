@@ -164,6 +164,11 @@ public static class ControlledSemaphoreSlim
         {
             return Task.FromResult(runContext.Polled(model.TryTake()));
         }
+        if (milliseconds >= uint.MaxValue)
+        {
+            // Like .NET 10, which only notices it now. Older versions have already rejected it.
+            return Task.FromException<bool>(new ArgumentOutOfRangeException("timeout"));
+        }
         var wait = new AsyncWait();
         model.AsyncWaits.Add(wait);
         if (milliseconds == Timeout.Infinite && !cancellationToken.CanBeCanceled)
