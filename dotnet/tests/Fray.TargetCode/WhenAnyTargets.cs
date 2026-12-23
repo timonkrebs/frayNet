@@ -60,8 +60,9 @@ public static class WhenAnyTargets
         })
         {
             var task = Task.Run(() => 42);
-            Expect(way(new Task[] { never, task, never, task }) == 1, "Wrong index.");
-            Expect(way(new Task[] { never, never, Task.CompletedTask }) == 2, "Wrong index of a completed one.");
+            Expect(way(new Task[] { never, task, never }) == 1, "Wrong index.");
+            // Only now: if it completes while .NET looks through the list, it may be the second one.
+            Expect(way(new Task[] { never, never, task, task }) == 2, "Wrong index of a completed one.");
         }
     }
 

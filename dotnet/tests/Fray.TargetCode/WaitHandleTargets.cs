@@ -153,7 +153,7 @@ public static class WaitHandleTargets
             mutexes[0].WaitOne();
             mutexes[2].WaitOne();
             taken.Set();
-            Thread.Sleep(600); // Long enough for the other thread to wait.
+            Thread.Sleep(1_500); // Long enough for the other thread to wait.
         });
         owner.Start();
         taken.WaitOne();
@@ -565,34 +565,32 @@ public static class WaitHandleTargets
             // It does not matter whether there is a reason to wait.
             Thread.CurrentThread.Interrupt();
             Throws<ThreadInterruptedException>(() => set.WaitOne(0));
-            Expect(set.WaitOne(0), "Took the event nevertheless.");
             Thread.CurrentThread.Interrupt();
             Throws<ThreadInterruptedException>(() => WaitHandle.SignalAndWait(signal, never));
-            Expect(!signal.WaitOne(0), "Signaled the event nevertheless.");
         });
         thread.Start();
         thread.Interrupt();
         thread.Join();
+        // Not in the thread itself: after an interrupt, it can overlook a signal up to .NET 10.
+        Expect(set.WaitOne(0), "Took the event nevertheless.");
+        Expect(!signal.WaitOne(0), "Signaled the event nevertheless.");
     }
 
     /// <summary>Whoever takes the signal is interrupted later.</summary>
     public static void AnInterruptDoesNotLoseTheSignal()
     {
         using var signal = new AutoResetEvent(false);
-        var thread = new Thread(() =>
+        var hasSignal = false;
+        var thread = new Thread(() => Throws<ThreadInterruptedException>(() =>
         {
-            var hasSignal = false;
-            Throws<ThreadInterruptedException>(() =>
-            {
-                hasSignal = signal.WaitOne();
-                Thread.Sleep(Timeout.Infinite);
-            });
-            Expect(hasSignal != signal.WaitOne(0), hasSignal ? "It is still signaled." : "The signal is lost.");
-        });
+            hasSignal = signal.WaitOne();
+            Thread.Sleep(Timeout.Infinite);
+        }));
         thread.Start();
         signal.Set();
         thread.Interrupt();
         thread.Join();
+        Expect(hasSignal != signal.WaitOne(0), hasSignal ? "It is still signaled." : "The signal is lost.");
     }
 
     // -----------------------------------------------------------------
