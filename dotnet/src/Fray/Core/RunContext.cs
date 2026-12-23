@@ -27,6 +27,7 @@ public sealed class RunContext
 {
     private readonly List<ThreadContext> _registeredThreads = new();
     private readonly List<ThreadContext> _enabledBuffer = new();
+    private readonly HashSet<Thread> _interruptedBeforeStart = new();
 
     private readonly ConditionalWeakTable<object, LockContext> _lockManager = new();
     private readonly ConditionalWeakTable<object, SignalContext> _signalManager = new();
@@ -244,6 +245,7 @@ public sealed class RunContext
         var context = new ThreadContext(this, thread, name, _registeredThreads.Count, parentIndex)
         {
             WakesAt = _clock.Now,
+            InterruptSignaled = _interruptedBeforeStart.Remove(thread),
         };
         _registeredThreads.Add(context);
         return context;
@@ -282,16 +284,27 @@ public sealed class RunContext
         }
     }
 
-    public void ThreadInterrupt(ThreadContext target)
+    /// <summary>
+    /// Wakes the thread, or lets it fail as soon as it has to wait. It may not
+    /// even have been started.
+    /// </summary>
+    internal void Interrupt(Thread thread)
     {
-        target.InterruptSignaled = true;
-        if (target.State == FrayThreadState.Running)
+        if (_registeredThreads.Find(context => context.Thread == thread) is { } target)
         {
-            return;
+            target.InterruptSignaled = true;
+            if (target.State != FrayThreadState.Running && target.PendingOperation is BlockedOperation blocked)
+            {
+                blocked.Unblock(target, InterruptionType.Interrupt);
+            }
         }
-        if (target.PendingOperation is BlockedOperation blocked)
+        else if (thread.ThreadState.HasFlag(ThreadState.Unstarted))
         {
-            blocked.Unblock(target, InterruptionType.Interrupt);
+            _interruptedBeforeStart.Add(thread);
+        }
+        else
+        {
+            thread.Interrupt();
         }
     }
 

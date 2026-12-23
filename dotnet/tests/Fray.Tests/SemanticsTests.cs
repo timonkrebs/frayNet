@@ -443,6 +443,32 @@ public class SemanticsTests
         Assert.True(result.BugFound == null, result.ErrorReport);
     }
 
+    [Fact]
+    public void InterruptBeforeTheStartStaysPending()
+    {
+        var result = FrayTestRunner.Run(() =>
+        {
+            var caught = false;
+            var t = new FrayThread(() =>
+            {
+                try
+                {
+                    FrayThread.Sleep(1);
+                }
+                catch (ThreadInterruptedException)
+                {
+                    caught = true;
+                }
+            });
+            t.Interrupt();
+            t.Start();
+            t.Join();
+            Assert.True(caught);
+        }, new FrayConfiguration { Iterations = 20, Seed = 23 });
+
+        Assert.True(result.BugFound == null, result.ErrorReport);
+    }
+
     // -----------------------------------------------------------------
     // Semaphore permits
     // -----------------------------------------------------------------

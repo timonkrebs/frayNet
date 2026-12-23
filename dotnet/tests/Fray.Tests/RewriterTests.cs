@@ -509,6 +509,17 @@ public class RewriterTests : IClassFixture<RewrittenAssemblyFixture>
         Assert.True(result.BugFound == null, result.ErrorReport);
     }
 
+    /// <summary>Also the main thread, one of the pool, and one that has not been started yet.</summary>
+    [Fact]
+    public void InterruptReachesEveryThread()
+    {
+        var target = Target("Fray.TargetCode.HardeningTargets", "InterruptReachesEveryThread");
+        var result = FrayTestRunner.Run(target, new FrayConfiguration { Iterations = 200, Seed = 11 });
+        Assert.True(result.BugFound == null, result.ErrorReport);
+
+        WithoutFray.Run(target);
+    }
+
     [Fact]
     public void PlainTimedJoinTimesOutDeterministically()
     {

@@ -78,12 +78,12 @@ public sealed class FrayThread
     public void Interrupt()
     {
         var runContext = FrayRuntime.ControlledContext();
-        if (runContext == null || !ReferenceEquals(runContext, _runContext))
+        if (runContext == null)
         {
             _thread.Interrupt();
             return;
         }
-        runContext.ThreadInterrupt(_context!);
+        runContext.Interrupt(_thread);
     }
 
     /// <summary>Controlled <see cref="Thread.Sleep(int)"/>: a timed block under Fray.</summary>

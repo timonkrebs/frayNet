@@ -128,13 +128,12 @@ public static class ControlledThread
     public static void Interrupt(Thread thread)
     {
         var runContext = FrayRuntime.ControlledContext();
-        if (runContext != null && Entries.TryGetValue(thread, out var entry) &&
-            ReferenceEquals(entry.RunContext, runContext))
+        if (runContext == null)
         {
-            runContext.ThreadInterrupt(entry.Context!);
+            thread.Interrupt();
             return;
         }
-        thread.Interrupt();
+        runContext.Interrupt(thread);
     }
 
     public static void Sleep(int millisecondsTimeout)

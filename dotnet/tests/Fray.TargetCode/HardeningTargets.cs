@@ -1,3 +1,5 @@
+using static Fray.TargetCode.Check;
+
 namespace Fray.TargetCode;
 
 /// <summary>
@@ -165,6 +167,41 @@ public static class HardeningTargets
         {
             throw new InvalidOperationException("Interrupt did not wake the lock statement.");
         }
+    }
+
+    public static void InterruptReachesEveryThread()
+    {
+        using var never = new ManualResetEventSlim();
+        using var isRunning = new ManualResetEventSlim();
+
+        var main = Thread.CurrentThread;
+        main.Interrupt();
+        Throws<ThreadInterruptedException>(() => Thread.Sleep(1));
+        var other = new Thread(main.Interrupt);
+        other.Start();
+        Throws<ThreadInterruptedException>(never.Wait);
+        other.Join();
+
+        Thread? ofThePool = null;
+        var task = Task.Run(() =>
+        {
+            ofThePool = Thread.CurrentThread;
+            isRunning.Set();
+            Throws<ThreadInterruptedException>(never.Wait);
+        });
+        isRunning.Wait();
+        ofThePool!.Interrupt();
+        task.Wait();
+
+        var notStarted = new Thread(() =>
+        {
+            Throws<ThreadInterruptedException>(never.Wait);
+            Thread.Sleep(1);
+        });
+        notStarted.Interrupt();
+        notStarted.Start();
+        notStarted.Join();
+        notStarted.Interrupt();
     }
 
     public static void TimedJoinTimesOutThenSucceeds()
