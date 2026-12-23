@@ -186,6 +186,31 @@ public sealed class RedirectionTests : IDisposable
             Assert.Throws<RewriteException>(UncontrolledMembers).Message);
     }
 
+    /// <summary>
+    /// The tool has two builds of Fray, for assemblies without one next to them. The one
+    /// for .NET 10 replaces more, but .NET 8 could not load an assembly that refers to it.
+    /// </summary>
+    [Theory]
+#if !NET9_0_OR_GREATER // The tests for newer versions only have the other build.
+    [InlineData(8, "Thread", "Join")]
+#endif
+    [InlineData(10, "Lock", "Enter")]
+    public void UsesTheReplacementsForTheVersionOfTheAssembly(int version, string type, string method)
+    {
+        var result = Rewrite((module, il) =>
+        {
+            var runtime = new AssemblyNameReference("System.Runtime", new Version(version, 0));
+            module.AssemblyReferences.Add(runtime);
+            il.Emit(OpCodes.Ldnull);
+            il.Emit(OpCodes.Callvirt, new MethodReference(method, module.TypeSystem.Void,
+                new TypeReference("System.Threading", type, module, runtime)) { HasThis = true });
+        });
+
+        Assert.Equal($"Fray.Interception.Controlled{type}", CallsOf(result).Single().DeclaringType.FullName);
+        using var assembly = AssemblyDefinition.ReadAssembly(result);
+        Assert.DoesNotContain(assembly.MainModule.AssemblyReferences, reference => reference.Version.Major > version);
+    }
+
     /// <summary>Creates an assembly with a single method and rewrites it.</summary>
     private string Rewrite(Action<ModuleDefinition, ILProcessor> writeBody)
     {

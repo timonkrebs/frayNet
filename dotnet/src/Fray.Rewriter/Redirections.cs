@@ -19,12 +19,21 @@ internal sealed class Redirections : IDisposable
     private readonly Dictionary<string, MethodDefinition> _replacements = new();
     private readonly HashSet<string> _replacedTypes = new();
 
-    /// <summary>The replacements for the assembly at <paramref name="path"/>.</summary>
+    /// <summary>The replacements for <paramref name="assembly"/>, which was read from <paramref name="path"/>.</summary>
     /// <exception cref="RewriteException">The Fray.dll next to it is from another version.</exception>
-    public static Redirections For(string path)
+    public static Redirections For(AssemblyDefinition assembly, string path)
     {
         var used = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!, $"{FrayName}.dll");
-        return new Redirections(AssemblyFile.Read(File.Exists(used) ? used : typeof(FrayRuntime).Assembly.Location));
+        return new Redirections(AssemblyFile.Read(File.Exists(used) ? used : BuildFor(assembly)));
+    }
+
+    /// <summary>The tool brings a build of Fray for .NET 8 along, and one for .NET 10 that replaces more.</summary>
+    private static string BuildFor(AssemblyDefinition assembly)
+    {
+        var own = typeof(FrayRuntime).Assembly.Location;
+        var needsNet10 = assembly.MainModule.AssemblyReferences
+            .Any(reference => reference.Name == "System.Runtime" && reference.Version.Major >= 10);
+        return needsNet10 ? Path.Combine(Path.GetDirectoryName(own)!, "net10.0", Path.GetFileName(own)) : own;
     }
 
     private Redirections(AssemblyDefinition fray)

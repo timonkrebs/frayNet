@@ -57,7 +57,7 @@ public static class AssemblyRewriter
         using var assembly = AssemblyFile.Read(options.InputPath);
         RequireRewritable(assembly, options.InputPath);
 
-        using var redirections = Redirections.For(options.InputPath);
+        using var redirections = Redirections.For(assembly, options.InputPath);
         var alreadyRewritten = IsRewritten(assembly);
         var (redirected, instrumented) = alreadyRewritten
             ? (0, 0)

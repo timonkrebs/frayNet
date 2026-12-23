@@ -20,6 +20,11 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Fray\Fray.csproj" />
+    <!-- Replaces more: only read, never run. See Redirections. -->
+    <ProjectReference Include="..\Fray\Fray.csproj" SetTargetFramework="TargetFramework=net10.0"
+                      ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true"
+                      OutputItemType="None" CopyToOutputDirectory="PreserveNewest"
+                      TargetPath="net10.0\Fray.dll" />
   </ItemGroup>
 
 </Project>
