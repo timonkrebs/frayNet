@@ -152,7 +152,7 @@ They appear as warnings of the build:
 
 | Warning | Meaning |
 | ------- | ------- |
-| `FRAY001` | Blocks for real or runs code on other threads, such as `Timer`, `Parallel` or `ThreadPool.QueueUserWorkItem`. Tests that use it can hang, fail for no reason or miss bugs. |
+| `FRAY001` | Blocks for real or runs code on other threads, such as `Timer`, `Parallel` or `Task.WhenAny`. Tests that use it can hang, fail for no reason or miss bugs. |
 | `FRAY002` | Works, but Fray does not switch threads there, such as `ConcurrentDictionary` or `Volatile`. Bugs around it can be missed, and a loop that waits for a change can hang. |
 | `FRAY003` | One of your assemblies is used but has not been rewritten. This only happens if you name single assemblies instead of a directory. |
 
@@ -191,12 +191,18 @@ scheduling points around memory accesses:
 - `new Thread(...)`, `Start`, `Join`, `Interrupt`, `Sleep`, `Yield` become
   `ControlledThread` calls (the real `Thread` object is kept; its body is
   wrapped with the Fray lifecycle protocol)
-- the task-parallel subset of `Task` becomes `ControlledTask`: the delegates of
-  `Task.Run`, including async ones, execute on controlled carrier threads (user
-  code keeps holding a real `Task`), and `Wait`, `WaitAsync`, `Result`,
-  `GetAwaiter().GetResult()`, `WaitAll`, `WhenAll`, `ContinueWith`
-  (single-argument overloads), `IsCompleted` (a yield point, so spin loops make
-  progress), `Task.Delay`, and `TaskCompletionSource` become model operations
+- tasks stay real: .NET decides when they run, how they end, and what happens
+  then. Instead of the thread pool, Fray runs each of them on a controlled thread of
+  its own. That covers all overloads of `Task.Run`, `Task.Factory.StartNew`,
+  `new Task(...)`, `Start`, `RunSynchronously` and `ContinueWith`, with children that
+  are attached to their parents, and `ThreadPool.QueueUserWorkItem`.
+  `Wait`, `WaitAsync`, `Result`, `GetAwaiter().GetResult()`, `WaitAll`, `WhenAll`,
+  `Unwrap`, `IsCompleted` (a yield point, so spin loops make progress), `Task.Delay`
+  and `TaskCompletionSource` become model operations
+- a `TaskScheduler` or `SynchronizationContext` that you implement yourself works
+  like in .NET once its code is rewritten: async code that was started there also
+  continues there. `ConcurrentExclusiveSchedulerPair` works as well, except for
+  `Complete` and `Completion`
 - `CancellationTokenSource`, `CancellationToken` and `CancellationTokenRegistration`
   stay real: canceling a source runs the callbacks right there. Fray adds the
   scheduling points, lets `CancelAfter` elapse in its own [time](#time), runs the
@@ -220,11 +226,10 @@ scheduling points around memory accesses:
   Task → model join), and `ValueTask<T>.Result` becomes a model join with
   ValueTask exception semantics. Uncontrolled code keeps the allocation-free
   fast path
-- `Interlocked.*` becomes `ControlledInterlocked`; the synchronous surfaces
-  of `SemaphoreSlim` (`Wait`/`Release`/`CurrentCount`) and
-  `ManualResetEventSlim` (`Wait`/`Set`/`Reset`/`IsSet`) become model
-  operations; an `async void` suspension is rejected loudly instead of
-  escaping to the thread pool
+- `Interlocked.*` becomes `ControlledInterlocked`; `SemaphoreSlim`
+  (`Wait`/`WaitAsync`/`Release`/`CurrentCount`) and `ManualResetEventSlim`
+  (`Wait`/`Set`/`Reset`/`IsSet`) become model operations; an `async void`
+  suspension is rejected loudly instead of escaping to the thread pool
 - `Mutex`, `AutoResetEvent`, `ManualResetEvent`, `EventWaitHandle` and `Semaphore`
   become model operations as well, together with `WaitAny`, `WaitAll` and
   `SignalAndWait`. A mutex with a name is shared within the test, but not with
@@ -254,8 +259,8 @@ types (structs) and generic-typed field *stores* are not instrumented;
 
 Waiting for a task that Fray does not control, or resuming through one, fails
 with a `NotSupportedException` instead of stalling the exploration. That concerns
-`async void`, custom awaiters, `IValueTaskSource`-backed ValueTasks, and
-`ContinueWith` overloads taking options, a scheduler or a token, for example.
+`async void`, custom awaiters, `IValueTaskSource`-backed ValueTasks, and tasks on the
+`TaskScheduler` of a library that was not rewritten, for example.
 The same goes for `WaitAny` and `WaitAll` with a handle that Fray does not control,
 such as `SemaphoreSlim.AvailableWaitHandle`, next to one that it does.
 

@@ -33,11 +33,13 @@ public static class UncontrolledTargets
         using var process = new ManualResetEvent(false) { SafeWaitHandle = signal.SafeWaitHandle };
     }
 
-    public static void RunsElsewhere()
+    public static void RunsElsewhere(WaitHandle handle, Task[] tasks)
     {
-        Task.Factory.StartNew(() => { });
-        ThreadPool.QueueUserWorkItem(_ => { });
-        ThreadPool.UnsafeQueueUserWorkItem(_ => { }, null);
+        Task.Factory.StartNew(() => { }); // Controlled, unlike the other methods of the factory.
+        Task.Factory.ContinueWhenAll(tasks, _ => { });
+        ThreadPool.QueueUserWorkItem(_ => { }); // Controlled.
+        ThreadPool.RegisterWaitForSingleObject(handle, (_, _) => { }, null, 1, executeOnlyOnce: true);
+        ThreadPool.UnsafeRegisterWaitForSingleObject(handle, (_, _) => { }, null, 1, executeOnlyOnce: true);
         using var timer = new Timer(_ => { });
     }
 

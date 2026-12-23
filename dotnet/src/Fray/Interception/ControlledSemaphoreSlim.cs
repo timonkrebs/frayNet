@@ -36,28 +36,11 @@ public static class ControlledSemaphoreSlim
     /// <summary>A <c>WaitAsync</c> that could not succeed at once.</summary>
     private sealed class AsyncWait
     {
-        // Unlike a TaskCompletionSource, it keeps the type of a cancellation exception.
-        private AsyncTaskMethodBuilder<bool> _builder = AsyncTaskMethodBuilder<bool>.Create();
+        /// <summary>Completes with the permit. The thread that releases it does not run what waits for this.</summary>
+        public readonly TaskCompletionSource<bool> Permit = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public ModelTimer? Timer;
-        public CancellationTokenRegistration Cancellation;
-
-        public Task<bool> Task => _builder.Task;
-
-        public void End(RunContext runContext, bool result, OperationCanceledException? exception = null)
-        {
-            Timer?.Stop();
-            Cancellation.Unregister();
-            if (exception == null)
-            {
-                _builder.SetResult(result);
-            }
-            else
-            {
-                _builder.SetException(exception);
-            }
-            ControlledTask.HasCompleted(runContext, Task);
-        }
+        /// <summary>To be called after <see cref="Permit"/> has completed, if that is not all there is to do.</summary>
+        public Action? End;
     }
 
     private static readonly CancellationToken Canceled = new(canceled: true);
@@ -115,7 +98,7 @@ public static class ControlledSemaphoreSlim
         {
             // Queues up behind them.
             var wait = WaitAsync(runContext, semaphore, milliseconds, cancellationToken);
-            runContext.WaitUntil(wait, ResourceType.Semaphore, () => wait.IsCompleted);
+            ControlledTask.Await(runContext, wait, ResourceType.Semaphore);
             return wait.GetAwaiter().GetResult();
         }
         model.BlockedThreads++;
@@ -183,33 +166,49 @@ public static class ControlledSemaphoreSlim
         }
         var wait = new AsyncWait();
         model.AsyncWaits.Add(wait);
-        ControlledTask.EnsurePromiseEntry(wait.Task);
+        if (milliseconds == Timeout.Infinite && !cancellationToken.CanBeCanceled)
+        {
+            return ControlledTask.Track(wait.Permit.Task);
+        }
+        // Unlike a TaskCompletionSource, it keeps the type of a cancellation exception.
+        var builder = AsyncTaskMethodBuilder<bool>.Create();
+        var task = ControlledTask.Track(builder.Task);
+        ModelTimer? timer = null;
+        CancellationTokenRegistration cancellation = default;
+        // As in .NET, this happens elsewhere and a moment later.
+        wait.End = () =>
+        {
+            timer?.Stop();
+            cancellation.Unregister();
+            ControlledCarrier.Start(runContext, () =>
+            {
+                runContext.BeforeObjectOperation(semaphore, MemoryOpType.MemoryWrite);
+                // Until now, it could still get a permit.
+                var isInVain = model.AsyncWaits.Remove(wait);
+                ControlledTask.BeforeCompletion(task);
+                if (isInVain && cancellationToken.IsCancellationRequested)
+                {
+                    builder.SetException(new OperationCanceledException(cancellationToken));
+                }
+                else
+                {
+                    builder.SetResult(!isInVain);
+                }
+            }, "semaphore-wait");
+            wait.End = null;
+        };
         if (milliseconds != Timeout.Infinite)
         {
-            wait.Timer = runContext.StartTimer(runContext.DeadlineFor(milliseconds), () =>
-            {
-                if (!cancellationToken.IsCancellationRequested && model.AsyncWaits.Remove(wait))
-                {
-                    wait.End(runContext, result: false);
-                }
-            });
+            timer = runContext.StartTimer(runContext.DeadlineFor(milliseconds), () => wait.End?.Invoke());
         }
-        wait.Cancellation = cancellationToken.UnsafeRegister(_ =>
+        cancellation = cancellationToken.UnsafeRegister(_ =>
         {
             if (FrayRuntime.ControlledContext() == runContext)
             {
-                // Takes effect a moment later. Until then, it can still get a permit.
-                ControlledCarrier.Start(runContext, () =>
-                {
-                    runContext.BeforeObjectOperation(semaphore, MemoryOpType.MemoryWrite);
-                    if (model.AsyncWaits.Remove(wait))
-                    {
-                        wait.End(runContext, result: false, new OperationCanceledException(cancellationToken));
-                    }
-                }, "semaphore-cancellation");
+                wait.End?.Invoke();
             }
         }, null);
-        return wait.Task;
+        return task;
     }
 
     // -----------------------------------------------------------------
@@ -246,7 +245,8 @@ public static class ControlledSemaphoreSlim
             var wait = model.AsyncWaits[0];
             model.AsyncWaits.RemoveAt(0);
             model.Count--;
-            wait.End(runContext, result: true);
+            wait.Permit.SetResult(true);
+            wait.End?.Invoke();
         }
         return previousCount;
     }

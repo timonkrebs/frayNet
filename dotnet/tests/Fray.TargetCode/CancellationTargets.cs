@@ -385,6 +385,17 @@ public static class CancellationTargets
         Throws<ArgumentNullException>(() => _ = Task.Delay(TimeSpan.Zero, null!));
         Throws<ArgumentOutOfRangeException>(() => _ = task.WaitAsync(TimeSpan.FromDays(50)));
         Throws<ArgumentNullException>(() => _ = task.WaitAsync(TimeSpan.Zero, null!));
+        foreach (var wait in new Action[]
+        {
+            () => Task.WaitAll((Task[])null!), () => _ = Task.WhenAll((Task[])null!),
+            () => _ = Task.WhenAll((IEnumerable<Task>)null!),
+#if NET9_0_OR_GREATER
+            () => Task.WaitAll((IEnumerable<Task>)null!, CancellationToken.None),
+#endif
+        })
+        {
+            Expect(Throws<ArgumentNullException>(wait).ParamName == "tasks", "Another argument.");
+        }
         handle.Dispose();
         Throws<ObjectDisposedException>(() => handle.Wait(0));
         Throws<ObjectDisposedException>(handle.Reset);

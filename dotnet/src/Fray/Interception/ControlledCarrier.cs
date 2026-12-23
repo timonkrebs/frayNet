@@ -9,46 +9,55 @@ namespace Fray.Interception;
 /// </summary>
 internal static class ControlledCarrier
 {
-    internal static void Start(RunContext runContext, Action body, string name) =>
-        Start(runContext, waitForItsTurn =>
+    /// <param name="isPoolThread">Whether it stands for one of the thread pool.</param>
+    internal static void Start(RunContext runContext, Action body, string name, bool isPoolThread = true) =>
+        Start(runContext, parent: null, waitForItsTurn =>
         {
             waitForItsTurn();
             body();
-        }, name);
+        }, name, isPoolThread, thread => thread.Start());
 
     /// <param name="body">
     /// Must call its argument, which waits until it is the turn of the thread.
     /// Whatever it does before still happens while the caller waits.
     /// </param>
     internal static void Start(RunContext runContext, Action<Action> body, string name) =>
-        Start(runContext, parent: null, body, name, thread => thread.Start());
+        Start(runContext, parent: null, body, name, isPoolThread: true, thread => thread.Start());
+
+    /// <summary>Starts a thread that does not inherit any <see cref="AsyncLocal{T}"/>.</summary>
+    internal static void UnsafeStart(RunContext runContext, Action body, string name) =>
+        UnsafeStart(runContext, parent: null, UncontrolledCode.Current, body, name);
+
+    private static void UnsafeStart(RunContext runContext, ThreadContext? parent, UncontrolledCode? watcher,
+        Action body, string name) =>
+        Start(runContext, parent, waitForItsTurn =>
+        {
+            waitForItsTurn();
+            watcher?.Watch();
+            body();
+        }, name, isPoolThread: true, thread => thread.UnsafeStart());
 
     /// <summary>
     /// Starts the thread at the deadline. As with the timers that .NET uses
     /// internally, it does not inherit any <see cref="AsyncLocal{T}"/>.
     /// </summary>
     /// <param name="elapsed">Called at the deadline. The thread is only necessary if it returns true.</param>
-    internal static ModelTimer StartAt(RunContext runContext, long deadline, Func<bool> elapsed, Action body, string name)
+    internal static ModelTimer StartAt(RunContext runContext, long deadline, Func<bool> elapsed, Action body,
+        string name)
     {
         var parent = FrayRuntime.CurrentThreadContext;
         var watcher = UncontrolledCode.Current;
         return runContext.StartTimer(deadline, () =>
         {
-            if (!elapsed())
+            if (elapsed())
             {
-                return;
+                UnsafeStart(runContext, parent, watcher, body, name);
             }
-            Start(runContext, parent, waitForItsTurn =>
-            {
-                waitForItsTurn();
-                watcher?.Watch();
-                body();
-            }, name, thread => thread.UnsafeStart());
         });
     }
 
     private static void Start(RunContext runContext, ThreadContext? parent, Action<Action> body, string name,
-        Action<Thread> start)
+        bool isPoolThread, Action<Thread> start)
     {
         var started = new ManualResetEventSlim(false);
         ThreadContext? context = null;
@@ -59,7 +68,7 @@ internal static class ControlledCarrier
             Name = name,
         };
         context = runContext.ThreadCreate(thread, name, parent);
-        context.IsPoolThread = true;
+        context.IsPoolThread = isPoolThread;
         start(thread);
         // Rendezvous: the carrier registered itself and parked.
         started.Wait();

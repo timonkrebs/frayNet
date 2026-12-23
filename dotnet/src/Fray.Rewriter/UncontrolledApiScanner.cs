@@ -20,7 +20,7 @@ internal sealed class UncontrolledApiScanner
     private static readonly Dictionary<string, string> Harmless = new()
     {
         [Threading + "Thread"] =
-            "CurrentThread ManagedThreadId Name IsBackground IsThreadPoolThread Priority CurrentCulture " +
+            "CurrentThread ManagedThreadId Name IsBackground Priority CurrentCulture " +
             "CurrentUICulture CurrentPrincipal ExecutionContext ApartmentState GetApartmentState SetApartmentState " +
             "TrySetApartmentState AllocateDataSlot AllocateNamedDataSlot GetNamedDataSlot FreeNamedDataSlot GetData " +
             "SetData GetHashCode GetCurrentProcessorId GetDomain GetDomainID MemoryBarrier BeginCriticalRegion " +
@@ -51,8 +51,7 @@ internal sealed class UncontrolledApiScanner
             "CompletedTask FromResult FromException FromCanceled AsTask Preserve ConfigureAwait GetAwaiter Equals " +
             "GetHashCode ToString op_Equality op_Inequality",
         [Tasks + "TaskFactory"] = "CancellationToken ContinuationOptions CreationOptions Scheduler",
-        [Tasks + "TaskScheduler"] =
-            "Current Default Id MaximumConcurrencyLevel FromCurrentSynchronizationContext UnobservedTaskException",
+        [Tasks + "ConcurrentExclusiveSchedulerPair"] = "ConcurrentScheduler ExclusiveScheduler",
         [Tasks + "TaskAsyncEnumerableExtensions"] = "ConfigureAwait WithCancellation",
         ["System.Collections.Concurrent.BlockingCollection"] = "BoundedCapacity",
         ["System.Collections.Concurrent.ConcurrentDictionary"] = "Comparer",
@@ -77,6 +76,8 @@ internal sealed class UncontrolledApiScanner
         Threading + "ThreadLocal", Threading + "AsyncLocal", Threading + "AsyncLocalValueChangedArgs",
         Threading + "ExecutionContext", Threading + "AsyncFlowControl", Threading + "HostExecutionContext",
         Threading + "HostExecutionContextManager", Threading + "CompressedStack",
+        // Where the test implements one itself, Fray controls what it does.
+        Tasks + "TaskScheduler",
         // Only used together with an API that is reported itself.
         Tasks + "ParallelOptions", Tasks + "ParallelLoopState", Tasks + "ParallelLoopResult",
         Tasks + "Sources.ManualResetValueTaskSourceCore", Threading + "Channels.Channel",

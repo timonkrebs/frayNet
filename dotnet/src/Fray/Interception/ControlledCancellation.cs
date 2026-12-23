@@ -151,13 +151,33 @@ public static class ControlledCancellationTokenSource
             return source.CancelAsync();
         }
         CancellationCallbacks.SignalWaitHandle(runContext, source);
-        return ControlledTask.RunLater(runContext, waitForItsTurn =>
+        var builder = AsyncTaskMethodBuilder.Create();
+        var task = ControlledTask.Track(builder.Task);
+        ControlledCarrier.Start(runContext, waitForItsTurn =>
         {
             // The caller finds the source canceled, but the callbacks run on
             // their own. The one that was registered last is the first to run.
             source.Token.UnsafeRegister(_ => waitForItsTurn(), null);
-            source.Cancel();
+            Exception? failure = null;
+            try
+            {
+                source.Cancel();
+            }
+            catch (AggregateException e)
+            {
+                failure = e;
+            }
+            ControlledTask.BeforeCompletion(task);
+            if (failure == null)
+            {
+                builder.SetResult();
+            }
+            else
+            {
+                builder.SetException(failure);
+            }
         }, "cancellation");
+        return task;
     }
 
     public static void CancelAfter(CancellationTokenSource source, int millisecondsDelay)
@@ -447,11 +467,7 @@ internal static class CancellationCallbacks
             runContext.BeforeObjectOperation(callback, MemoryOpType.MemoryWrite);
             Running(runContext).Remove(callback);
             runContext.Wake(callback);
-            if (callback.End != null)
-            {
-                callback.End.SetResult();
-                ControlledTask.HasCompleted(runContext, callback.End.Task);
-            }
+            callback.End?.SetResult();
         }
     }
 
@@ -477,8 +493,7 @@ internal static class CancellationCallbacks
             return default;
         }
         callback.End ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        ControlledTask.EnsurePromiseEntry(callback.End.Task);
-        return new ValueTask(callback.End.Task);
+        return new ValueTask(ControlledTask.Track(callback.End.Task));
     }
 
     public static WaitHandle GetWaitHandle(CancellationToken token)

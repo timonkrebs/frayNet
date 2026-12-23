@@ -32,37 +32,27 @@ public static class ControlledAsync
         var task = builder.Task;
         if (FrayRuntime.ControlledContext() != null)
         {
-            ControlledTask.EnsurePromiseEntry(task);
+            ControlledTask.Track(task);
         }
         return task;
     }
 
     public static void SetResult(ref AsyncTaskMethodBuilder builder)
     {
-        var runContext = FrayRuntime.ControlledContext();
-        if (runContext == null)
+        if (FrayRuntime.ControlledContext() != null)
         {
-            builder.SetResult();
-            return;
+            ControlledTask.BeforeCompletion(builder.Task);
         }
-        var task = builder.Task;
-        ControlledTask.BeforeCompletion(runContext, task);
         builder.SetResult();
-        ControlledTask.HasCompleted(runContext, task);
     }
 
     public static void SetException(ref AsyncTaskMethodBuilder builder, Exception exception)
     {
-        var runContext = FrayRuntime.ControlledContext();
-        if (runContext == null)
+        if (FrayRuntime.ControlledContext() != null)
         {
-            builder.SetException(exception);
-            return;
+            ControlledTask.BeforeCompletion(builder.Task);
         }
-        var task = builder.Task;
-        ControlledTask.BeforeCompletion(runContext, task);
         builder.SetException(exception);
-        ControlledTask.HasCompleted(runContext, task);
     }
 
     public static void AwaitUnsafeOnCompleted<TAwaiter, TStateMachine>(
@@ -78,7 +68,7 @@ public static class ControlledAsync
         }
         // Materialize the builder's task in place BEFORE the state machine is
         // copied below: the copy's embedded builder must share the same Task.
-        ControlledTask.EnsurePromiseEntry(builder.Task);
+        ControlledTask.Track(builder.Task);
         Suspend(runContext, ref awaiter, stateMachine);
     }
 
@@ -93,7 +83,7 @@ public static class ControlledAsync
             builder.AwaitOnCompleted(ref awaiter, ref stateMachine);
             return;
         }
-        ControlledTask.EnsurePromiseEntry(builder.Task);
+        ControlledTask.Track(builder.Task);
         Suspend(runContext, ref awaiter, stateMachine);
     }
 
@@ -106,37 +96,27 @@ public static class ControlledAsync
         var task = builder.Task;
         if (FrayRuntime.ControlledContext() != null)
         {
-            ControlledTask.EnsurePromiseEntry(task);
+            ControlledTask.Track(task);
         }
         return task;
     }
 
     public static void SetResult<TResult>(ref AsyncTaskMethodBuilder<TResult> builder, TResult result)
     {
-        var runContext = FrayRuntime.ControlledContext();
-        if (runContext == null)
+        if (FrayRuntime.ControlledContext() != null)
         {
-            builder.SetResult(result);
-            return;
+            ControlledTask.BeforeCompletion(builder.Task);
         }
-        var task = builder.Task;
-        ControlledTask.BeforeCompletion(runContext, task);
         builder.SetResult(result);
-        ControlledTask.HasCompleted(runContext, task);
     }
 
     public static void SetException<TResult>(ref AsyncTaskMethodBuilder<TResult> builder, Exception exception)
     {
-        var runContext = FrayRuntime.ControlledContext();
-        if (runContext == null)
+        if (FrayRuntime.ControlledContext() != null)
         {
-            builder.SetException(exception);
-            return;
+            ControlledTask.BeforeCompletion(builder.Task);
         }
-        var task = builder.Task;
-        ControlledTask.BeforeCompletion(runContext, task);
         builder.SetException(exception);
-        ControlledTask.HasCompleted(runContext, task);
     }
 
     public static void AwaitUnsafeOnCompleted<TResult, TAwaiter, TStateMachine>(
@@ -150,7 +130,7 @@ public static class ControlledAsync
             builder.AwaitUnsafeOnCompleted(ref awaiter, ref stateMachine);
             return;
         }
-        ControlledTask.EnsurePromiseEntry(builder.Task);
+        ControlledTask.Track(builder.Task);
         Suspend(runContext, ref awaiter, stateMachine);
     }
 
@@ -165,7 +145,7 @@ public static class ControlledAsync
             builder.AwaitOnCompleted(ref awaiter, ref stateMachine);
             return;
         }
-        ControlledTask.EnsurePromiseEntry(builder.Task);
+        ControlledTask.Track(builder.Task);
         Suspend(runContext, ref awaiter, stateMachine);
     }
 
@@ -238,21 +218,79 @@ public static class ControlledAsync
         // the copy carries everything needed to resume — the same effect as
         // the real builder boxing it once.
         var continuation = stateMachine;
+        void Resume() => continuation.MoveNext();
+        var resume = CaptureContext(Resume);
+        if (resume != null && IgnoresContext(ref awaiter))
+        {
+            resume = null;
+        }
+        if (immediate && resume != null)
+        {
+            // As in .NET, this keeps its place among whatever the test does next.
+            resume();
+            return;
+        }
         ControlledCarrier.Start(runContext, () =>
         {
             if (awaited != null)
             {
                 // Faults are not surfaced here: the resumed state machine
                 // observes them through the awaiter's GetResult.
-                ControlledTask.JoinSilently(runContext, awaited);
+                ControlledTask.Await(runContext, awaited);
             }
             else if (!immediate)
             {
                 throw new NotSupportedException(
                     $"Fray: await on an unrecognized awaiter type {typeof(TAwaiter).Name} is not controlled.");
             }
-            continuation.MoveNext();
+            (resume ?? Resume)();
         }, "async-continuation");
+    }
+
+    /// <summary>
+    /// Null if the current code can go on anywhere after an <c>await</c>. Otherwise it has
+    /// its own <see cref="SynchronizationContext"/> or <see cref="TaskScheduler"/>, which is
+    /// where the returned delegate runs <paramref name="resume"/>.
+    /// </summary>
+    private static Action? CaptureContext(Action resume)
+    {
+        if (SynchronizationContext.Current is { } context && context.GetType() != typeof(SynchronizationContext))
+        {
+            return () =>
+            {
+                var executionContext = ExecutionContext.Capture();
+                context.Post(_ =>
+                {
+                    if (executionContext == null)
+                    {
+                        resume();
+                    }
+                    else
+                    {
+                        ExecutionContext.Run(executionContext, _ => resume(), null);
+                    }
+                }, null);
+            };
+        }
+        var scheduler = TaskScheduler.Current;
+        return CarrierScheduler.IsDefault(scheduler)
+            ? null
+            : () => Task.Factory.StartNew(resume, CancellationToken.None, TaskCreationOptions.None, scheduler);
+    }
+
+    /// <summary>Whether this is about <c>ConfigureAwait(false)</c>.</summary>
+    private static bool IgnoresContext<TAwaiter>(ref TAwaiter awaiter)
+    {
+        const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+        object boxed = awaiter!;
+        if (typeof(TAwaiter).GetField("m_options", fields) is { } options)
+        {
+            return !((ConfigureAwaitOptions)options.GetValue(boxed)!)
+                .HasFlag(ConfigureAwaitOptions.ContinueOnCapturedContext);
+        }
+        // Only the awaiter of a ConfiguredValueTaskAwaitable looks at this field.
+        return typeof(TAwaiter).IsNested && typeof(TAwaiter).GetField("_value", fields)?.GetValue(boxed) is { } value &&
+            value.GetType().GetField("_continueOnCapturedContext", fields)?.GetValue(value) is false;
     }
 
     private static readonly ConcurrentDictionary<Type, FieldInfo?> AwaitedTaskFields = new();

@@ -24,6 +24,12 @@ public static class ControlledThread
 
     private static readonly ConditionalWeakTable<Thread, Entry> Entries = new();
 
+    /// <summary>Some threads of Fray stand for threads of the pool.</summary>
+    public static bool GetIsThreadPoolThread(Thread thread) =>
+        thread == Thread.CurrentThread && FrayRuntime.CurrentThreadContext is { } context
+            ? context.IsPoolThread
+            : thread.IsThreadPoolThread;
+
     public static Thread Create(ThreadStart start)
     {
         var entry = new Entry();

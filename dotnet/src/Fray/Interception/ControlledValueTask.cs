@@ -31,37 +31,27 @@ public static class ControlledValueTask
         var valueTask = builder.Task; // Forces the Task-backed path in place.
         if (ControlledAsync.GetValueTaskBacking(valueTask) is Task task)
         {
-            ControlledTask.EnsurePromiseEntry(task);
+            ControlledTask.Track(task);
         }
         return valueTask;
     }
 
     public static void SetResult(ref AsyncValueTaskMethodBuilder builder)
     {
-        var runContext = FrayRuntime.ControlledContext();
-        if (runContext == null)
+        if (FrayRuntime.ControlledContext() != null)
         {
-            builder.SetResult();
-            return;
+            ControlledTask.BeforeCompletion(BackingTask(builder.Task));
         }
-        var task = BackingTask(builder.Task);
-        ControlledTask.BeforeCompletion(runContext, task);
         builder.SetResult();
-        ControlledTask.HasCompleted(runContext, task);
     }
 
     public static void SetException(ref AsyncValueTaskMethodBuilder builder, Exception exception)
     {
-        var runContext = FrayRuntime.ControlledContext();
-        if (runContext == null)
+        if (FrayRuntime.ControlledContext() != null)
         {
-            builder.SetException(exception);
-            return;
+            ControlledTask.BeforeCompletion(BackingTask(builder.Task));
         }
-        var task = BackingTask(builder.Task);
-        ControlledTask.BeforeCompletion(runContext, task);
         builder.SetException(exception);
-        ControlledTask.HasCompleted(runContext, task);
     }
 
     public static void AwaitUnsafeOnCompleted<TAwaiter, TStateMachine>(
@@ -77,7 +67,7 @@ public static class ControlledValueTask
         }
         // Materialize the backing task in place BEFORE the state machine is
         // copied, so every copy's builder shares it.
-        ControlledTask.EnsurePromiseEntry(BackingTask(builder.Task));
+        ControlledTask.Track(BackingTask(builder.Task));
         ControlledAsync.Suspend(runContext, ref awaiter, stateMachine);
     }
 
@@ -92,7 +82,7 @@ public static class ControlledValueTask
             builder.AwaitOnCompleted(ref awaiter, ref stateMachine);
             return;
         }
-        ControlledTask.EnsurePromiseEntry(BackingTask(builder.Task));
+        ControlledTask.Track(BackingTask(builder.Task));
         ControlledAsync.Suspend(runContext, ref awaiter, stateMachine);
     }
 
@@ -113,37 +103,27 @@ public static class ControlledValueTask
         var valueTask = builder.Task;
         if (ControlledAsync.GetValueTaskBacking(valueTask) is Task task)
         {
-            ControlledTask.EnsurePromiseEntry(task);
+            ControlledTask.Track(task);
         }
         return valueTask;
     }
 
     public static void SetResult<TResult>(ref AsyncValueTaskMethodBuilder<TResult> builder, TResult result)
     {
-        var runContext = FrayRuntime.ControlledContext();
-        if (runContext == null)
+        if (FrayRuntime.ControlledContext() != null)
         {
-            builder.SetResult(result);
-            return;
+            ControlledTask.BeforeCompletion(BackingTask(builder.Task));
         }
-        var task = BackingTask(builder.Task);
-        ControlledTask.BeforeCompletion(runContext, task);
         builder.SetResult(result);
-        ControlledTask.HasCompleted(runContext, task);
     }
 
     public static void SetException<TResult>(ref AsyncValueTaskMethodBuilder<TResult> builder, Exception exception)
     {
-        var runContext = FrayRuntime.ControlledContext();
-        if (runContext == null)
+        if (FrayRuntime.ControlledContext() != null)
         {
-            builder.SetException(exception);
-            return;
+            ControlledTask.BeforeCompletion(BackingTask(builder.Task));
         }
-        var task = BackingTask(builder.Task);
-        ControlledTask.BeforeCompletion(runContext, task);
         builder.SetException(exception);
-        ControlledTask.HasCompleted(runContext, task);
     }
 
     public static void AwaitUnsafeOnCompleted<TResult, TAwaiter, TStateMachine>(
@@ -157,7 +137,7 @@ public static class ControlledValueTask
             builder.AwaitUnsafeOnCompleted(ref awaiter, ref stateMachine);
             return;
         }
-        ControlledTask.EnsurePromiseEntry(BackingTask<TResult>(builder.Task));
+        ControlledTask.Track(BackingTask<TResult>(builder.Task));
         ControlledAsync.Suspend(runContext, ref awaiter, stateMachine);
     }
 
@@ -172,7 +152,7 @@ public static class ControlledValueTask
             builder.AwaitOnCompleted(ref awaiter, ref stateMachine);
             return;
         }
-        ControlledTask.EnsurePromiseEntry(BackingTask<TResult>(builder.Task));
+        ControlledTask.Track(BackingTask<TResult>(builder.Task));
         ControlledAsync.Suspend(runContext, ref awaiter, stateMachine);
     }
 
