@@ -21,6 +21,7 @@ public class WaitHandleTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("MutexBelongsToItsThread")]
     [InlineData("AbandonedMutexIsReportedOnce")]
     [InlineData("WaitingThreadGetsAbandonedMutex")]
+    [InlineData("MutexesAreAbandonedOneAfterTheOther")]
     [InlineData("ClosedHandlesAreRejected")]
     [InlineData("NamedMutexesAreShared")]
     [InlineData("NamedMutexExcludesOthers")]

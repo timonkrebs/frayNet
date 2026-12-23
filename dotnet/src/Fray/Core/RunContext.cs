@@ -805,6 +805,11 @@ public sealed class RunContext
             return;
         }
         var mutexes = thread.OwnedMutexes.ToArray();
+        if (Environment.Version.Major >= 11 && !OperatingSystem.IsWindows())
+        {
+            // .NET 11 no longer leaves this to its platform layer and starts with the last one.
+            Array.Reverse(mutexes);
+        }
         // Others may notice that it still owns them after its last operation.
         BeforeHandleOperation(mutexes);
         foreach (var mutex in mutexes)

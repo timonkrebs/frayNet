@@ -143,6 +143,27 @@ public static class WaitHandleTargets
         owner.Join();
     }
 
+    public static void MutexesAreAbandonedOneAfterTheOther()
+    {
+        var mutexes = new[] { new Mutex(), new Mutex(), new Mutex() };
+        using var taken = new ManualResetEvent(false);
+        var owner = new Thread(() =>
+        {
+            mutexes[1].WaitOne();
+            mutexes[0].WaitOne();
+            mutexes[2].WaitOne();
+            taken.Set();
+            Thread.Sleep(600); // Long enough for the other thread to wait.
+        });
+        owner.Start();
+        taken.WaitOne();
+        var e = Throws<AbandonedMutexException>(() => WaitHandle.WaitAny(mutexes));
+        var lastOneFirst = Environment.Version.Major >= 11 && !OperatingSystem.IsWindows();
+        Expect(e.MutexIndex == (lastOneFirst ? 2 : 1), $"Got mutex {e.MutexIndex}.");
+        mutexes[e.MutexIndex].ReleaseMutex();
+        owner.Join();
+    }
+
     public static void ClosedHandlesAreRejected()
     {
         var mutex = new Mutex(initiallyOwned: true);
