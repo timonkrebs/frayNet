@@ -153,7 +153,7 @@ They appear as warnings of the build:
 | Warning | Meaning |
 | ------- | ------- |
 | `FRAY001` | Blocks for real or runs code on other threads, such as `Parallel`, `PeriodicTimer` or `BlockingCollection`. Tests that use it can hang, fail for no reason or miss bugs. |
-| `FRAY002` | Works, but Fray does not switch threads there, such as `ConcurrentDictionary` or `Volatile`. Bugs around it can be missed, and a loop that waits for a change can hang. |
+| `FRAY002` | Works, but Fray does not switch threads there, such as `ConcurrentDictionary`. Bugs around it can be missed, and a loop that waits for a change can hang. |
 | `FRAY003` | One of your assemblies is used but has not been rewritten. This only happens if you name single assemblies instead of a directory. |
 
 To turn one off, add it to `NoWarn` in the test project. To let it fail the build,
@@ -171,6 +171,14 @@ Fray does not notice signals from such threads, for example when a callback of a
 library sets an event. A test that waits for one fails with a deadlock, and a wait
 with a timeout gives up at once. Every report of a bug therefore names the APIs of
 `FRAY001` that the test has used before: the bug may be a false alarm.
+
+A test can hang if a library calls your code while it holds a lock, like a dependency
+injection container that creates a singleton: Fray does not know that lock, and the
+other threads that need it block for real. Rewriting the library as well helps:
+
+```xml
+<Exec Command="dotnet fray-rewrite --in-place . Microsoft.Extensions.DependencyInjection.dll" WorkingDirectory="$(OutDir)" />
+```
 
 One mistake stays unnoticed: if the test only starts `FrayThread`s and
 `fray-rewrite` never runs, Fray cannot tell that the tested library uses plain
@@ -242,14 +250,15 @@ scheduling points around memory accesses:
   other processes. Events and semaphores with a name are not supported
 - `Lazy` and `LazyInitializer` create their values as in .NET, in every mode. A
   thread that needs a value while another one creates it waits in the model
-- reads and writes of fields *declared in the rewritten assembly* get
-  `MemoryHooks` scheduling points (disable with `--no-memory`), so plain
-  `counter++` races are explored without any wrappers
+- reads and writes of fields, array elements and other shared memory get
+  `MemoryHooks` scheduling points, so plain `counter++` races are explored without
+  any wrappers (see [below](#memory-accesses))
 - release builds run without optimizations, like debug builds: Fray recognizes
   places in the code by their stack traces, where inlined methods would be missing
 - static constructors are marked, because the runtime blocks every other thread
   that needs the type while one runs: Fray does not switch threads in there unless
-  the thread has to wait itself
+  the thread has to wait itself. The same goes for methods like `Equals` and
+  `ToString` if whoever calls them may hold a lock
 
 Methods that are passed on as delegates, such as `new Thread(resetEvent.Set)`, are
 redirected as well.
@@ -262,25 +271,40 @@ code with no Fray reference), then verifies Fray finds its lost update and
 its lock-inversion deadlock — and that its correct code passes and replays
 deterministically.
 
-Fray misses races on some data, and the tool does not report that. These accesses
-are no scheduling points:
-
-- elements of arrays
-- fields of structs
-- everything behind a reference or a pointer, such as `ref` parameters and `Span<T>`,
-  except for the methods of `Interlocked`
-- writes to a field whose type depends on a type parameter, such as `T` or `List<T>`
-- fields in constructors
-- whatever happens within .NET: `List<T>.Add`, for example, is a single step
-
-Fray only finds such a race if there is another scheduling point between the accesses.
-
 Waiting for a task that Fray does not control, or resuming through one, fails
 with a `NotSupportedException` instead of stalling the exploration. That concerns
 `async void`, custom awaiters, `IValueTaskSource`-backed ValueTasks, and tasks on the
 `TaskScheduler` of a library that was not rewritten, for example.
 The same goes for `WaitAny` and `WaitAll` with a handle that Fray does not control,
 such as `SemaphoreSlim.AvailableWaitHandle`, next to one that it does.
+
+### Memory accesses
+
+Fray can switch threads before every access to memory that threads may share:
+
+- fields of classes and structs, also if they are generic or belong to another project
+- elements of arrays
+- what `ref` parameters, `Span<T>`, `Memory<T>` and pointers refer to
+
+What only a single thread can access is left out: local variables that no lambda uses,
+arrays that never leave the method that creates them, and new objects until their
+constructor passes them on. `--no-memory` turns all of this off.
+
+Each of these accesses is a step. A test that works through large shared arrays
+therefore takes longer, and may need a higher [`MaxScheduledSteps`](#endless-loops).
+
+Some races can still be missed, and the tool does not report that:
+
+- Whatever happens within .NET is a single step, such as `List<T>.Add` or `Array.Copy`.
+  Fray can only switch threads between two such calls if the code accesses shared
+  memory in between, such as the field that contains the list.
+- `Equals`, `GetHashCode`, `Compare`, `CompareTo`, `ToString` and `TryFormat` are a
+  single step as well if whoever calls them may hold a lock. That goes for the keys of
+  a `ConcurrentDictionary`, for `Console.WriteLine(item)` and for calls by libraries.
+- Copying a struct is a single step. In reality, another thread can see a mixture of
+  the old and the new value.
+- All threads see at once what one of them writes. Fray does not notice that a
+  `volatile` is missing.
 
 ## Engine vs. instrumentation
 
