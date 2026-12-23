@@ -153,7 +153,7 @@ They appear as warnings of the build:
 | Warning | Meaning |
 | ------- | ------- |
 | `FRAY001` | Blocks for real or runs code on other threads, such as `Parallel`, `PeriodicTimer` or `BlockingCollection`. Tests that use it can hang, fail for no reason or miss bugs. |
-| `FRAY002` | Works, but Fray does not switch threads there, such as `ConcurrentDictionary`. Bugs around it can be missed, and a loop that waits for a change can hang. |
+| `FRAY002` | Works, but Fray does not switch threads there, such as `ChannelReader.TryRead`. Bugs around it can be missed, and a loop that waits for a change can hang. |
 | `FRAY003` | One of your assemblies is used but has not been rewritten. This only happens if you name single assemblies instead of a directory. |
 
 To turn one off, add it to `NoWarn` in the test project. To let it fail the build,
@@ -253,6 +253,10 @@ scheduling points around memory accesses:
 - reads and writes of fields, array elements and other shared memory get
   `MemoryHooks` scheduling points, so plain `counter++` races are explored without
   any wrappers (see [below](#memory-accesses))
+- calls on collections get `CollectionHooks` scheduling points, which also find out
+  whether two threads use a collection at the same time that is not thread-safe (see
+  [below](#collections)). `GetOrAdd` and `AddOrUpdate` of a `ConcurrentDictionary` run
+  your code like .NET does: without a lock, so another thread can be faster
 - release builds run without optimizations, like debug builds: Fray recognizes
   places in the code by their stack traces, where inlined methods would be missing
 - static constructors are marked, because the runtime blocks every other thread
@@ -287,17 +291,56 @@ Fray can switch threads before every access to memory that threads may share:
 - what `ref` parameters, `Span<T>`, `Memory<T>` and pointers refer to
 
 What only a single thread can access is left out: local variables that no lambda uses,
-arrays that never leave the method that creates them, and new objects until their
-constructor passes them on. `--no-memory` turns all of this off.
+arrays and collections that never leave the method that creates them, and new objects
+until their constructor passes them on.
 
-Each of these accesses is a step. A test that works through large shared arrays
-therefore takes longer, and may need a higher [`MaxScheduledSteps`](#endless-loops).
+Each of these accesses is a step. A test that works through large shared arrays or
+collections therefore takes longer, and may need a higher
+[`MaxScheduledSteps`](#endless-loops). `--no-memory` leaves out the accesses to memory
+and the calls on collections that are not thread-safe.
 
-Some races can still be missed, and the tool does not report that:
+### Collections
 
-- Whatever happens within .NET is a single step, such as `List<T>.Add` or `Array.Copy`.
-  Fray can only switch threads between two such calls if the code accesses shared
-  memory in between, such as the field that contains the list.
+Fray can also switch threads before every call that uses a collection of .NET, or an
+array as a whole: `list.Add(1)`, `dictionary[key]`, each step of a `foreach` loop,
+`list.Where(...).ToList()` or `string.Join(", ", list)`. The call itself is a single
+step, because .NET is not rewritten.
+
+Most collections are not thread-safe. A test therefore fails if two threads can use the
+same one at the same time and at least one of them changes it. The report shows where
+both of them are:
+
+```
+Two threads use the same List<string> at the same time, although it is not thread-safe:
+one calls List<string>.Add, and the other one calls List<string>.GetEnumerator.
+```
+
+Fray does not complain about what works in .NET nevertheless:
+
+- Several threads may read a collection, and ask for its `Count` while another one
+  changes it.
+- They may assign elements of a list, and values for keys that a `Dictionary`,
+  `SortedDictionary` or `SortedList` already contains, as long as nobody adds or removes
+  anything.
+- They may read a `Hashtable` or a `BitArray` while a single thread changes it.
+- They may do anything with concurrent and immutable collections, and with what
+  methods like `Hashtable.Synchronized` return.
+
+If such calls do not matter for a test, set `AllowCollectionRaces`: Fray then runs one
+after the other. `[FrayFact]` has this property, too.
+
+### Races that can be missed
+
+`fray-rewrite` does not report any of these:
+
+- Whatever happens within .NET is a single step, such as `Array.Copy`. Only for
+  collections, Fray knows whether others can get in the way of that. It does not notice
+  that two threads use the same `StringBuilder`, `Random` or `Stream`, for example.
+- Assigning an element of a list makes a `foreach` loop of another thread fail, but Fray
+  does not find that out if the loop is within .NET, as in `string.Join(", ", list)`.
+- If you pass a collection to a library that was not rewritten, Fray does not know that
+  the library uses it. The same goes for collections that a lambda returns to .NET, as
+  in `orders.SelectMany(order => order.Items).ToList()`.
 - `Equals`, `GetHashCode`, `Compare`, `CompareTo`, `ToString` and `TryFormat` are a
   single step as well if whoever calls them may hold a lock. That goes for the keys of
   a `ConcurrentDictionary`, for `Console.WriteLine(item)` and for calls by libraries.
