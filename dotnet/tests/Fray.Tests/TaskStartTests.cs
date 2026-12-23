@@ -39,6 +39,7 @@ public class TaskStartTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("ADelayIsCanceledOnAnotherScheduler")]
     [InlineData("AsyncCodeStaysOnItsScheduler")]
     [InlineData("AsyncCodeStaysInItsLoop")]
+    [InlineData("AYieldKeepsItsPlaceInTheLoop")]
     [InlineData("EveryWayToContinueATask")]
     [InlineData("EveryWayToContinueATaskWithAResult")]
     [InlineData("RunsOnlyForSomeOutcomes")]
@@ -61,6 +62,7 @@ public class TaskStartTests : IClassFixture<RewrittenAssemblyFixture>
     [Theory]
     [InlineData("WaitsForAnUnattachedChild", "The child is still running.")]
     [InlineData("ForgetsToUnwrap", "It has not ended yet.")]
+    [InlineData("AssumesThatNobodyElseStartsTheTask", "Start may not be called")]
     [InlineData("CountsOnTheThreadPool", "Lost update")]
     [InlineData("FailsOnTheThreadPool", "Nobody handles this.")]
     [InlineData("RunsTwoTasksAtATime", "Lost update")]
@@ -89,13 +91,34 @@ public class TaskStartTests : IClassFixture<RewrittenAssemblyFixture>
         protected override IEnumerable<Task> GetScheduledTasks() => Array.Empty<Task>();
     }
 
-    /// <summary>The scheduler is in this assembly, which is not rewritten.</summary>
+    private Action<T> Target<T>(string method) =>
+        _fixture.Assembly.GetType("Fray.TargetCode.TaskStartTargets")!.GetMethod(method)!
+            .CreateDelegate<Action<T>>();
+
+    // This assembly is not rewritten, just like a library.
+
     [Fact]
     public void DoesNotWaitForSchedulersOfLibraries()
     {
-        var target = _fixture.Assembly.GetType("Fray.TargetCode.TaskStartTargets")!.GetMethod("WaitsForATaskOn")!
-            .CreateDelegate<Action<TaskScheduler>>();
+        var target = Target<TaskScheduler>("WaitsForATaskOn");
         var result = Explore(() => target(new LibraryScheduler()));
         Assert.IsType<NotSupportedException>(result.BugFound);
+    }
+
+    [Fact]
+    public void DoesNotWaitForContinuationsOfTheirTasks()
+    {
+        var target = Target<Task>("WaitsForAContinuationOf");
+        var result = Explore(() => target(new TaskCompletionSource().Task));
+        Assert.IsType<NotSupportedException>(result.BugFound);
+    }
+
+    /// <summary>Otherwise, a library would start its own tasks on Fray's scheduler.</summary>
+    [Fact]
+    public void LibrariesFindTheDefaultScheduler()
+    {
+        var target = Target<Action>("RunsInEveryKindOfTask");
+        var result = Explore(() => target(() => Assert.Same(TaskScheduler.Default, TaskScheduler.Current)));
+        Assert.True(result.BugFound == null, result.ErrorReport);
     }
 }

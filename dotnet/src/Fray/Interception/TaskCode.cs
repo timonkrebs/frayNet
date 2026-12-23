@@ -23,7 +23,7 @@ internal sealed class TaskCode
     /// <param name="antecedent">What the task has to wait for before it can run.</param>
     public TaskCode(TaskScheduler scheduler, CarrierScheduler carriers, Task? antecedent = null)
     {
-        _runsOnCarrier = CarrierScheduler.IsDefault(scheduler);
+        _runsOnCarrier = scheduler == TaskScheduler.Default;
         Scheduler = _runsOnCarrier ? carriers : scheduler;
         _isUncontrolled = !_runsOnCarrier && scheduler != null && !IsControlled(scheduler);
         if (antecedent != null)

@@ -273,7 +273,7 @@ public static class ControlledAsync
             };
         }
         var scheduler = TaskScheduler.Current;
-        return CarrierScheduler.IsDefault(scheduler)
+        return scheduler == TaskScheduler.Default
             ? null
             : () => Task.Factory.StartNew(resume, CancellationToken.None, TaskCreationOptions.None, scheduler);
     }

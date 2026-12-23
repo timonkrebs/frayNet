@@ -93,7 +93,8 @@ public static class ControlledTask
     /// </summary>
     private static void RunInline(Task task)
     {
-        if (!task.IsCompleted && SchedulerOf(task) is { } scheduler && !CarrierScheduler.IsDefault(scheduler))
+        if (!task.IsCompleted && SchedulerOf(task) is { } scheduler and not CarrierScheduler &&
+            scheduler != TaskScheduler.Default)
         {
             TryRunInline(task);
         }
@@ -236,6 +237,22 @@ public static class ControlledTask
         var builder = AsyncTaskMethodBuilder<TResult>.Create();
         builder.SetException(exception);
         return builder.Task;
+    }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "m_stateFlags")]
+    private static extern ref int StateFlags(Task task);
+
+    /// <summary>
+    /// Adds <see cref="TaskCreationOptions.HideScheduler"/> to a task that is about to
+    /// start. Before that, nobody knows on which scheduler it will run.
+    /// </summary>
+    internal static void HideScheduler(Task task)
+    {
+        if (task.Status == TaskStatus.Created && !task.CreationOptions.HasFlag(TaskCreationOptions.HideScheduler))
+        {
+            Interlocked.Or(ref StateFlags(task), (int)TaskCreationOptions.HideScheduler);
+            RequireControlled(task).HidesScheduler = true;
+        }
     }
 
     public static TaskCreationOptions GetCreationOptions(Task task) =>

@@ -526,6 +526,38 @@ public static class TaskStartTargets
     public static void WaitsForATaskOn(TaskScheduler scheduler) =>
         Task.Factory.StartNew(() => { }, default, None, scheduler).Wait();
 
+    public static void WaitsForAContinuationOf(Task antecedent) => antecedent.ContinueWith(_ => { }).Wait();
+
+    public static void RunsInEveryKindOfTask(Action code)
+    {
+        Task.Run(code).Wait();
+        Task.Factory.StartNew(code).Wait();
+        Task.CompletedTask.ContinueWith(_ => code()).Wait();
+        var task = new Task(code);
+        task.Start();
+        task.Wait();
+    }
+
+    /// <summary>A bug: another thread can start it in between.</summary>
+    public static void AssumesThatNobodyElseStartsTheTask()
+    {
+        static void StartOnce(object? state)
+        {
+            var task = (Task)state!;
+            if (task.Status == TaskStatus.Created)
+            {
+                task.Start();
+            }
+        }
+
+        var task = new Task(() => { });
+        var thread = new Thread(StartOnce);
+        thread.Start(task);
+        StartOnce(task);
+        thread.Join();
+        task.Wait();
+    }
+
     /// <summary>The first task needs the second one, which can only run if both are waited for.</summary>
     public static void WaitsForAllTasksOfTheSameScheduler()
     {
@@ -593,7 +625,7 @@ public static class TaskStartTargets
 
         public override void Post(SendOrPostCallback callback, object? state) => Add(() => callback(state));
 
-        private void Add(Action message)
+        public void Add(Action message)
         {
             lock (_messages)
             {
@@ -663,6 +695,25 @@ public static class TaskStartTargets
             await Task.Factory.StartNew(() => count++, default, None, scheduler);
         });
         Expect(count == 9, $"{count} instead of 9.");
+    }
+
+    public static void AYieldKeepsItsPlaceInTheLoop()
+    {
+        var loop = new Loop();
+        var order = "";
+        async Task Work()
+        {
+            await Task.Yield();
+            order += "1";
+        }
+
+        loop.Run(async () =>
+        {
+            var work = Work();
+            loop.Add(() => order += "2");
+            await work;
+        });
+        Expect(order == "12", $"{order} instead of 12.");
     }
 
     /// <summary>A bug: the second task cannot start before the first one has ended, which waits for it.</summary>

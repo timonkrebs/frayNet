@@ -4,6 +4,8 @@ namespace Fray.Interception;
 /// Stands in for the default scheduler: a task that .NET queues runs on a
 /// controlled thread of its own instead of one of the thread pool. When it is
 /// queued is up to .NET, for example once the task that it continues has completed.
+/// Its tasks need <see cref="TaskCreationOptions.HideScheduler"/>, so that their code
+/// finds the default scheduler.
 /// </summary>
 internal sealed class CarrierScheduler : TaskScheduler
 {
@@ -16,10 +18,6 @@ internal sealed class CarrierScheduler : TaskScheduler
     private readonly string? _threadName;
 
     private CarrierScheduler(string? threadName) => _threadName = threadName;
-
-    /// <summary>Whether user code would find its tasks on the default scheduler.</summary>
-    public static bool IsDefault(TaskScheduler scheduler) =>
-        scheduler == TaskScheduler.Default || scheduler is CarrierScheduler;
 
     protected override void QueueTask(Task task)
     {

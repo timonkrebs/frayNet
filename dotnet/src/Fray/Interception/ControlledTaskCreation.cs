@@ -57,9 +57,10 @@ public static class ControlledTaskCreation
         if (FrayRuntime.ControlledContext() is { } runContext)
         {
             BeforeStart(runContext, task);
-            if (scheduler != null && CarrierScheduler.IsDefault(scheduler))
+            if (scheduler == TaskScheduler.Default)
             {
                 scheduler = CarrierScheduler.ForTasks;
+                ControlledTask.HideScheduler(task);
             }
         }
         task.Start(scheduler!);
