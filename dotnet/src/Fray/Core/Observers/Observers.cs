@@ -7,6 +7,8 @@ public interface IScheduleObserver
 {
     void OnExecutionStart();
 
+    /// <param name="allThreads">All threads of the current execution that have not ended yet.</param>
+    /// <param name="scheduled">The one that continues now.</param>
     void OnNewSchedule(IReadOnlyList<ThreadContext> allThreads, ThreadContext scheduled);
 
     void OnContextSwitch(ThreadContext current, ThreadContext next);
@@ -16,7 +18,7 @@ public interface IScheduleObserver
     void OnExecutionDone(Exception? bugFound);
 }
 
-/// <summary>One recorded scheduling decision.</summary>
+/// <summary>One recorded scheduling decision, together with the threads that had not ended yet.</summary>
 public sealed record ScheduleRecording(int Scheduled, List<int> Enabled, string Operation);
 
 public static class ScheduleRecordings
@@ -98,7 +100,7 @@ public sealed class ScheduleVerifier : IScheduleObserver
         }
         else if (!recording.Enabled.SequenceEqual(enabled))
         {
-            Divergence = $"Step {_index}: registered thread set mismatch, expected [{string.Join(",", recording.Enabled)}], got [{string.Join(",", enabled)}].";
+            Divergence = $"Step {_index}: different threads exist, expected [{string.Join(",", recording.Enabled)}], got [{string.Join(",", enabled)}].";
         }
         else if (recording.Operation != operation)
         {

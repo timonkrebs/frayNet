@@ -20,7 +20,7 @@ namespace Fray.Core.Scheduling;
 public interface IScheduler
 {
     /// <param name="threads">Enabled threads, ordered by thread index.</param>
-    /// <param name="allThreads">All registered threads of the current execution.</param>
+    /// <param name="allThreads">All threads of the current execution that have not ended yet.</param>
     ThreadContext ScheduleNextOperation(IReadOnlyList<ThreadContext> threads, IReadOnlyCollection<ThreadContext> allThreads);
 
     /// <summary>Returns the scheduler to use for the next test iteration.</summary>
@@ -107,6 +107,7 @@ public sealed class PctScheduler : IScheduler
             return threads[0];
         }
         _currentStep += 1;
+        _threadPriorityQueue.RemoveAll(thread => thread.State == FrayThreadState.Completed);
         foreach (var thread in threads)
         {
             if (!_threadPriorityQueue.Contains(thread))
@@ -171,6 +172,10 @@ public sealed class PosScheduler : IScheduler
         if (threads.Count == 1)
         {
             return threads[0];
+        }
+        foreach (var thread in _threadPriority.Keys.Where(t => t.State == FrayThreadState.Completed).ToList())
+        {
+            _threadPriority.Remove(thread);
         }
         var nonRacing = new List<ThreadContext>();
         foreach (var thread in threads)

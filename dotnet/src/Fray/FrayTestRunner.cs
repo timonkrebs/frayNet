@@ -325,8 +325,8 @@ public static class FrayTestRunner
 
     private static string DumpThreads(RunContext context)
     {
-        var lines = context.RegisteredThreads.Select(t => $"  {t}");
-        return "Registered threads:\n" + string.Join("\n", lines);
+        var lines = context.RunningThreads.Select(t => $"  {t}");
+        return "Threads that have not ended:\n" + string.Join("\n", lines);
     }
 
     private static string SaveReport(FrayConfiguration config, RunContext context, IScheduler scheduler,

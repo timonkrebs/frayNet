@@ -26,6 +26,7 @@ namespace Fray.Core;
 public sealed class RunContext
 {
     private readonly List<ThreadContext> _registeredThreads = new();
+    private readonly List<ThreadContext> _runningThreads = new();
     private readonly List<ThreadContext> _enabledBuffer = new();
     private readonly HashSet<Thread> _interruptedBeforeStart = new();
 
@@ -56,6 +57,14 @@ public sealed class RunContext
     public bool StepLimitReached { get; private set; }
 
     public IReadOnlyList<ThreadContext> RegisteredThreads => _registeredThreads;
+
+    /// <summary>
+    /// The registered threads that have not ended yet, in the same order. A test can
+    /// start thousands of threads one after the other, for example because every
+    /// <c>await</c> continues on a new one, so nothing that happens at every step may
+    /// depend on how many there have been.
+    /// </summary>
+    internal IReadOnlyList<ThreadContext> RunningThreads => _runningThreads;
 
     /// <summary>True once the execution is only draining remaining threads.</summary>
     internal bool IsWindingDown =>
@@ -139,7 +148,7 @@ public sealed class RunContext
         if (e is DeadlockException)
         {
             var waitsForSignal = false;
-            foreach (var thread in _registeredThreads)
+            foreach (var thread in _runningThreads)
             {
                 if (thread.State == FrayThreadState.Blocked)
                 {
@@ -197,10 +206,7 @@ public sealed class RunContext
     public void WaitForAllThreadsToFinish()
     {
         var context = CurrentThread();
-        while (_registeredThreads.Any(t =>
-                   t.State != FrayThreadState.Completed &&
-                   t.State != FrayThreadState.Created &&
-                   t != context))
+        while (_runningThreads.Any(t => t.State != FrayThreadState.Created && t != context))
         {
             try
             {
@@ -222,8 +228,7 @@ public sealed class RunContext
 
     public void MainExit()
     {
-        var context = CurrentThread();
-        context.State = FrayThreadState.Completed;
+        End(CurrentThread());
         Done();
     }
 
@@ -248,7 +253,14 @@ public sealed class RunContext
             InterruptSignaled = _interruptedBeforeStart.Remove(thread),
         };
         _registeredThreads.Add(context);
+        _runningThreads.Add(context);
         return context;
+    }
+
+    private void End(ThreadContext context)
+    {
+        context.State = FrayThreadState.Completed;
+        _runningThreads.Remove(context);
     }
 
     /// <summary>Registers a child thread, created by the currently running thread unless stated otherwise.</summary>
@@ -274,7 +286,7 @@ public sealed class RunContext
     /// </summary>
     public void ThreadCompleted(ThreadContext context)
     {
-        context.State = FrayThreadState.Completed;
+        End(context);
         try
         {
             ScheduleNextOperationAndCheckDeadlock(false);
@@ -407,7 +419,7 @@ public sealed class RunContext
     /// <summary>Lets the threads that wait for the resource try again.</summary>
     internal void Wake(object resource)
     {
-        foreach (var thread in _registeredThreads)
+        foreach (var thread in _runningThreads)
         {
             if (thread.PendingOperation is WaitBlocked wait && wait.Resource == resource)
             {
@@ -816,7 +828,7 @@ public sealed class RunContext
 
     private void ForceUnblockAllBlockedThreads()
     {
-        foreach (var thread in _registeredThreads)
+        foreach (var thread in _runningThreads)
         {
             if (thread.State == FrayThreadState.Blocked && thread.PendingOperation is BlockedOperation blocked)
             {
@@ -842,10 +854,10 @@ public sealed class RunContext
     public void CheckDeadlock(Action cleanUp)
     {
         var deadlock = false;
-        if (_registeredThreads.All(t => !t.Schedulable()))
+        if (_runningThreads.All(t => !t.Schedulable()))
         {
             GetEnabledOperations();
-            deadlock = _registeredThreads.All(t => !t.Schedulable());
+            deadlock = _runningThreads.All(t => !t.Schedulable());
         }
         if (deadlock)
         {
@@ -861,10 +873,10 @@ public sealed class RunContext
         // At the end, threads do not have to wait anymore: they are unwound.
         if (!IsWindingDown)
         {
-            _clock.Advance(_registeredThreads);
+            _clock.Advance(_runningThreads);
         }
         _enabledBuffer.Clear();
-        foreach (var thread in _registeredThreads)
+        foreach (var thread in _runningThreads)
         {
             if (thread.State == FrayThreadState.Runnable)
             {
@@ -877,7 +889,7 @@ public sealed class RunContext
                 _enabledBuffer.Add(thread);
             }
         }
-        // _registeredThreads is in index order, so the buffer already is too.
+        // _runningThreads is in index order, so the buffer already is too.
         return _enabledBuffer;
     }
 
@@ -889,7 +901,7 @@ public sealed class RunContext
     public void ScheduleNextOperation(bool shouldBlockCurrentThread)
     {
         var currentThread = _registeredThreads[_currentThreadIndex];
-        VerifyOrReport(_registeredThreads.All(t => t.State != FrayThreadState.Running),
+        VerifyOrReport(_runningThreads.All(t => t.State != FrayThreadState.Running),
             "No thread may be in Running state at a schedule point.");
 
         AbortIfWindingDown(currentThread);
@@ -909,7 +921,7 @@ public sealed class RunContext
 
         if (enabledOperations.Count == 0)
         {
-            if (_registeredThreads.All(t => t.State != FrayThreadState.Blocked))
+            if (_runningThreads.All(t => t.State != FrayThreadState.Blocked))
             {
                 // Nothing left to run: hand control back to the main thread.
                 if (_currentThreadIndex != _mainThreadIndex)
@@ -929,7 +941,7 @@ public sealed class RunContext
         ThreadContext nextThread;
         try
         {
-            nextThread = Scheduler.ScheduleNextOperation(enabledOperations, _registeredThreads);
+            nextThread = Scheduler.ScheduleNextOperation(enabledOperations, _runningThreads);
         }
         catch (Exception e)
         {
@@ -939,7 +951,7 @@ public sealed class RunContext
 
         foreach (var observer in Observers)
         {
-            observer.OnNewSchedule(_registeredThreads, nextThread);
+            observer.OnNewSchedule(_runningThreads, nextThread);
         }
         _currentThreadIndex = nextThread.Index;
         nextThread.State = FrayThreadState.Running;
@@ -989,7 +1001,7 @@ public sealed class RunContext
     private LivenessException CutOff()
     {
         var reason = new LivenessException(Config.MaxScheduledSteps);
-        var timeoutPending = _clock.HasTimers || _registeredThreads.Any(t =>
+        var timeoutPending = _clock.HasTimers || _runningThreads.Any(t =>
             t.State == FrayThreadState.Blocked && t.PendingOperation is BlockedOperation { IsTimed: true });
         if (Config.ReportLivelocks && !timeoutPending)
         {

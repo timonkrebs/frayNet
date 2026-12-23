@@ -1,3 +1,5 @@
+using Fray.Core;
+using Fray.Core.Observers;
 using Fray.Core.Randomness;
 using Fray.Core.Scheduling;
 using Xunit;
@@ -41,5 +43,68 @@ public class SchedulerTests
         });
 
         Assert.True(result.BugFound == null, result.ErrorReport);
+    }
+
+    /// <summary>Keeps the highest number of threads that it was told about.</summary>
+    private sealed class CountingScheduler : IScheduler
+    {
+        private readonly RandomScheduler _scheduler;
+
+        public CountingScheduler(IRandomness randomness) => _scheduler = new RandomScheduler(randomness);
+
+        public int MaxThreads { get; private set; }
+
+        public ThreadContext ScheduleNextOperation(IReadOnlyList<ThreadContext> threads,
+            IReadOnlyCollection<ThreadContext> allThreads)
+        {
+            MaxThreads = Math.Max(MaxThreads, allThreads.Count);
+            return _scheduler.ScheduleNextOperation(threads, allThreads);
+        }
+
+        public IScheduler NextIteration(IRandomness randomness) => this;
+    }
+
+    /// <summary>
+    /// Every await continues on a thread of its own, so a test can have thousands of
+    /// them, one after the other. Neither the time nor the memory of a step may
+    /// depend on how many there have been.
+    /// </summary>
+    [Fact]
+    public void ForgetsThreadsThatHaveEnded()
+    {
+        CountingScheduler scheduler = null!;
+        var directory = Directory.CreateTempSubdirectory("fray-test-").FullName;
+        void StartOneAfterTheOther()
+        {
+            for (var i = 0; i < 100; i++)
+            {
+                FrayThread.StartNew(() => { }).Join();
+            }
+        }
+
+        var result = FrayTestRunner.Run(StartOneAfterTheOther, new FrayConfiguration
+        {
+            Iterations = 1,
+            SchedulerFactory = randomness => scheduler = new CountingScheduler(randomness),
+        });
+        Assert.True(result.BugFound == null, result.ErrorReport);
+        Assert.Equal(2, scheduler.MaxThreads);
+
+        try
+        {
+            result = FrayTestRunner.Run(() =>
+            {
+                StartOneAfterTheOther();
+                throw new InvalidOperationException("Failed after many threads.");
+            }, new FrayConfiguration { Iterations = 1, ReportDirectory = directory });
+            var recording = ScheduleRecordings.FromJson(File.ReadAllText(
+                Path.Combine(result.ReportPath!, FrayTestRunner.RecordingFileName)));
+            Assert.InRange(recording.Count, 200, 2_000);
+            Assert.All(recording, step => Assert.InRange(step.Enabled.Count, 1, 2));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
     }
 }
