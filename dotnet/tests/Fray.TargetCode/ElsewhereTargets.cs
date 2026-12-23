@@ -56,6 +56,20 @@ public static class ElsewhereTargets
         Expect((first ? one : two).IsWriterLockHeld, "It is not held.");
     }
 
+    public static Timer CreateTimer(ManualResetEventSlim ticked) => new(_ =>
+    {
+        SignalAfter(1, () => { });
+        ticked.Set();
+    });
+
+    /// <summary>Always fails.</summary>
+    public static void FailsAfterATick(Timer timer, ManualResetEventSlim ticked)
+    {
+        timer.Change(0, Timeout.Infinite);
+        ticked.Wait();
+        Expect(false, "Something is wrong.");
+    }
+
     public static void EventIsSetByTheThreadPool(Action then)
     {
         using var signal = new ManualResetEvent(false);

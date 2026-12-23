@@ -216,6 +216,25 @@ public static class TimerTargets
         Expect(!auto.WaitOne(1), "It has ticked too early.");
     }
 
+    /// <summary>Whatever takes a clock starts its timers.</summary>
+    public static void TheClockOfATimeoutCanBeAnother()
+    {
+        var clock = new Tomorrow();
+        var never = new TaskCompletionSource().Task;
+        Task.Delay(Soon, clock).Wait();
+        Throws<TimeoutException>(() => never.WaitAsync(Soon, clock).GetAwaiter().GetResult());
+        using var source = new CancellationTokenSource(Soon, clock);
+        Throws<OperationCanceledException>(() => never.Wait(source.Token));
+    }
+
+    public static void ActiveTimersAreCounted()
+    {
+        var timers = Enumerable.Range(0, 100).Select(_ => new Timer(_ => { }, null, 60_000, 60_000)).ToList();
+        Expect(Timer.ActiveCount >= timers.Count, $"There are only {Timer.ActiveCount} timers.");
+        timers.ForEach(timer => timer.Dispose());
+        Expect(Timer.ActiveCount < timers.Count, $"There are still {Timer.ActiveCount} timers.");
+    }
+
     // -----------------------------------------------------------------
     // Arguments
     // -----------------------------------------------------------------
@@ -254,6 +273,7 @@ public static class TimerTargets
         {
             Expect(Throws<ArgumentNullException>(call).ParamName == parameter, $"Not because of {parameter}.");
         }
+        Expect(timer.Change(Never, Never), "It is disposed although this has failed.");
         using var longest = new Timer(nothing, null, 4294967294L, 4294967294L);
         Expect(longest.Change(4294967294u, 4294967294u), "The longest time is too long.");
     }
@@ -370,10 +390,74 @@ public static class TimerTargets
         var end = timer.DisposeAsync().AsTask();
         var again = timer.DisposeAsync().AsTask();
         Expect(!end.IsCompleted && !again.IsCompleted, "The callback is still running.");
+        Expect(end.CreationOptions == TaskCreationOptions.RunContinuationsAsynchronously,
+            "Whatever waits for it can run within the callback.");
         Expect(!timer.Dispose(tooLate), "It is already disposed.");
         mayEnd.Set();
         Task.WaitAll(end, again);
         Expect(!tooLate.WaitOne(0), "Nobody should signal this.");
+    }
+
+    public static void OnlyTheFirstCanChooseHowToWait()
+    {
+        using var isRunning = new ManualResetEventSlim();
+        using var mayEnd = new ManualResetEventSlim();
+        using var end = new ManualResetEvent(false);
+        var timer = new Timer(_ =>
+        {
+            isRunning.Set();
+            mayEnd.Wait();
+        }, null, 0, Never);
+        isRunning.Wait();
+        Expect(timer.Dispose(end) && !end.WaitOne(0), "The callback is still running.");
+        Throws<InvalidOperationException>(() => timer.DisposeAsync().AsTask().GetAwaiter().GetResult());
+        mayEnd.Set();
+        end.WaitOne();
+    }
+
+    /// <summary>Whether the code after the block runs where the code before it did.</summary>
+    public static void TheEndOfABlockCanLeaveTheScheduler()
+    {
+        foreach (var stays in new[] { true, false })
+        {
+            using var isRunning = new ManualResetEventSlim();
+            using var mayEnd = new ManualResetEventSlim();
+            var timer = new Timer(_ =>
+            {
+                isRunning.Set();
+                mayEnd.Wait();
+            }, null, 0, Never);
+            isRunning.Wait();
+            var scheduler = new ConcurrentExclusiveSchedulerPair().ExclusiveScheduler;
+            var end = Task.Factory.StartNew(async () =>
+            {
+                await using (timer.ConfigureAwait(stays))
+                {
+                }
+                return TaskScheduler.Current == scheduler;
+            }, CancellationToken.None, TaskCreationOptions.None, scheduler).Result;
+            Expect(!end.IsCompleted, "The callback is still running.");
+            mayEnd.Set();
+            Expect(end.Result == stays, $"With {stays}, it is the other way round.");
+        }
+    }
+
+    /// <summary>Like a library that Fray does not control.</summary>
+    public static void AnybodyCanDisposeATimer()
+    {
+        var ticks = 0;
+        using var ticked = new ManualResetEventSlim();
+        var timer = new Timer(_ =>
+        {
+            Interlocked.Increment(ref ticks);
+            ticked.Set();
+        }, null, 0, 1);
+        ticked.Wait();
+        typeof(Timer).GetMethod(nameof(Timer.Dispose), Type.EmptyTypes)!.Invoke(timer, null);
+        timer.DisposeAsync().AsTask().Wait();
+        var last = ticks;
+        Thread.Sleep(20);
+        Expect(ticks == last && !timer.Change(0, 1), "It is still ticking.");
     }
 
     // -----------------------------------------------------------------
@@ -445,6 +529,52 @@ public static class TimerTargets
             }
         }, null, 0, 1_000);
         done.Wait();
+    }
+
+    public static void TheOldTimeIsForgotten()
+    {
+        var ticks = 0;
+        using var timer = new Timer(_ => Interlocked.Increment(ref ticks), null, 10_000, 10_000);
+        timer.Change(30_000, Never);
+        Thread.Sleep(20_000);
+        Expect(ticks == 0, "It still ticks as before.");
+        Thread.Sleep(20_000);
+        Expect(ticks == 1, $"It has ticked {ticks} times.");
+        timer.Change(10_000, 10_000);
+        timer.Change(Never, 10_000);
+        Thread.Sleep(20_000);
+        Expect(ticks == 1, "It ticks although it is stopped.");
+    }
+
+    /// <summary>With a due time of 0, the callback can run before the next statement.</summary>
+    public static void AssumesThatChangeIsFaster()
+    {
+        using var timer = new Timer(_ => throw new FormatException("It has already ticked."), null, 0, Never);
+        timer.Change(Never, Never);
+        Thread.Sleep(1);
+    }
+
+    public static void AssumesThatDisposeIsFaster()
+    {
+        new Timer(_ => throw new FormatException("It has already ticked."), null, 0, Never).Dispose();
+        Thread.Sleep(1);
+    }
+
+    public static void AssumesThatAnEmptyBlockIsFaster()
+    {
+        using (new Timer(_ => throw new FormatException("It has already ticked."), null, 0, Never))
+        {
+        }
+        Thread.Sleep(1);
+    }
+
+    /// <summary>The callback has done everything, but its thread still has to leave it.</summary>
+    public static void AssumesThatTheCallbackIsOver()
+    {
+        using var ticked = new ManualResetEventSlim();
+        var timer = new Timer(_ => ticked.Set(), null, 0, Never);
+        ticked.Wait();
+        Expect(timer.DisposeAsync().AsTask().IsCompleted, "The callback has not ended yet.");
     }
 
     public static void AssumesThatDisposeWaits()
@@ -542,6 +672,24 @@ public static class TimerTargets
         never.Wait();
     }
 
+    /// <summary>Like a library that Fray does not control.</summary>
+    public static void WaitsAfterTheLastBeat()
+    {
+        using var never = new ManualResetEventSlim();
+        var timer = new Timer(_ => { }, null, 0, 100);
+        typeof(Timer).GetMethod(nameof(Timer.Dispose), Type.EmptyTypes)!.Invoke(timer, null);
+        never.Wait();
+    }
+
+    /// <summary>Whatever a callback starts does not help either.</summary>
+    public static void WaitsNextToABusyHeartbeat()
+    {
+        var beats = 0;
+        using var never = new ManualResetEventSlim();
+        using var timer = new Timer(_ => Task.Run(() => Interlocked.Increment(ref beats)), null, 0, 100);
+        never.Wait();
+    }
+
     /// <summary>The callbacks queue up behind the lock.</summary>
     public static void WaitsWithinTheLockOfAHeartbeat()
     {
@@ -568,6 +716,26 @@ public static class TimerTargets
         using var timer = new Timer(_ => Interlocked.Increment(ref beats), null, 0, 100);
         Expect(!never.Wait(TimeSpan.FromDays(1)), "Who has set it?");
         Expect(beats > 100, $"There were only {beats} beats.");
+    }
+
+    public static void EveryTickMatters()
+    {
+        const int count = 1_100;
+        using var ticks = new SemaphoreSlim(0);
+        using var timer = new Timer(_ => ticks.Release(), null, 0, 1);
+        async Task WorkAsync()
+        {
+            for (var i = 0; i < count; i++)
+            {
+                await ticks.WaitAsync();
+            }
+        }
+
+        WorkAsync().Wait();
+        for (var i = 0; i < count; i++)
+        {
+            ticks.Wait();
+        }
     }
 
     // -----------------------------------------------------------------

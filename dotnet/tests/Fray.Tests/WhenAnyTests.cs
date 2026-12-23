@@ -24,6 +24,7 @@ public class WhenAnyTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("GivesUpInTime")]
     [InlineData("EnumeratesTheTasksOnce")]
     [InlineData("TheArrayCanChange")]
+    [InlineData("TheArrayCanChangeMeanwhile")]
     [InlineData("TheEndOfATaskIsNoticedAtOnce")]
     [InlineData("ResultsKeepTheirOrder")]
     [InlineData("OneWithoutAResultIsEnough")]

@@ -189,6 +189,20 @@ public class UncontrolledThreadTests : IClassFixture<RewrittenAssemblyFixture>
         WithoutFray.Run(target);
     }
 
+    /// <summary>A callback only knows the context in which its timer was created.</summary>
+    [Fact]
+    public void NoticesWhatAnOlderTimerUses()
+    {
+        using var ticked = new ManualResetEventSlim();
+        using var timer = Target<Func<ManualResetEventSlim, Timer>>("CreateTimer")(ticked);
+        var test = Target<Action<Timer, ManualResetEventSlim>>("FailsAfterATick");
+        var result = FrayTestRunner.Run(() => test(timer, ticked));
+
+        Assert.Equal("Something is wrong.", result.BugFound?.Message);
+        Assert.StartsWith("This may be a false alarm. The test has used System.Threading.ThreadPool " +
+            "(RegisterWaitForSingleObject), which Fray does not control.", result.ErrorReport);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

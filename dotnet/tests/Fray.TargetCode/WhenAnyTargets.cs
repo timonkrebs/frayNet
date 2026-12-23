@@ -59,7 +59,8 @@ public static class WhenAnyTargets
             tasks => Task.WaitAny(tasks, 60_000, new CancellationTokenSource().Token),
         })
         {
-            Expect(way(new Task[] { never, Task.Run(() => 42), never }) == 1, "Wrong index.");
+            var task = Task.Run(() => 42);
+            Expect(way(new Task[] { never, task, never, task }) == 1, "Wrong index.");
             Expect(way(new Task[] { never, never, Task.CompletedTask }) == 2, "Wrong index of a completed one.");
         }
     }
@@ -168,6 +169,25 @@ public static class WhenAnyTargets
         tasks[1] = Never();
         source.SetResult(1);
         Expect(any.Result == source.Task && all.Result.Length == 2, "The tasks were replaced.");
+    }
+
+    public static void TheArrayCanChangeMeanwhile()
+    {
+        var source = new TaskCompletionSource<int>();
+        var tasks = new Task[] { Never(), Never(), source.Task };
+        var thread = new Thread(() => tasks[2] = null!);
+        thread.Start();
+        try
+        {
+            var first = Task.WhenAny(tasks);
+            source.SetResult(1);
+            Expect(first.Result == source.Task, "Another task was first.");
+        }
+        catch (ArgumentException e)
+        {
+            Expect(e.ParamName == "tasks", "The task was not yet missing at the start.");
+        }
+        thread.Join();
     }
 
     /// <summary>On which thread the code runs that depends on the first task.</summary>

@@ -454,8 +454,7 @@ public static class ControlledTask
 
     public static int WaitAny(Task[] tasks, int millisecondsTimeout, CancellationToken cancellationToken)
     {
-        if (millisecondsTimeout < Timeout.Infinite || cancellationToken.IsCancellationRequested ||
-            ControlledTaskCombinators.FirstOf(tasks) is not { } first)
+        if (cancellationToken.IsCancellationRequested || ControlledTaskCombinators.FirstOf(tasks) is not { } first)
         {
             return Task.WaitAny(tasks, millisecondsTimeout, cancellationToken);
         }

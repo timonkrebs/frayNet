@@ -101,19 +101,30 @@ public static class CancellationTargets
 
     public static void DisposingARegistrationWaitsForItsCallback()
     {
-        using var source = new CancellationTokenSource();
-        var steps = 0;
-        var registration = source.Token.Register(() =>
+        // The compiler calls the method of a struct directly if it knows that it is one.
+        static void Dispose(IDisposable registration) => registration.Dispose();
+        static void DisposeAsync(IAsyncDisposable registration) => registration.DisposeAsync().AsTask().Wait();
+        foreach (var end in new Action<CancellationTokenRegistration>[]
         {
-            steps++;
+            registration => registration.Dispose(), registration => Dispose(registration),
+            registration => registration.DisposeAsync().AsTask().Wait(), registration => DisposeAsync(registration),
+        })
+        {
+            using var source = new CancellationTokenSource();
+            var steps = 0;
+            var registration = source.Token.Register(() =>
+            {
+                steps++;
+                Thread.Yield();
+                steps++;
+            });
+            var canceler = new Thread(source.Cancel);
+            canceler.Start();
             Thread.Yield();
-            steps++;
-        });
-        var canceler = new Thread(source.Cancel);
-        canceler.Start();
-        registration.Dispose();
-        Expect(steps is 0 or 2, "The callback is still running.");
-        canceler.Join();
+            end(registration);
+            Expect(steps is 0 or 2, "The callback is still running.");
+            canceler.Join();
+        }
     }
 
     public static void TheEndOfABlockWaitsForTheCallback()
@@ -732,6 +743,8 @@ public static class CancellationTargets
         using var source = new CancellationTokenSource(TimeSpan.FromHours(1), time);
         var calls = 0;
         source.Token.Register(() => calls++);
+        using var timer = time.CreateTimer(_ => calls++, null, TimeSpan.FromHours(1), Timeout.InfiniteTimeSpan);
+        Expect(timer.Change(TimeSpan.Zero, TimeSpan.Zero), "The test does not call its own timer.");
         var worker = Task.Run(async () =>
         {
             await delay;
@@ -741,7 +754,7 @@ public static class CancellationTargets
         Expect(!delay.IsCompleted && !source.IsCancellationRequested, "It is too early.");
         time.Elapse();
         worker.Wait();
-        Expect(calls == 1, $"{calls} calls.");
+        Expect(calls == 2, $"{calls} calls.");
     }
 
     // -----------------------------------------------------------------
