@@ -125,6 +125,8 @@ public static class ControlledThread
         return thread.Join(millisecondsTimeout);
     }
 
+    public static bool Join(Thread thread, TimeSpan timeout) => Join(thread, timeout.ToMilliseconds());
+
     public static void Interrupt(Thread thread)
     {
         var runContext = FrayRuntime.ControlledContext();

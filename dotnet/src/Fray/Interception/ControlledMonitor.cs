@@ -76,6 +76,9 @@ public static class ControlledMonitor
     public static void TryEnter(object obj, int millisecondsTimeout, ref bool lockTaken) =>
         lockTaken = TryEnter(obj, millisecondsTimeout);
 
+    public static void TryEnter(object obj, TimeSpan timeout, ref bool lockTaken) =>
+        lockTaken = TryEnter(obj, timeout);
+
     public static bool Wait(object obj)
     {
         var runContext = FrayRuntime.ControlledContext();

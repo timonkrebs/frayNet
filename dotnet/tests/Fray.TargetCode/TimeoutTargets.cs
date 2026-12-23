@@ -39,6 +39,33 @@ public static class TimeoutTargets
         Task.Delay(TimeSpan.FromDays(30)).Wait();
     }
 
+    public static void ThreadsAndLocksUnderstandTimeSpans()
+    {
+        var gate = new object();
+        var (soon, late) = (TimeSpan.FromMilliseconds(10), TimeSpan.FromMinutes(1));
+        bool TryEnter(TimeSpan timeout)
+        {
+            var taken = false;
+            Monitor.TryEnter(gate, timeout, ref taken);
+            return taken;
+        }
+
+        var givesUp = new Thread(() => Expect(!TryEnter(soon), "Two threads have the lock."));
+        var waits = new Thread(() =>
+        {
+            Expect(TryEnter(late), "Gave up on the lock.");
+            Monitor.Exit(gate);
+        });
+        lock (gate)
+        {
+            givesUp.Start();
+            waits.Start();
+            Expect(givesUp.Join(late), "The thread still waits for the lock.");
+            Expect(!waits.Join(soon), "The thread does not wait for the lock.");
+        }
+        Expect(waits.Join(Timeout.InfiniteTimeSpan) && TryEnter(Timeout.InfiniteTimeSpan), "Gave up on the thread.");
+    }
+
     public static void InfiniteTryEnterWaitsForTheLock()
     {
         var gate = new object();
@@ -61,12 +88,15 @@ public static class TimeoutTargets
         var gate = new object();
         // More milliseconds than fit into an int.
         var timeout = TimeSpan.FromDays(100);
+        var taken = false;
         lock (gate)
         {
             foreach (var wait in new Action[]
             {
                 () => Thread.Sleep(timeout),
+                () => Thread.CurrentThread.Join(timeout),
                 () => Monitor.TryEnter(gate, timeout),
+                () => Monitor.TryEnter(gate, timeout, ref taken),
                 () => Monitor.Wait(gate, timeout),
 #if NET9_0_OR_GREATER
                 () => new Lock().TryEnter(timeout),

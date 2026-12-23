@@ -85,7 +85,10 @@ public class TimeoutTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData(false)]
     public void PlainTimeoutsBehaveLikeInDotNet(bool ignoreTimedBlock)
     {
-        foreach (var target in new[] { "InfiniteTryEnterWaitsForTheLock", "WaitingForADelayRespectsBothTimes" })
+        foreach (var target in new[]
+        {
+            "InfiniteTryEnterWaitsForTheLock", "ThreadsAndLocksUnderstandTimeSpans", "WaitingForADelayRespectsBothTimes",
+        })
         {
             var result = FrayTestRunner.Run(Target(target), new FrayConfiguration
             {
