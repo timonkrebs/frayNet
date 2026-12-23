@@ -189,7 +189,7 @@ public static class SemaphoreTargets
         second.Wait();
     }
 
-    public static void AThreadThatIsAlreadyBlockedComesFirst(Predicate<Thread> isBlocked)
+    public static void AThreadThatIsAlreadyBlockedComesFirst(Predicate<SemaphoreSlim> blocksAThread)
     {
         using var semaphore = new SemaphoreSlim(0);
         var blocked = new Thread(semaphore.Wait);
@@ -198,7 +198,7 @@ public static class SemaphoreTargets
         {
             Thread.Sleep(10);
         }
-        while (!isBlocked(blocked));
+        while (!blocksAThread(semaphore));
         var second = semaphore.WaitAsync();
         semaphore.Release();
         Expect(blocked.Join(60_000) && !second.IsCompleted, "The first one was passed over.");

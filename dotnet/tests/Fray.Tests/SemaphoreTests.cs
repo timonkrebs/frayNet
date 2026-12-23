@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Fray.Core;
 using Xunit;
 
@@ -42,14 +43,19 @@ public class SemaphoreTests : IClassFixture<RewrittenAssemblyFixture>
     public void AThreadThatIsAlreadyBlockedComesFirst()
     {
         var target = _fixture.Assembly.GetType("Fray.TargetCode.SemaphoreTargets")!
-            .GetMethod(nameof(AThreadThatIsAlreadyBlockedComesFirst))!.CreateDelegate<Action<Predicate<Thread>>>();
-        void Run() => target(thread => thread.ThreadState.HasFlag(ThreadState.WaitSleepJoin));
+            .GetMethod(nameof(AThreadThatIsAlreadyBlockedComesFirst))!
+            .CreateDelegate<Action<Predicate<SemaphoreSlim>>>();
 
-        var result = Explore(Run);
+        // Sleeping is enough: no time passes while the other thread can run.
+        var result = Explore(() => target(_ => true));
         Assert.True(result.BugFound == null, result.ErrorReport);
 
-        WithoutFray.Run(Run);
+        // The state of the thread is not: .NET spins and yields before it blocks.
+        WithoutFray.Run(() => target(semaphore => NumberOfBlockedThreads(semaphore) > 0));
     }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "m_waitCount")]
+    private static extern ref int NumberOfBlockedThreads(SemaphoreSlim semaphore);
 
     [Theory]
     [InlineData("LetsInTwo", "Lost update")]
