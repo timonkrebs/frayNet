@@ -124,7 +124,7 @@ public static class TaskTargets
 
     public static void TaskDelayCompletes()
     {
-        var t = Task.Delay(50);
+        var t = Task.Delay(60_000);
         t.Wait();
     }
 

@@ -165,18 +165,17 @@ public class PrimitiveTests
     [Fact]
     public void VirtualClockOrdersTimeoutsDeterministically()
     {
-        var start = Environment.TickCount64;
         var result = FrayTestRunner.Run(() =>
         {
             var order = new List<string>();
             var slow = FrayThread.StartNew(() =>
             {
-                FrayThread.Sleep(100);
+                FrayThread.Sleep(100_000);
                 order.Add("slow");
             });
             var fast = FrayThread.StartNew(() =>
             {
-                FrayThread.Sleep(50);
+                FrayThread.Sleep(50_000);
                 order.Add("fast");
             });
             slow.Join();
@@ -193,13 +192,12 @@ public class PrimitiveTests
         });
 
         Assert.True(result.BugFound == null, result.ErrorReport);
-        Assert.True(Environment.TickCount64 - start < 30_000, "Virtual clock consumed wall time.");
+        Assert.True(result.ElapsedMilliseconds < 30_000, "Virtual clock consumed wall time.");
     }
 
     [Fact]
     public void SleepDoesNotConsumeWallClockTime()
     {
-        var start = Environment.TickCount64;
         var result = FrayTestRunner.Run(() =>
         {
             var t = FrayThread.StartNew(() => FrayThread.Sleep(60_000));
@@ -209,6 +207,6 @@ public class PrimitiveTests
         Assert.True(result.BugFound == null, result.ErrorReport);
         // 5 iterations of a 60s sleep finish quickly: timeouts fire as soon as
         // no other thread can run (IgnoreTimedBlock).
-        Assert.True(Environment.TickCount64 - start < 30_000, "Controlled sleep took wall-clock time.");
+        Assert.True(result.ElapsedMilliseconds < 30_000, "Controlled sleep took wall-clock time.");
     }
 }

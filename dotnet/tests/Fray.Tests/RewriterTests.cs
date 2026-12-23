@@ -259,7 +259,6 @@ public class RewriterTests : IClassFixture<RewrittenAssemblyFixture>
     [Fact]
     public void PlainTaskDelayDoesNotConsumeWallClockTime()
     {
-        var start = Environment.TickCount64;
         var result = FrayTestRunner.Run(TaskTarget("TaskDelayCompletes"), new FrayConfiguration
         {
             Iterations = 20,
@@ -267,7 +266,7 @@ public class RewriterTests : IClassFixture<RewrittenAssemblyFixture>
         });
 
         Assert.True(result.BugFound == null, result.ErrorReport);
-        Assert.True(Environment.TickCount64 - start < 10_000, "Controlled Task.Delay took wall-clock time.");
+        Assert.True(result.ElapsedMilliseconds < 30_000, "Controlled Task.Delay took wall-clock time.");
     }
 
     [Fact]

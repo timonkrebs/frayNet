@@ -12,7 +12,6 @@ public class RobustnessTests
     [Fact]
     public void LivelockAbortsIterationsWithoutHanging()
     {
-        var start = Environment.TickCount64;
         var result = FrayTestRunner.Run(() =>
         {
             while (true)
@@ -25,7 +24,7 @@ public class RobustnessTests
         Assert.True(result.BugFound == null, result.ErrorReport);
         Assert.Equal(3, result.Iterations);
         Assert.Equal(3, result.AbortedIterations);
-        Assert.True(Environment.TickCount64 - start < 30_000, "Livelock handling consumed wall time.");
+        Assert.True(result.ElapsedMilliseconds < 30_000, "Livelock handling consumed wall time.");
     }
 
     [Theory]
