@@ -49,6 +49,13 @@ public class FrayFactAttribute : FactAttribute
     public bool AllowUncontrolledThreads { get; set; }
 
     /// <summary>
+    /// Do not fail when two threads use the same collection at the same time that is
+    /// not thread-safe, such as a <c>List&lt;T&gt;</c>, and at least one of them changes
+    /// it.
+    /// </summary>
+    public bool AllowCollectionRaces { get; set; }
+
+    /// <summary>
     /// Saves the failing schedule in a folder named after the test below this
     /// directory, which is relative to the working directory of the test process.
     /// </summary>

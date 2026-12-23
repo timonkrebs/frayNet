@@ -5,9 +5,9 @@ using Mono.Cecil.Rocks;
 namespace Fray.Rewriter;
 
 /// <summary>
-/// Finds data that no other thread can access: arrays that a method creates and
-/// keeps to itself, such as the threads that a test starts and joins, and the
-/// object that a constructor initializes.
+/// Finds data that no other thread can access: arrays and collections that a method
+/// creates and keeps to itself, such as the threads that a test starts and joins, and
+/// the object that a constructor initializes.
 /// </summary>
 internal sealed class PrivateData
 {
@@ -15,7 +15,7 @@ internal sealed class PrivateData
     private readonly Operands _operands;
     private readonly Dictionary<Instruction, int> _indices = new();
 
-    /// <summary>Variables, and names of fields of the new object, that only contain arrays of this method.</summary>
+    /// <summary>Variables, and names of fields of the new object, that only contain what this method has created.</summary>
     private readonly HashSet<object> _places;
 
     /// <summary>The index of the first instruction for which the new object might be known to others.</summary>
@@ -41,7 +41,7 @@ internal sealed class PrivateData
 
         var accesses = body.Instructions.Where(i => PlaceOf(i) != null).ToLookup(i => PlaceOf(i)!);
         _places = accesses.Select(place => place.Key).ToHashSet();
-        // A place can depend on others: foreach copies the array to a variable of its own.
+        // A place can depend on others, such as the enumerator of a collection.
         while (_places.RemoveWhere(place => !accesses[place].All(KeepsPrivate)) > 0)
         {
         }
@@ -50,13 +50,17 @@ internal sealed class PrivateData
     /// <summary>Whether the instruction pushes the object under construction, which nobody else knows yet.</summary>
     public bool IsNewObject(Instruction? origin) => IsThis(origin) && _indices[origin!] < _newObjectUntil;
 
-    /// <summary>Whether the first operand of <paramref name="access"/> is such an array, at least until then.</summary>
-    public bool ContainsArrayOf(Instruction access) => _operands.OriginOf(access, 0) is { } origin &&
-        (PlaceOf(origin) is { } place
-            ? _places.Contains(place)
-            // Its elements are initialized before it is assigned, returned or passed on.
-            : IsNewArray(origin) &&
-              _operands.UsesOf(origin).All(use => _indices[use.User] >= _indices[access] || IsHarmless(use)));
+    /// <summary>
+    /// Whether the operand is an array or a collection that no other thread can know, at
+    /// least until <paramref name="user"/> gets it. It can also be the new object itself.
+    /// </summary>
+    public bool IsPrivate(Instruction user, int operand) => _operands.OriginOf(user, operand) is { } origin &&
+        (IsNewObject(origin) ||
+         (PlaceOf(origin) is { } place
+             ? _places.Contains(place)
+             // Its elements are initialized before it is assigned, returned or passed on.
+             : IsNew(origin) &&
+               _operands.UsesOf(origin).All(use => _indices[use.User] >= _indices[user] || IsHarmless(use))));
 
     // -----------------------------------------------------------------
     // Objects
@@ -107,7 +111,7 @@ internal sealed class PrivateData
         use is { Operand: 0, User: { OpCode.Code: Code.Call, Operand: MethodReference { Name: ".ctor" } } };
 
     // -----------------------------------------------------------------
-    // Arrays
+    // Arrays and collections
     // -----------------------------------------------------------------
 
     /// <summary>What the instruction loads from or stores to: a variable, or a field of an object that stays private.</summary>
@@ -117,10 +121,10 @@ internal sealed class PrivateData
         {
             case Code.Ldloc or Code.Stloc or Code.Ldloca:
                 var variable = (VariableDefinition)instruction.Operand;
-                return variable.VariableType.WithoutModifiers() is ArrayType ? variable : null;
+                return CanBePrivate(variable.VariableType) ? variable : null;
             case Code.Ldfld or Code.Stfld or Code.Ldflda when _knowsFields:
                 var field = (FieldReference)instruction.Operand;
-                return field.FieldType.WithoutModifiers() is ArrayType && IsOwnClass(field.DeclaringType) &&
+                return CanBePrivate(field.FieldType) && IsOwnClass(field.DeclaringType) &&
                     IsThis(_operands.OriginOf(instruction, 0))
                         ? field.FullName
                         : null;
@@ -129,22 +133,43 @@ internal sealed class PrivateData
         }
     }
 
+    /// <summary>Also an enumerator, for example. It is as private as the collection that it belongs to.</summary>
+    private static bool CanBePrivate(TypeReference type) =>
+        type.WithoutModifiers() is ArrayType || CollectionCalls.IsCollection(type);
+
     private bool IsOwnClass(TypeReference type) => type.GetElementType().FullName == _body.Method.DeclaringType.FullName;
 
     private bool KeepsPrivate(Instruction access)
     {
         switch (access.OpCode.Code)
         {
-            case Code.Ldloc or Code.Ldfld:
+            // The methods of a struct, such as most enumerators, get a reference to the variable.
+            case Code.Ldloc or Code.Ldfld or Code.Ldloca:
                 return IsUsedHarmlessly(access);
             case Code.Stloc or Code.Stfld:
                 var value = _operands.OriginOf(access, access.OpCode.Code == Code.Stloc ? 0 : 1);
                 return value != null &&
                     (value.OpCode.Code == Code.Ldnull ||
-                     (PlaceOf(value) is { } place ? _places.Contains(place) : IsNewArray(value) && IsUsedHarmlessly(value)));
+                     (PlaceOf(value) is { } place ? _places.Contains(place) : IsNew(value) && IsUsedHarmlessly(value)));
             default:
-                return false; // A reference to it
+                return false; // A reference to the field
         }
+    }
+
+    /// <summary>Whether the instruction creates an array or a collection, or something that only refers to private ones.</summary>
+    private bool IsNew(Instruction instruction)
+    {
+        if (instruction.OpCode.Code == Code.Newarr || CollectionCalls.CreatesCollection(instruction))
+        {
+            return true;
+        }
+        if (instruction.Operand is not MethodReference || instruction.OpCode.FlowControl != FlowControl.Call)
+        {
+            return false;
+        }
+        var sources = Enumerable.Range(0, _operands.CountOf(instruction))
+            .Where(operand => CollectionCalls.LifetimeOf(instruction, operand) == CollectionCalls.Lifetime.Result).ToList();
+        return sources.Count > 0 && sources.All(operand => IsPrivate(instruction, operand));
     }
 
     private bool IsUsedHarmlessly(Instruction origin) =>
@@ -152,20 +177,19 @@ internal sealed class PrivateData
 
     private bool IsHarmless((Instruction User, int Operand) use) => use.User.OpCode.Code switch
     {
-        >= Code.Ldelema and <= Code.Stelem_Any or Code.Ldlen => use.Operand == 0,
-        Code.Call => use.Operand == 0 && use.User.Operand is MethodReference { DeclaringType: ArrayType },
+        >= Code.Ldelema and <= Code.Stelem_Any or Code.Ldlen or Code.Initobj => use.Operand == 0,
+        Code.Call or Code.Callvirt or Code.Newobj => IsHarmlessCall(use.User, use.Operand),
         Code.Stloc or Code.Stfld => PlaceOf(use.User) is { } place && _places.Contains(place),
         Code.Pop or Code.Brtrue or Code.Brfalse or Code.Beq or Code.Bne_Un or Code.Ceq or Code.Cgt_Un => true,
+        // The method is done with it.
+        Code.Ret => true,
         _ => false,
     };
 
-    private static bool IsNewArray(Instruction instruction) => instruction.OpCode.Code switch
+    private bool IsHarmlessCall(Instruction call, int operand) => CollectionCalls.LifetimeOf(call, operand) switch
     {
-        Code.Newarr => true,
-        Code.Newobj => instruction.Operand is MethodReference { DeclaringType: ArrayType },
-        // Always a copy in .NET, such as the end of a LINQ query.
-        Code.Call or Code.Callvirt => instruction.Operand is MethodReference { Name: nameof(Enumerable.ToArray) } method &&
-            $"{method.DeclaringType.GetElementType().Namespace}.".StartsWith("System.", StringComparison.Ordinal),
+        CollectionCalls.Lifetime.Call => true,
+        CollectionCalls.Lifetime.Result => IsUsedHarmlessly(call),
         _ => false,
     };
 }

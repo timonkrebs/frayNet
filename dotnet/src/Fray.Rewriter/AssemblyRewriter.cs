@@ -20,7 +20,10 @@ public sealed class RewriterOptions
     /// <summary>Renames the rewritten assembly (avoids identity clashes when the original is also loaded).</summary>
     public string? NewAssemblyName { get; init; }
 
-    /// <summary>Insert scheduling points before accesses to memory that threads can share.</summary>
+    /// <summary>
+    /// Insert scheduling points before accesses to memory that threads can share, and before
+    /// calls on collections that are not thread-safe.
+    /// </summary>
     public bool InstrumentMemoryAccesses { get; init; } = true;
 }
 
@@ -149,6 +152,7 @@ public static class AssemblyRewriter
         var module = assembly.MainModule;
         var redirected = 0;
         var instrumented = 0;
+        MethodGroups.Unfold(module);
         foreach (var type in module.GetTypes())
         {
             foreach (var method in type.Methods)
@@ -277,19 +281,31 @@ public static class AssemblyRewriter
         }
 
         // Other threads wait until a static constructor has initialized its type.
-        if (instrumentMemory && !(method.IsConstructor && method.IsStatic))
+        if (!(method.IsConstructor && method.IsStatic))
         {
-            instrumented += InstrumentAccesses(new InstrumentedMethod(method, redirections), body);
+            instrumented += InstrumentAccesses(new InstrumentedMethod(method, redirections), body, instrumentMemory);
         }
 
         body.OptimizeMacros();
     }
 
     /// <summary>Returns how many instructions got a hook.</summary>
-    private static int InstrumentAccesses(InstrumentedMethod method, MethodBody body)
+    private static int InstrumentAccesses(InstrumentedMethod method, MethodBody body, bool instrumentMemory)
     {
         var memory = new MemoryInstrumenter(method);
-        var count = body.Instructions.ToList().Count(memory.TryInstrument);
+        var collections = new CollectionInstrumenter(method);
+        var count = 0;
+        foreach (var instruction in body.Instructions.ToList())
+        {
+            var isInstrumented = instrumentMemory && memory.TryInstrument(instruction);
+            if (instruction.OpCode.Code is Code.Call or Code.Callvirt or Code.Newobj &&
+                // A thread-safe collection is there to be shared, like a lock.
+                (instrumentMemory || CollectionCalls.IsConcurrent((MethodReference)instruction.Operand)))
+            {
+                isInstrumented |= collections.TryInstrument(instruction);
+            }
+            count += isInstrumented ? 1 : 0;
+        }
         method.Inserter.Complete();
         return count;
     }

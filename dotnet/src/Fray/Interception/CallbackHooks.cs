@@ -84,6 +84,6 @@ public static class CallbackHooks
         return false;
     }
 
-    private static bool IsRewritten(Assembly assembly) => (bool)RewrittenAssemblies.GetValue(assembly,
+    internal static bool IsRewritten(Assembly assembly) => (bool)RewrittenAssemblies.GetValue(assembly,
         static a => a.IsDefined(typeof(FrayRewrittenAttribute), inherit: false));
 }

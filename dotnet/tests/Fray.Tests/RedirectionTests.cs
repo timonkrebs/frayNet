@@ -36,7 +36,9 @@ public sealed class RedirectionTests : IDisposable
         {
             foreach (var type in replaced)
             {
-                var closed = type.IsGenericTypeDefinition ? type.MakeGenericType(typeof(string)) : type;
+                var closed = type.IsGenericTypeDefinition
+                    ? type.MakeGenericType(type.GetGenericArguments().Select(_ => typeof(string)).ToArray())
+                    : type;
                 foreach (var member in closed.GetMembers(BindingFlags.Public | BindingFlags.Static |
                     BindingFlags.Instance | BindingFlags.DeclaredOnly).OfType<MethodBase>())
                 {

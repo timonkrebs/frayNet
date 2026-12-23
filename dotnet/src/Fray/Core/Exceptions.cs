@@ -29,6 +29,18 @@ public sealed class LivenessException : TargetTerminateException
 }
 
 /// <summary>
+/// Two threads use a collection at the same time that does not support this (see
+/// <see cref="FrayConfiguration.AllowCollectionRaces"/>).
+/// </summary>
+public sealed class CollectionRaceException : Exception
+{
+    internal CollectionRaceException(string message, string stackTrace) : base(message) => StackTrace = stackTrace;
+
+    /// <summary>Where the second thread is. The report also shows where the first one is.</summary>
+    public override string StackTrace { get; }
+}
+
+/// <summary>
 /// Code of the test ran on threads that Fray does not control (see
 /// <see cref="FrayConfiguration.AllowUncontrolledThreads"/>).
 /// </summary>

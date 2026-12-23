@@ -54,7 +54,6 @@ internal sealed class UncontrolledApiScanner
         [Tasks + "ConcurrentExclusiveSchedulerPair"] = "ConcurrentScheduler ExclusiveScheduler",
         [Tasks + "TaskAsyncEnumerableExtensions"] = "ConfigureAwait WithCancellation",
         ["System.Collections.Concurrent.BlockingCollection"] = "BoundedCapacity",
-        ["System.Collections.Concurrent.ConcurrentDictionary"] = "Comparer",
         ["System.IAsyncResult"] = "AsyncState CompletedSynchronously",
         ["System.Lazy"] = "ToString Metadata",
         ["System.TimeProvider"] =
@@ -81,7 +80,6 @@ internal sealed class UncontrolledApiScanner
         // Only used together with an API that is reported itself.
         Tasks + "ParallelOptions", Tasks + "ParallelLoopState", Tasks + "ParallelLoopResult",
         Tasks + "Sources.ManualResetValueTaskSourceCore", Threading + "Channels.Channel",
-        "System.Collections.Concurrent.Partitioner", "System.Collections.Concurrent.OrderablePartitioner",
         // Redirected as far as necessary.
         CompilerServices + "AsyncTaskMethodBuilder", CompilerServices + "AsyncValueTaskMethodBuilder",
         CompilerServices + "AsyncVoidMethodBuilder", CompilerServices + "ConfiguredAsyncDisposable",
@@ -102,12 +100,6 @@ internal sealed class UncontrolledApiScanner
         [Tasks + "ValueTask"] = "IsCompleted IsCompletedSuccessfully IsFaulted IsCanceled",
         [Threading + "Channels.ChannelReader"] = "TryRead TryPeek Count CanCount CanPeek",
         [Threading + "Channels.ChannelWriter"] = "TryWrite Complete TryComplete",
-        ["System.Collections.Concurrent.ConcurrentBag"] = "*",
-        ["System.Collections.Concurrent.ConcurrentDictionary"] = "*",
-        ["System.Collections.Concurrent.ConcurrentDictionary/AlternateLookup"] = "*",
-        ["System.Collections.Concurrent.ConcurrentQueue"] = "*",
-        ["System.Collections.Concurrent.ConcurrentStack"] = "*",
-        ["System.Collections.Concurrent.IProducerConsumerCollection"] = "*",
         ["System.IAsyncResult"] = "IsCompleted",
         ["System.ComponentModel.BackgroundWorker"] = "CancellationPending IsBusy CancelAsync",
     };
@@ -116,7 +108,7 @@ internal sealed class UncontrolledApiScanner
     {
         "System.Lazy", "System.TimeProvider", "System.Timers.Timer", "System.ComponentModel.BackgroundWorker",
         "System.Linq.ParallelEnumerable", AsyncLinq, "System.Collections.Generic.IAsyncEnumerator",
-        "System.IAsyncResult",
+        "System.IAsyncResult", "System.Collections.Concurrent.BlockingCollection",
     };
 
     /// <summary>What Fray can resume an async method from.</summary>
@@ -243,7 +235,6 @@ internal sealed class UncontrolledApiScanner
 
     private static bool IsConcurrencyType(string type) =>
         type.StartsWith(Threading, StringComparison.Ordinal) ||
-        type.StartsWith("System.Collections.Concurrent.", StringComparison.Ordinal) ||
         (type.StartsWith(CompilerServices, StringComparison.Ordinal) &&
             (type.Contains("Async") || type.Contains("Await"))) ||
         OtherConcurrencyTypes.Contains(type);

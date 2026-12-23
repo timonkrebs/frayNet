@@ -19,6 +19,9 @@ internal sealed class Redirections : IDisposable
     private readonly Dictionary<string, MethodDefinition> _replacements = new();
     private readonly HashSet<string> _replacedTypes = new();
 
+    /// <summary>The name of the first type for which a type contains replacements.</summary>
+    private readonly Dictionary<string, string> _namesOfReplaced = new();
+
     /// <summary>The replacements for <paramref name="assembly"/>, which was read from <paramref name="path"/>.</summary>
     /// <exception cref="RewriteException">The Fray.dll next to it is from another version.</exception>
     public static Redirections For(AssemblyDefinition assembly, string path)
@@ -52,6 +55,7 @@ internal sealed class Redirections : IDisposable
             var replaced = ((CustomAttributeArgument[])attribute.ConstructorArguments[0].Value)
                 .Select(argument => ((TypeReference)argument.Value).FullName).ToArray();
             _replacedTypes.UnionWith(replaced);
+            _namesOfReplaced[type.FullName] = replaced[0];
             foreach (var method in type.Methods.Where(m => m.IsPublic))
             {
                 _replacements.Add(KeyOfReplacement(method, replaced), method);
@@ -109,6 +113,10 @@ internal sealed class Redirections : IDisposable
         }
         return instance;
     }
+
+    /// <summary>The full name of the type as the test knows it: Fray may stand in for that one here.</summary>
+    public string NameOfReplaced(TypeReference type) =>
+        _namesOfReplaced.GetValueOrDefault(type.GetElementType().FullName, type.GetElementType().FullName);
 
     /// <summary>Whether at least one overload of the method is replaced.</summary>
     public bool ReplacesAnOverloadOf(MethodReference method)

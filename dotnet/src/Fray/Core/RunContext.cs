@@ -52,6 +52,9 @@ public sealed class RunContext
     private int _mainThreadIndex = -1;
     private bool _mainExiting;
 
+    /// <summary>The thread that adds to the <see cref="ErrorReport"/> where it is as soon as it runs.</summary>
+    private ThreadContext? _reportsPlace;
+
     /// <summary>How often <see cref="FindUnknownLock"/> may look: this often, and then once for so many decisions.</summary>
     private const int FreeLockSearches = 20;
     private const int DecisionsPerLockSearch = 10;
@@ -856,6 +859,59 @@ public sealed class RunContext
         context.PendingOperation = new MemoryOperation(resourceId, type);
         context.State = FrayThreadState.Runnable;
         ScheduleNextOperation(true);
+    }
+
+    // ---------------------------------------------------------------------
+    // Collections
+    // ---------------------------------------------------------------------
+
+    /// <summary>
+    /// A scheduling point: the current thread is about to use a collection. If another
+    /// one is as well, nothing keeps them from doing so at the same time.
+    /// </summary>
+    internal void CollectionOperation(CollectionOperation operation)
+    {
+        var context = CurrentThread();
+        // A static constructor only runs once, so a replay might not find anything in there.
+        if (!Config.AllowCollectionRaces && !IsWindingDown && context.StaticConstructorDepth == 0 &&
+            _runningThreads.Find(thread => thread is { State: FrayThreadState.Runnable, PendingOperation: CollectionOperation other } &&
+                operation.ConflictsWith(other)) is { } first)
+        {
+            ReportError(CreateCollectionRace(operation, (CollectionOperation)first.PendingOperation));
+            _reportsPlace = first;
+            throw Abort(context, new TargetTerminateException());
+        }
+        if (FindUnknownLock(context))
+        {
+            return;
+        }
+        context.PendingOperation = operation;
+        context.State = FrayThreadState.Runnable;
+        try
+        {
+            ScheduleNextOperation(true);
+        }
+        finally
+        {
+            if (_reportsPlace == context)
+            {
+                // Nobody else can find out where a thread is.
+                _reportsPlace = null;
+                ErrorReport += $"Thread: {context.Name}\n{TestStackTrace.OfCurrentThread()}\n";
+            }
+        }
+    }
+
+    private static CollectionRaceException CreateCollectionRace(CollectionOperation operation, CollectionOperation earlier)
+    {
+        // The other one can use an enumerator or a LINQ query, for example.
+        var type = (operation.ChangesCollection ? operation : earlier).UsedType;
+        return new CollectionRaceException(
+            $"Two threads use the same {TypeNames.Of(type)} at the same time, although it is not thread-safe: " +
+            $"one calls {operation.Method}, and the other one calls {earlier.Method}. " +
+            "In reality, elements can get lost, and this call or a later one can fail or never return. " +
+            "If this does not matter for the test, set AllowCollectionRaces to true.",
+            TestStackTrace.OfCurrentThread());
     }
 
     // ---------------------------------------------------------------------

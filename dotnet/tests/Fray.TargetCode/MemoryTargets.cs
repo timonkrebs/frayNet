@@ -398,6 +398,14 @@ public static class MemoryTargets
                 }
                 Expect(copy[99] == 198, "copy");
                 break;
+            case "array of a method of .NET":
+                var parts = "a,b,c".Split(',');
+                for (var i = 1; i < parts.Length; i++)
+                {
+                    parts[0] += parts[i];
+                }
+                Expect(parts[0] == "abc", "parts");
+                break;
             case "new array":
                 Expect(Enumerable.SequenceEqual(new[] { kind.Length, kind.Length + 1 }, new[] { 9, 10 }), "new array");
                 break;
@@ -526,7 +534,7 @@ public static class MemoryTargets
             case "readonly reference": Expect(FirstOf(numbers).ToString() == "0", kind); break;
             case "class of .NET": Expect(new StrongBox<int>(5).Value == 5, kind); break;
             case "class of another project": Expect(new Statistics().Count == 0, kind); break;
-            case "readonly field of another project": Expect(Statistics.Names.Count == 0, kind); break;
+            case "readonly field of another project": Expect(Statistics.Names != null, kind); break;
             case "parameter of a constructor": Expect(new Copy(new Box<int>()) != null, kind); break;
             case "reference to an element": Set(ref numbers[1]); break;
             case "method of a struct": points[1].Reset(); break;

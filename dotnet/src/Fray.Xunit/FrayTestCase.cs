@@ -32,6 +32,7 @@ public class FrayTestCase : XunitTestCase
     private SchedulerKind _scheduler;
     private int _maxScheduledSteps;
     private bool _allowUncontrolledThreads;
+    private bool _allowCollectionRaces;
     private string? _reportDirectory;
     private string? _replay;
 
@@ -49,6 +50,7 @@ public class FrayTestCase : XunitTestCase
         _maxScheduledSteps = factAttribute.GetNamedArgument<int>(nameof(FrayFactAttribute.MaxScheduledSteps));
         _allowUncontrolledThreads =
             factAttribute.GetNamedArgument<bool>(nameof(FrayFactAttribute.AllowUncontrolledThreads));
+        _allowCollectionRaces = factAttribute.GetNamedArgument<bool>(nameof(FrayFactAttribute.AllowCollectionRaces));
         _reportDirectory = factAttribute.GetNamedArgument<string?>(nameof(FrayFactAttribute.ReportDirectory));
         _replay = factAttribute.GetNamedArgument<string?>(nameof(FrayFactAttribute.Replay));
     }
@@ -61,6 +63,7 @@ public class FrayTestCase : XunitTestCase
         data.AddValue("FrayScheduler", (int)_scheduler);
         data.AddValue("FrayMaxScheduledSteps", _maxScheduledSteps);
         data.AddValue("FrayAllowUncontrolledThreads", _allowUncontrolledThreads);
+        data.AddValue("FrayAllowCollectionRaces", _allowCollectionRaces);
         data.AddValue("FrayReportDirectory", _reportDirectory);
         data.AddValue("FrayReplay", _replay);
     }
@@ -73,6 +76,7 @@ public class FrayTestCase : XunitTestCase
         _scheduler = (SchedulerKind)data.GetValue<int>("FrayScheduler");
         _maxScheduledSteps = data.GetValue<int>("FrayMaxScheduledSteps");
         _allowUncontrolledThreads = data.GetValue<bool>("FrayAllowUncontrolledThreads");
+        _allowCollectionRaces = data.GetValue<bool>("FrayAllowCollectionRaces");
         _reportDirectory = data.GetValue<string?>("FrayReportDirectory");
         _replay = data.GetValue<string?>("FrayReplay");
     }
@@ -91,6 +95,7 @@ public class FrayTestCase : XunitTestCase
         MaxScheduledSteps = _maxScheduledSteps,
         ReportLivelocks = _scheduler == SchedulerKind.Random,
         AllowUncontrolledThreads = _allowUncontrolledThreads,
+        AllowCollectionRaces = _allowCollectionRaces,
         // Tests may share a directory without overwriting each other's reports.
         ReportDirectory = _reportDirectory == null
             ? null

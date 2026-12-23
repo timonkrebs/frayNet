@@ -109,8 +109,9 @@ public class MemoryTests : IClassFixture<RewrittenAssemblyFixture>
     [Fact]
     public void ReadingAReadonlyFieldIsASchedulingPoint()
     {
-        // Fray does not know what happens within a dictionary, only that the threads get to it.
-        var result = Explore(Target<Action>("ChecksBeforeItAdds"));
+        // That the threads can also use the dictionary at the same time is another bug.
+        var result = FrayTestRunner.Run(Target<Action>("ChecksBeforeItAdds"),
+            new FrayConfiguration { Iterations = 300, Seed = 42, AllowCollectionRaces = true });
         Assert.StartsWith("An item with the same key has already been added.", result.BugFound?.Message);
     }
 
@@ -234,6 +235,7 @@ public class MemoryTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("array")]
     [InlineData("array with several dimensions")]
     [InlineData("array of LINQ")]
+    [InlineData("array of a method of .NET")]
     [InlineData("new array")]
     [InlineData("struct")]
     [InlineData("ref")]

@@ -20,7 +20,8 @@ public static class RewriterCommand
           --name NAME        Give the rewritten assembly a new name, so that it can be
                              loaded next to the original.
           --no-memory        Do not add scheduling points before accesses to fields,
-                             arrays and other memory.
+                             arrays and other memory, nor before calls on collections
+                             that are not thread-safe.
           -h, --help         Show this help.
         """;
 

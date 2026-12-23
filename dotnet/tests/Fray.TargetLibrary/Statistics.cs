@@ -11,6 +11,10 @@ public sealed class Statistics
     public int Count;
     public Extremes Extremes;
 
+    public static int Sum(IEnumerable<int> numbers) => numbers.Sum();
+
+    public static int Sum(int[] numbers) => numbers.Sum();
+
     /// <summary>In contrast to the methods of .NET with this name, it does not return a copy.</summary>
     public int[] ToArray() => _history;
 }

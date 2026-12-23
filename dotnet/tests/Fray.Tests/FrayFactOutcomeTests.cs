@@ -1,5 +1,7 @@
 using System.Text.RegularExpressions;
 using Fray.Core;
+using Fray.Core.Operations;
+using Fray.Interception;
 using Fray.Xunit;
 using Xunit;
 using Xunit.Abstractions;
@@ -89,6 +91,15 @@ public class FrayFactOutcomeTests
         Assert.Equal(typeof(UncontrolledThreadException).FullName, Assert.Single(failure.ExceptionTypes));
 
         await Passes(nameof(FrayFactTargets.AllowedPlainThread));
+    }
+
+    [Fact]
+    public async Task CollectionRaceFailsUnlessItIsAllowed()
+    {
+        var failure = await Fails(nameof(FrayFactTargets.CollectionRace));
+        Assert.Contains("Two threads use the same List<int> at the same time", failure.Messages[0]);
+
+        await Passes(nameof(FrayFactTargets.AllowedCollectionRace));
     }
 
     [Fact]
@@ -291,6 +302,22 @@ internal class FrayFactTargets
 
     [FrayFact(Iterations = 1, AllowUncontrolledThreads = true)]
     public void AllowedPlainThread() => PlainThread();
+
+    [FrayFact(Iterations = 100, Seed = 1)]
+    public void CollectionRace()
+    {
+        var list = new List<int>();
+        var threads = Enumerable.Range(0, 2).Select(number => FrayThread.StartNew(() =>
+        {
+            // The rewriter would insert this.
+            CollectionHooks.OnCall(list, CollectionUse.Write, ".Add", isVirtual: false);
+            list.Add(number);
+        })).ToList();
+        threads.ForEach(thread => thread.Join());
+    }
+
+    [FrayFact(Iterations = 100, Seed = 1, AllowCollectionRaces = true)]
+    public void AllowedCollectionRace() => CollectionRace();
 
     [FrayFact(Iterations = 1, ReportDirectory = Reports)]
     public void SavesItsFailure()

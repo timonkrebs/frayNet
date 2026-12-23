@@ -1,7 +1,9 @@
+using System.Collections;
 using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using Fray.Core.Contexts;
+using Fray.Interception;
 
 namespace Fray.Core.Operations;
 
@@ -104,6 +106,108 @@ public sealed class MemoryOperation : RacingOperation
         op is MemoryOperation other &&
         other.Resource == Resource &&
         (Type == MemoryOpType.MemoryWrite || other.Type == MemoryOpType.MemoryWrite);
+}
+
+/// <summary>What a method does with a collection.</summary>
+public enum CollectionUse
+{
+    /// <summary>Others may change the collection meanwhile. Such as <c>Count</c>, which reads a single field.</summary>
+    Peek,
+
+    Read,
+
+    /// <summary>Assigns an element through the indexer, which does not affect the others.</summary>
+    SetItem,
+
+    Write,
+}
+
+/// <summary>The thread is about to use a collection of .NET.</summary>
+internal sealed class CollectionOperation : RacingOperation
+{
+    private readonly object _collection;
+    private readonly CollectionType _type;
+    private readonly object _used;
+    private readonly CollectionUse _use;
+    private readonly object? _key;
+    private readonly bool _isThreadSafe;
+    private readonly string _method;
+
+    /// <param name="collection">The object that contains the elements.</param>
+    /// <param name="used">What leads to it, such as an enumerator. Usually the same object.</param>
+    /// <param name="use">What the method does with it.</param>
+    /// <param name="key">Of the element that the indexer of a dictionary assigns.</param>
+    /// <param name="method">For reports. A dot at the beginning stands for a method of <paramref name="used"/>.</param>
+    /// <param name="runsOwnCode">Whether the method belongs to the test, which might use a lock.</param>
+    public CollectionOperation(object collection, object used, CollectionUse use, object? key, string method, bool runsOwnCode)
+        : base(ObjectIds.Of(collection),
+            use is CollectionUse.Peek or CollectionUse.Read ? MemoryOpType.MemoryRead : MemoryOpType.MemoryWrite)
+    {
+        _collection = collection;
+        _type = CollectionType.Of(collection);
+        _used = used;
+        _use = use;
+        _key = key;
+        _isThreadSafe = runsOwnCode || _type.IsThreadSafe;
+        _method = method;
+    }
+
+    public Type UsedType => _used.GetType();
+
+    public string Method
+    {
+        get
+        {
+            if (!_method.StartsWith('.'))
+            {
+                return _method;
+            }
+            // The classes of LINQ queries are internal, and differ between versions of .NET.
+            var contract = UsedType.Namespace != "System.Linq" ? null
+                : UsedType.GetInterfaces().FirstOrDefault(type =>
+                    type.Name == (_method == ".MoveNext" ? typeof(IEnumerator<>) : typeof(IEnumerable<>)).Name);
+            return TypeNames.Of(contract ?? UsedType) + _method;
+        }
+    }
+
+    /// <summary>Whether it also affects other elements, which depends on what the collection contains by now.</summary>
+    public bool ChangesCollection => _use == CollectionUse.Write ||
+        (_use == CollectionUse.SetItem && !_type.IsList && !(_type.IsDictionary && ContainsKey()));
+
+    public override bool IsRacing(Operation op) =>
+        op is CollectionOperation other && other._collection == _collection &&
+        (Type == MemoryOpType.MemoryWrite || other.Type == MemoryOpType.MemoryWrite);
+
+    /// <summary>
+    /// Whether the collection does not support both at the same time: the result can be one
+    /// that is not possible in any order.
+    /// </summary>
+    public bool ConflictsWith(CollectionOperation other)
+    {
+        if (other._collection != _collection || _isThreadSafe || other._isThreadSafe ||
+            _use == CollectionUse.Peek || other._use == CollectionUse.Peek)
+        {
+            return false;
+        }
+        // These support readers besides a single writer.
+        return _collection is Hashtable or BitArray
+            ? ChangesCollection && other.ChangesCollection
+            : ChangesCollection || other.ChangesCollection;
+    }
+
+    private bool ContainsKey()
+    {
+        // The test may have its own comparer.
+        using var engineScope = FrayRuntime.EnterEngine();
+        try
+        {
+            return _key != null && _used is IDictionary dictionary && dictionary.Contains(_key);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
 }
 
 /// <summary>The thread is about to acquire a lock.</summary>

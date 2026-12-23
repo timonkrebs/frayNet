@@ -151,7 +151,7 @@ internal sealed class MemoryInstrumenter
     /// <summary>
     /// Such as <c>string.Empty</c>. The <c>readonly</c> fields of the user's assemblies never
     /// change either. But reading one may be all that a thread does between two calls of the
-    /// same collection, and other threads need the opportunity to change it there.
+    /// same <c>StringBuilder</c>, and other threads need the opportunity to use it there.
     /// </summary>
     private bool IsConstantOfLibrary(FieldDefinition field) => field.IsInitOnly && !field.Module.IsNextTo(_module);
 
@@ -186,7 +186,7 @@ internal sealed class MemoryInstrumenter
     /// <param name="above">The types of the operands after the array: the index or the indices, and the value if it is written.</param>
     private bool TryInstrumentElement(Instruction access, bool isWrite, params TypeReference[] above)
     {
-        if (_privateData.ContainsArrayOf(access))
+        if (_privateData.IsPrivate(access, 0))
         {
             return false;
         }
@@ -318,9 +318,9 @@ internal sealed class MemoryInstrumenter
                     // What is in a readonly field never changes.
                     return field.TryResolve() is { IsInitOnly: false } ? (false, address) : (true, null);
                 case Code.Ldelema:
-                    return _privateData.ContainsArrayOf(address) ? (true, null) : (false, address);
+                    return _privateData.IsPrivate(address, 0) ? (true, null) : (false, address);
                 case Code.Call when address.Operand is MethodReference { DeclaringType: ArrayType, Name: "Address" }:
-                    return _privateData.ContainsArrayOf(address) ? (true, null) : (false, address);
+                    return _privateData.IsPrivate(address, 0) ? (true, null) : (false, address);
                 case Code.Call when IsCharacterOfText((MethodReference)address.Operand):
                     return (true, null);
                 default:
