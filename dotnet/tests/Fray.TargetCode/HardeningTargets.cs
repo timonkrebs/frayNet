@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using static Fray.TargetCode.Check;
 
 namespace Fray.TargetCode;
@@ -272,5 +273,21 @@ public static class HardeningTargets
     {
         StaticConstructorRace();
         throw new InvalidOperationException("after the static constructor");
+    }
+
+    private static bool _stop;
+
+    public static int LineOfTheLoop { get; private set; }
+
+    private static int CurrentLine([CallerLineNumber] int line = 0) => line;
+
+    /// <summary>The first thing that the loop does is reading a static field.</summary>
+    public static void EndlessLoop()
+    {
+        _stop = false;
+        LineOfTheLoop = CurrentLine() + 1;
+        while (!_stop)
+        {
+        }
     }
 }

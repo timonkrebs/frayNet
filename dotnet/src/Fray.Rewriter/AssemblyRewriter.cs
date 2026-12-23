@@ -276,13 +276,15 @@ public static class AssemblyRewriter
         // objects (and `this` before the base call is not verifiable).
         if (instrumentMemory && !method.IsConstructor)
         {
+            var inserter = new CodeInserter(body);
             foreach (var instruction in body.Instructions.ToList())
             {
-                if (TryInstrumentFieldAccess(body, il, module, redirections, instruction))
+                if (TryInstrumentFieldAccess(body, inserter, module, redirections, instruction))
                 {
                     instrumented++;
                 }
             }
+            inserter.Complete();
         }
 
         body.OptimizeMacros();
@@ -334,28 +336,16 @@ public static class AssemblyRewriter
         {
             var body = usesInMethod.Key.Body;
             body.SimplifyMacros();
-            var il = body.GetILProcessor();
+            var inserter = new CodeInserter(body);
             foreach (var (_, instruction, api) in usesInMethod)
             {
                 var onUse = redirections.FindHelper(typeof(UncontrolledApiHooks), nameof(UncontrolledApiHooks.OnUse), module);
-                InsertBeforeWithRetarget(body, il, FirstPrefixOf(instruction),
-                    new[] { il.Create(OpCodes.Ldstr, api), il.Create(OpCodes.Call, onUse) });
+                inserter.InsertBefore(instruction,
+                    inserter.Il.Create(OpCodes.Ldstr, api), inserter.Il.Create(OpCodes.Call, onUse));
             }
+            inserter.Complete();
             body.OptimizeMacros();
         }
-    }
-
-    /// <summary>
-    /// Prefixes (<c>volatile.</c>, <c>constrained.</c>) must stay glued to their
-    /// instruction: hooks are inserted before the first one.
-    /// </summary>
-    private static Instruction FirstPrefixOf(Instruction instruction)
-    {
-        while (instruction.Previous != null && instruction.Previous.OpCode.OpCodeType == OpCodeType.Prefix)
-        {
-            instruction = instruction.Previous;
-        }
-        return instruction;
     }
 
     /// <summary>
@@ -369,9 +359,10 @@ public static class AssemblyRewriter
         field.DeclaringType.CustomAttributes.Any(a =>
             a.AttributeType.FullName == typeof(CompilerGeneratedAttribute).FullName);
 
-    private static bool TryInstrumentFieldAccess(MethodBody body, ILProcessor il, ModuleDefinition module,
+    private static bool TryInstrumentFieldAccess(MethodBody body, CodeInserter inserter, ModuleDefinition module,
         Redirections redirections, Instruction instruction)
     {
+        var il = inserter.Il;
         var code = instruction.OpCode.Code;
         if (code is not (Code.Ldfld or Code.Stfld or Code.Ldsfld or Code.Stsfld))
         {
@@ -457,63 +448,7 @@ public static class AssemblyRewriter
             }
         }
 
-        InsertBeforeWithRetarget(body, il, FirstPrefixOf(instruction), hook);
+        inserter.InsertBefore(instruction, hook.ToArray());
         return true;
-    }
-
-    /// <summary>
-    /// Inserts <paramref name="hook"/> before <paramref name="anchor"/> and
-    /// retargets branches and exception-handler boundaries that pointed at the
-    /// anchor, so the hook executes as part of the anchored operation (and
-    /// exclusive region ends keep excluding it).
-    /// </summary>
-    private static void InsertBeforeWithRetarget(MethodBody body, ILProcessor il, Instruction anchor,
-        IReadOnlyList<Instruction> hook)
-    {
-        var first = hook[0];
-        foreach (var instruction in hook)
-        {
-            il.InsertBefore(anchor, instruction);
-        }
-        foreach (var instruction in body.Instructions)
-        {
-            if (ReferenceEquals(instruction.Operand, anchor))
-            {
-                instruction.Operand = first;
-            }
-            else if (instruction.Operand is Instruction[] targets)
-            {
-                for (var i = 0; i < targets.Length; i++)
-                {
-                    if (ReferenceEquals(targets[i], anchor))
-                    {
-                        targets[i] = first;
-                    }
-                }
-            }
-        }
-        foreach (var handler in body.ExceptionHandlers)
-        {
-            if (handler.TryStart == anchor)
-            {
-                handler.TryStart = first;
-            }
-            if (handler.TryEnd == anchor)
-            {
-                handler.TryEnd = first;
-            }
-            if (handler.HandlerStart == anchor)
-            {
-                handler.HandlerStart = first;
-            }
-            if (handler.HandlerEnd == anchor)
-            {
-                handler.HandlerEnd = first;
-            }
-            if (handler.FilterStart == anchor)
-            {
-                handler.FilterStart = first;
-            }
-        }
     }
 }

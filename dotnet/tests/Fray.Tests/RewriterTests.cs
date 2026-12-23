@@ -578,4 +578,19 @@ public class RewriterTests : IClassFixture<RewrittenAssemblyFixture>
             }
         }
     }
+
+    [Fact]
+    public void ReportsShowTheRightLine()
+    {
+        const string targets = "Fray.TargetCode.HardeningTargets";
+        var result = FrayTestRunner.Run(Target(targets, "EndlessLoop"), new FrayConfiguration
+        {
+            Iterations = 1,
+            MaxScheduledSteps = 100,
+            ReportLivelocks = true,
+        });
+        Assert.IsType<LivenessException>(result.BugFound);
+        var line = _fixture.Assembly.GetType(targets)!.GetProperty("LineOfTheLoop")!.GetValue(null);
+        Assert.Contains($"HardeningTargets.cs:line {line}", result.BugFound.StackTrace);
+    }
 }
