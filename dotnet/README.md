@@ -262,10 +262,18 @@ code with no Fray reference), then verifies Fray finds its lost update and
 its lock-inversion deadlock — and that its correct code passes and replays
 deterministically.
 
-Known limitations that the tool does not report: accesses to fields of value
-types (structs) and generic-typed field *stores* are not instrumented;
-`ldflda`-based access (e.g. `ref` arguments) is covered only for the intercepted
-`Interlocked` methods; constructors are not memory-instrumented.
+Fray misses races on some data, and the tool does not report that. These accesses
+are no scheduling points:
+
+- elements of arrays
+- fields of structs
+- everything behind a reference or a pointer, such as `ref` parameters and `Span<T>`,
+  except for the methods of `Interlocked`
+- writes to a field whose type depends on a type parameter, such as `T` or `List<T>`
+- fields in constructors
+- whatever happens within .NET: `List<T>.Add`, for example, is a single step
+
+Fray only finds such a race if there is another scheduling point between the accesses.
 
 Waiting for a task that Fray does not control, or resuming through one, fails
 with a `NotSupportedException` instead of stalling the exploration. That concerns
