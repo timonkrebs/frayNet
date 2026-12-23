@@ -48,6 +48,8 @@ public sealed class ScheduleRecorder : IScheduleObserver
 
     public IReadOnlyList<ScheduleRecording> Recordings => _recordings;
 
+    internal List<ScheduleRecording> CopyRecordings() => Snapshot.Of(_recordings);
+
     public void OnExecutionStart()
     {
         _recordings.Clear();

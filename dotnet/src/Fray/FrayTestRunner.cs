@@ -243,7 +243,7 @@ public static class FrayTestRunner
                 // Prefer a bug the engine already found over the watchdog error.
                 bugFound = context.BugFound ?? hang;
                 errorReport = (context.ErrorReport ?? "") + hang.Message + DumpThreads(context);
-                failingSchedule = recorder.RecordingsAtError ?? recorder.Recordings.ToList();
+                failingSchedule = recorder.RecordingsAtError ?? recorder.CopyRecordings();
                 break;
             }
             if (harnessError != null)

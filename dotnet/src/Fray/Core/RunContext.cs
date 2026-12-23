@@ -29,7 +29,15 @@ public sealed class RunContext
     private const int MaxReportedThreads = 20;
 
     private readonly List<ThreadContext> _registeredThreads = new();
+
+    /// <summary>
+    /// The registered threads that have not ended yet, in the same order. A test can
+    /// start thousands of threads one after the other, for example because every
+    /// <c>await</c> continues on a new one, so nothing that happens at every step may
+    /// depend on how many there have been.
+    /// </summary>
     private readonly List<ThreadContext> _runningThreads = new();
+
     private readonly List<ThreadContext> _enabledBuffer = new();
     private readonly HashSet<Thread> _interruptedBeforeStart = new();
 
@@ -61,13 +69,8 @@ public sealed class RunContext
 
     public IReadOnlyList<ThreadContext> RegisteredThreads => _registeredThreads;
 
-    /// <summary>
-    /// The registered threads that have not ended yet, in the same order. A test can
-    /// start thousands of threads one after the other, for example because every
-    /// <c>await</c> continues on a new one, so nothing that happens at every step may
-    /// depend on how many there have been.
-    /// </summary>
-    internal IReadOnlyList<ThreadContext> RunningThreads => _runningThreads;
+    /// <summary>A copy of those that have not ended yet.</summary>
+    internal List<ThreadContext> RunningThreads => Snapshot.Of(_runningThreads);
 
     /// <summary>True once the execution is only draining remaining threads.</summary>
     internal bool IsWindingDown =>
