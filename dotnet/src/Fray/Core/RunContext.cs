@@ -34,10 +34,13 @@ public sealed class RunContext
     /// <summary>
     /// The registered threads that have not ended yet, in the same order. A test can
     /// start thousands of threads one after the other, for example because every
-    /// <c>await</c> continues on a new one, so nothing that happens at every step may
+    /// <see cref="Task.Yield"/> continues on a new one, so nothing that happens at every step may
     /// depend on how many there have been.
     /// </summary>
     private readonly List<ThreadContext> _runningThreads = new();
+
+    /// <summary>Code that waits without a thread, such as an async method, in the order in which it began to wait.</summary>
+    private readonly LinkedList<Resumption> _suspended = new();
 
     private readonly List<ThreadContext> _enabledBuffer = new();
     private readonly HashSet<Thread> _interruptedBeforeStart = new();
@@ -192,11 +195,26 @@ public sealed class RunContext
             {
                 report.Append($"{blocked.Count - MaxReportedThreads} more threads are blocked.\n");
             }
-            if (blocked.Any(entry => entry.ResourceInfo?.Type is ResourceType.Event or ResourceType.Semaphore or
-                ResourceType.CountdownLatch or ResourceType.BlockingCollection or ResourceType.Channel))
+            List<Resumption> suspended;
+            lock (_suspended)
+            {
+                suspended = _suspended.ToList();
+            }
+            foreach (var code in suspended.Take(MaxReportedThreads))
+            {
+                report.Append($"Suspended method: {code.Name}, resource {code.Resource}\n");
+            }
+            if (suspended.Count > MaxReportedThreads)
+            {
+                report.Append($"{suspended.Count - MaxReportedThreads} more methods are suspended.\n");
+            }
+            if (blocked.Select(entry => entry.ResourceInfo?.Type)
+                .Concat(suspended.Select(code => (ResourceType?)code.Resource.Type))
+                .Any(type => type is ResourceType.Event or ResourceType.Semaphore or
+                    ResourceType.CountdownLatch or ResourceType.BlockingCollection or ResourceType.Channel))
             {
                 report.Append("Fray does not notice signals from elsewhere, such as a callback of the operating " +
-                              "system. If one of these threads waits for one, this is a false alarm.\n");
+                              "system. If anything above waits for one, this is a false alarm.\n");
             }
             if (ForeignTasks.FindOverdue() is { Count: > 0 } overdue)
             {
@@ -205,7 +223,7 @@ public sealed class RunContext
             }
             if (_clock.IgnoresTicks)
             {
-                report.Append("A timer kept ticking for a long time, but this did not wake any of these threads. " +
+                report.Append("A timer kept ticking for a long time, but this did not wake any of them. " +
                               "If one of them waits for a later tick, this is a false alarm.\n");
             }
         }
@@ -252,7 +270,8 @@ public sealed class RunContext
     public void WaitForAllThreadsToFinish()
     {
         var context = CurrentThread();
-        while (_runningThreads.Any(t => t.State != FrayThreadState.Created && t != context))
+        while (_runningThreads.Any(t => t.State != FrayThreadState.Created && t != context) ||
+            (_suspended.Count > 0 && !Config.AbortThreadsAfterMainExit && !IsWindingDown))
         {
             try
             {
@@ -409,6 +428,27 @@ public sealed class RunContext
     internal int ProcessorCount => _processorCount ??= 2 + (int)((uint)Randomness.NextInt() % 3);
 
     private int? _processorCount;
+
+    /// <summary>From now on, the code waits for something.</summary>
+    internal void Suspend(Resumption code)
+    {
+        lock (_suspended)
+        {
+            code.Place = _suspended.AddLast(code);
+        }
+    }
+
+    /// <summary>The code can go on, if it has been waiting. A thread that Fray does not control may call this, too.</summary>
+    internal void Resume(Resumption code)
+    {
+        lock (_suspended)
+        {
+            if (code.Place is { List: not null } place)
+            {
+                _suspended.Remove(place);
+            }
+        }
+    }
 
     /// <summary>What this execution knows about an object. Every iteration starts anew.</summary>
     internal TState StateOf<TState>(object obj, Func<TState> create) where TState : class =>
@@ -992,7 +1032,7 @@ public sealed class RunContext
         if (!IsWindingDown)
         {
             ForeignTasks.Look(Step);
-            _clock.Advance(_runningThreads);
+            _clock.Advance(_runningThreads, _suspended.Count > 0);
         }
         _enabledBuffer.Clear();
         foreach (var thread in _runningThreads)
@@ -1024,6 +1064,7 @@ public sealed class RunContext
             "No thread may be in Running state at a schedule point.");
 
         AbortIfWindingDown(currentThread);
+        GoOnUnwinding(currentThread);
 
         FindUnknownLock(currentThread);
         if (currentThread.MustNotBeInterrupted && currentThread.State == FrayThreadState.Runnable)
@@ -1041,7 +1082,8 @@ public sealed class RunContext
 
         if (enabledOperations.Count == 0)
         {
-            if (_runningThreads.All(t => t.State != FrayThreadState.Blocked))
+            if (_runningThreads.All(t => t.State != FrayThreadState.Blocked) &&
+                (_currentThreadIndex != _mainThreadIndex || _suspended.Count == 0))
             {
                 // Nothing left to run: hand control back to the main thread.
                 if (_currentThreadIndex != _mainThreadIndex)
@@ -1137,6 +1179,21 @@ public sealed class RunContext
         if (IsWindingDown && !thread.IsExiting && thread.Index != _mainThreadIndex)
         {
             throw Abort(thread, new TargetTerminateException());
+        }
+    }
+
+    /// <summary>
+    /// Throws again what has ended code that ran while the current thread was completing a task: .NET does
+    /// not pass on the exception.
+    /// </summary>
+    internal void GoOnUnwinding() => GoOnUnwinding(CurrentThread());
+
+    private static void GoOnUnwinding(ThreadContext thread)
+    {
+        if (thread is { Unwinding: { } reason, IsExiting: false, State: not FrayThreadState.MainExiting })
+        {
+            thread.Unwinding = null;
+            throw Abort(thread, reason);
         }
     }
 

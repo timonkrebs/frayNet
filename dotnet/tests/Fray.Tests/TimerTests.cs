@@ -102,6 +102,8 @@ public class TimerTests : IClassFixture<RewrittenAssemblyFixture>
     [Theory]
     [InlineData("GivesUpNextToAHeartbeat")]
     [InlineData("EveryTickMatters")]
+    [InlineData("AMethodWaitsForEveryTick")]
+    [InlineData("HelpsTheTimer")]
     public void ATimerCanTickForALongTime(string method)
     {
         var result = Explore(Target(method), iterations: 3);

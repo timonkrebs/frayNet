@@ -89,7 +89,8 @@ internal sealed class TasksInOrder<TTask> : IAsyncEnumerable<TTask> where TTask 
                         isOver = false;
                         return true;
                     }
-                    _tasks._next = new TaskCompletionSource();
+                    // As in .NET, whoever completes a task does not run the loop.
+                    _tasks._next = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                     var next = ControlledTask.WaitAsync(ControlledTask.Track(_tasks._next.Task), _cancellationToken);
                     await PendingValueTask.Await(next).ConfigureAwait(false);
                     BeforeOperation();

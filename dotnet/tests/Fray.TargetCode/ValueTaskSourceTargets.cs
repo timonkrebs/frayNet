@@ -402,12 +402,26 @@ public static class ValueTaskSourceTargets
     /// <summary>A bug: the first result can get lost.</summary>
     public static void ResetsAPromiseTooEarly()
     {
-        var promise = new Promise(isAsynchronous: false);
+        var promise = new Promise(isAsynchronous: true);
         async Task<int> Wait() => await promise.Result;
         var waiting = Wait();
         promise.Complete(1);
         promise.Reset();
         waiting.Wait();
+    }
+
+    /// <summary>No bug: whoever waits for the first result gets it before the thread that provides it goes on.</summary>
+    public static void ResetsAPromiseAfterItsUse()
+    {
+        var promise = new Promise(isAsynchronous: false);
+        async Task<int> Wait() => await promise.Result;
+        for (var i = 0; i < 3; i++)
+        {
+            var waiting = Wait();
+            promise.Complete(i);
+            promise.Reset();
+            Expect(waiting is { IsCompletedSuccessfully: true, Result: var result } && result == i, "It is not over.");
+        }
     }
 
     public static void NobodyKeepsThePromise()

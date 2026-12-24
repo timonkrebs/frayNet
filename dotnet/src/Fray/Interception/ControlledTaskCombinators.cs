@@ -107,7 +107,8 @@ public static class ControlledTaskCombinators
         var first = new TaskCompletionSource<TTask>();
         foreach (var task in tasks)
         {
-            ControlledTask.OnCompletion(task, first.Task, () => first.TrySetResult(task));
+            ControlledTask.OnCompletion(task, first.Task,
+                () => ControlledTask.Complete(first.Task, () => first.TrySetResult(task)));
         }
         return ControlledTask.Track(first.Task);
     }

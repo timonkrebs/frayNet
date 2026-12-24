@@ -228,6 +228,9 @@ public static class ChannelTargets
         Test(Channel.CreateUnbounded<int>(), full).GetAwaiter().GetResult();
         Expect(!full.Reader.Completion.IsCompleted, "There is still an item.");
         Expect(full.Reader.TryRead(out var item) && item == 1 && full.Reader.Completion.IsCompleted, "It was the last one.");
+        var closed = Channel.CreateUnbounded<int>();
+        Expect(closed.Writer.TryWrite(1) && closed.Writer.TryComplete(), "It was not closed before.");
+        Expect(closed.Reader.ReadAsync().AsTask().Result == 1 && closed.Reader.Completion.IsCompleted, "It was the last one.");
 #if NET10_0_OR_GREATER
         Test(Channel.CreateBounded<int>(0), Channel.CreateBounded<int>(0)).GetAwaiter().GetResult();
 #endif
@@ -283,12 +286,12 @@ public static class ChannelTargets
             var read = channel.Reader.ReadAsync();
             var toRead = channel.Reader.WaitToReadAsync();
             Expect(channel.Writer.TryComplete(failure) && !channel.Writer.TryComplete(), "It was not closed before.");
-            if (failure is OperationCanceledException)
+            if (failure is OperationCanceledException { CancellationToken: var token })
             {
                 Expect(await Fails<OperationCanceledException, int>(read) == failure, "Another exception.");
                 await Fails<TaskCanceledException, int>(channel.Reader.ReadAsync());
-                await Fails<TaskCanceledException>(() => channel.Reader.Completion);
-                Expect(channel.Reader.Completion.IsCanceled, "It was canceled.");
+                var end = await Fails<TaskCanceledException>(() => channel.Reader.Completion);
+                Expect(channel.Reader.Completion.IsCanceled && end.CancellationToken == token, "It was canceled.");
             }
             else
             {
@@ -316,6 +319,15 @@ public static class ChannelTargets
 
         Test(new FormatException()).GetAwaiter().GetResult();
         Test(new OperationCanceledException()).GetAwaiter().GetResult();
+        Test(new OperationCanceledException(Canceled)).GetAwaiter().GetResult();
+    }
+
+    public static void NobodyLooksAtTheFailure(Exception failure)
+    {
+        var channel = Channel.CreateUnbounded<int>();
+        _ = channel.Reader.Completion;
+        _ = channel.Reader.ReadAsync();
+        channel.Writer.Complete(failure);
     }
 
     public static void DropsItems()

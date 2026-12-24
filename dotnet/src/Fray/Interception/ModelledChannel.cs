@@ -19,27 +19,48 @@ internal sealed class ModelledChannel<T> : Channel<T>
     {
         // Unlike a TaskCompletionSource, it passes on the exception that has canceled it.
         private AsyncTaskMethodBuilder<TResult> _builder = AsyncTaskMethodBuilder<TResult>.Create();
+        private bool _isOver;
 
         public CancellationTokenRegistration Cancellation;
+
+        /// <summary>Whether the thread that completes the operation may run the code that awaits it.</summary>
+        public bool MayRunAtOnce { get; init; }
 
         public ValueTask<TResult> Result => new(Pending, 0);
 
         public ValueTask Completion => new(Pending, 0);
 
-        private PendingValueTask<TResult> Pending => new(ControlledTask.Track(_builder.Task), ResourceType.Channel);
+        private PendingValueTask<TResult> Pending => new(ControlledTask.Track(_builder.Task), ResourceType.Channel)
+        {
+            Completer = Completer.Channel,
+            MayRunAtOnce = MayRunAtOnce,
+        };
+
+        /// <summary>From now on, nobody can begin to cancel it.</summary>
+        public void Reserve() => Cancellation.Unregister();
+
+        // Whoever completes several operations may run code of the test in between, which can cancel the others.
 
         public void Complete(TResult result)
         {
-            Cancellation.Unregister();
-            _builder.SetResult(result);
+            if (!_isOver)
+            {
+                _isOver = true;
+                Cancellation.Unregister();
+                _builder.SetResult(result);
+            }
         }
 
         public void Fail(Exception exception)
         {
-            Cancellation.Unregister();
-            _builder.SetException(exception);
-            // Nobody has to look at it.
-            _ = _builder.Task.Exception;
+            if (!_isOver)
+            {
+                _isOver = true;
+                Cancellation.Unregister();
+                _builder.SetException(exception);
+                // Nobody has to look at it.
+                _ = _builder.Task.Exception;
+            }
         }
     }
 
@@ -68,6 +89,13 @@ internal sealed class ModelledChannel<T> : Channel<T>
     private readonly int _capacity;
     private readonly bool _dropsItems;
     private readonly bool _hasSingleReader;
+    private readonly bool _allowsSynchronousContinuations;
+
+    /// <summary>
+    /// Completes like that of the real channel, but a moment later: .NET may hold a lock when it does so, and code of
+    /// the test can go on right then.
+    /// </summary>
+    private readonly TaskCompletionSource _completion;
 
     /// <summary>From then on, nobody has to wait anymore, so that the real channel can answer everything.</summary>
     private volatile bool _isClosed;
@@ -76,13 +104,18 @@ internal sealed class ModelledChannel<T> : Channel<T>
     /// <param name="capacity">How many items there is room for.</param>
     /// <param name="dropsItems">Whether it accepts more than that.</param>
     /// <param name="hasSingleReader">Whether the real channel relies on that.</param>
+    /// <param name="allowsSynchronousContinuations">Whether an operation may run code that waits for it.</param>
     public ModelledChannel(Channel<T> items, int capacity = int.MaxValue, bool dropsItems = false,
-        bool hasSingleReader = false)
+        bool hasSingleReader = false, bool allowsSynchronousContinuations = false)
     {
         _items = items;
         _capacity = capacity;
         _dropsItems = dropsItems;
         _hasSingleReader = hasSingleReader;
+        _allowsSynchronousContinuations = allowsSynchronousContinuations;
+        _completion = new TaskCompletionSource(allowsSynchronousContinuations
+            ? TaskCreationOptions.None
+            : TaskCreationOptions.RunContinuationsAsynchronously);
         Reader = new ModelledReader(this);
         Writer = new ModelledWriter(this);
     }
@@ -121,6 +154,14 @@ internal sealed class ModelledChannel<T> : Channel<T>
 
     private Model ModelIn(RunContext runContext) => runContext.StateOf(this, () => new Model());
 
+    // The documentation only promises that synchronous continuations are possible. This is what .NET really does.
+
+    private bool ReaderMayRunAtOnce(CancellationToken cancellationToken) => _allowsSynchronousContinuations &&
+        (Environment.Version.Major >= 10 || _capacity == int.MaxValue || !cancellationToken.CanBeCanceled);
+
+    private bool WriterMayRunAtOnce(CancellationToken cancellationToken) =>
+        _allowsSynchronousContinuations && _capacity == 0 && cancellationToken.CanBeCanceled;
+
     /// <summary>A loop may repeat the operation until it succeeds.</summary>
     private static bool Polled(bool answer) => FrayRuntime.ControlledContext()?.Polled(answer) ?? answer;
 
@@ -132,10 +173,8 @@ internal sealed class ModelledChannel<T> : Channel<T>
         {
             // Another thread may complete it at the same time.
             BeforeOperation();
-            if (queue.Remove(operation))
-            {
-                operation.Fail(new OperationCanceledException(cancellationToken));
-            }
+            queue.Remove(operation);
+            operation.Fail(new OperationCanceledException(cancellationToken));
         });
         return operation;
     }
@@ -147,6 +186,21 @@ internal sealed class ModelledChannel<T> : Channel<T>
         return all;
     }
 
+    /// <summary>Lets everybody try again who waits for the chance to do so.</summary>
+    private void Wake(List<Operation<bool>> all)
+    {
+        if (Environment.Version.Major >= 10)
+        {
+            all.ForEach(operation => operation.Reserve());
+        }
+        foreach (var operation in all)
+        {
+            // Others may already go on, or cancel an operation that is still to come.
+            BeforeOperation();
+            operation.Complete(true);
+        }
+    }
+
     private static bool TryDequeue<TOperation>(List<TOperation> queue, [NotNullWhen(true)] out TOperation? operation)
         where TOperation : class
     {
@@ -155,12 +209,35 @@ internal sealed class ModelledChannel<T> : Channel<T>
     }
 
     // -----------------------------------------------------------------
-    // One step each
+    // One step each. Whatever completes an operation may run code of the test, so this comes last.
     // -----------------------------------------------------------------
+
+    /// <summary>Has to be called after whatever closes the channel or may take the last item.</summary>
+    private void CompleteIfOver()
+    {
+        var real = _items.Reader.Completion;
+        if (!real.IsCompleted || _completion.Task.IsCompleted)
+        {
+            return;
+        }
+        ControlledTask.Complete(_completion.Task, () =>
+            real.IsCanceled ? _completion.TrySetCanceled(new TaskCanceledException(real).CancellationToken)
+            : real.Exception is { } failure ? _completion.TrySetException(failure.InnerExceptions)
+            : _completion.TrySetResult());
+        // Nobody has to look at it.
+        _ = _completion.Task.Exception;
+    }
+
+    private bool TryTake([MaybeNullWhen(false)] out T item)
+    {
+        var isTaken = _items.Reader.TryRead(out item);
+        CompleteIfOver();
+        return isTaken;
+    }
 
     private bool TryTake(Model model, [MaybeNullWhen(false)] out T item)
     {
-        if (_items.Reader.TryRead(out item))
+        if (TryTake(out item))
         {
             // There is room for another one.
             if (TryDequeue(model.Writers, out var next))
@@ -170,7 +247,7 @@ internal sealed class ModelledChannel<T> : Channel<T>
             }
             else
             {
-                TakeAll(model.WaitingWriters).ForEach(writer => writer.Complete(true));
+                Wake(TakeAll(model.WaitingWriters));
             }
             return true;
         }
@@ -195,7 +272,7 @@ internal sealed class ModelledChannel<T> : Channel<T>
         // can run code of the test. Without a capacity, it does not keep this one.
         var waiting = _capacity > 0 ? TakeAll(model.WaitingReaders) : new List<Operation<bool>>();
         var isWritten = _items.Writer.TryWrite(item);
-        waiting.ForEach(waitingReader => waitingReader.Complete(true));
+        Wake(waiting);
         return isWritten;
     }
 
@@ -205,32 +282,35 @@ internal sealed class ModelledChannel<T> : Channel<T>
         {
             return false;
         }
+        // Nobody else comes anymore.
+        var readers = TakeAll(model.Readers);
+        var writers = TakeAll(model.Writers);
+        var waitingForAny = TakeAll(model.WaitingReaders).Concat(TakeAll(model.WaitingWriters)).ToList();
         var closed = error switch
         {
             null => new ChannelClosedException(),
             OperationCanceledException => error,
             _ => new ChannelClosedException(error),
         };
-        TakeAll(model.Readers).ForEach(reader => reader.Fail(closed));
-        TakeAll(model.Writers).ForEach(writer => writer.Fail(closed));
-        foreach (var waiting in TakeAll(model.WaitingReaders).Concat(TakeAll(model.WaitingWriters)))
+        var completions = readers.Select(reader => (Action)(() => reader.Fail(closed)))
+            .Concat(writers.Select(writer => (Action)(() => writer.Fail(closed))))
+            .Concat(waitingForAny.Select(waiting => error == null
+                ? (Action)(() => waiting.Complete(false))
+                : () => waiting.Fail(error)));
+        foreach (var complete in completions)
         {
-            if (error == null)
-            {
-                waiting.Complete(false);
-            }
-            else
-            {
-                waiting.Fail(error);
-            }
+            // As in Wake.
+            BeforeOperation();
+            complete();
         }
         return true;
     }
 
     private bool Close(Exception? error)
     {
-        var isFirst = _items.Writer.TryComplete(error);
         _isClosed = true;
+        var isFirst = _items.Writer.TryComplete(error);
+        CompleteIfOver();
         return isFirst;
     }
 
@@ -251,7 +331,7 @@ internal sealed class ModelledChannel<T> : Channel<T>
 
         public override Task Completion => FrayRuntime.ControlledContext() == null
             ? _items.Completion
-            : ControlledTask.Track(_items.Completion);
+            : ControlledTask.Track(_channel._completion.Task);
 
         public override bool CanCount => _items.CanCount;
 
@@ -290,24 +370,25 @@ internal sealed class ModelledChannel<T> : Channel<T>
         public override bool TryRead([MaybeNullWhen(false)] out T item) =>
             Polled(_channel.BeforeReading(nameof(TryRead)) is { } model
                 ? _channel.TryTake(model, out item)
-                : _items.TryRead(out item));
+                : _channel.TryTake(out item));
 
         public override ValueTask<T> ReadAsync(CancellationToken cancellationToken = default)
         {
             if (_channel.BeforeReading(nameof(ReadAsync)) is not { } model || _channel._isClosed ||
                 cancellationToken.IsCancellationRequested)
             {
-                return _items.ReadAsync(cancellationToken);
+                var result = _items.ReadAsync(cancellationToken);
+                _channel.CompleteIfOver();
+                return result;
             }
             if (_channel.TryTake(model, out var item))
             {
                 return new ValueTask<T>(item);
             }
-            CancelEarlier(model.Readers);
-            var read = _channel.Wait<Operation<T>, T>(model.Readers, new Operation<T>(), cancellationToken);
+            var read = WaitInsteadOfEarlier(model.Readers, cancellationToken);
             if (_channel._capacity == 0)
             {
-                TakeAll(model.WaitingWriters).ForEach(writer => writer.Complete(true));
+                _channel.Wake(TakeAll(model.WaitingWriters));
             }
             return read.Result;
         }
@@ -323,21 +404,24 @@ internal sealed class ModelledChannel<T> : Channel<T>
             {
                 return new ValueTask<bool>(true);
             }
-            CancelEarlier(model.WaitingReaders);
-            return _channel.Wait<Operation<bool>, bool>(model.WaitingReaders, new Operation<bool>(), cancellationToken).Result;
+            return WaitInsteadOfEarlier(model.WaitingReaders, cancellationToken).Result;
         }
 
-        /// <summary>.NET does this if it was promised that there is only one reader.</summary>
-        private void CancelEarlier<TResult>(List<Operation<TResult>> queue)
+        /// <summary>.NET cancels the earlier operation if it was promised that there is only one reader.</summary>
+        private Operation<TResult> WaitInsteadOfEarlier<TResult>(List<Operation<TResult>> queue,
+            CancellationToken cancellationToken)
         {
-            if (_channel._hasSingleReader)
-            {
-                TakeAll(queue).ForEach(earlier => earlier.Fail(new OperationCanceledException()));
-            }
+            var earlier = _channel._hasSingleReader ? TakeAll(queue) : new List<Operation<TResult>>();
+            var operation = _channel.Wait<Operation<TResult>, TResult>(queue,
+                new Operation<TResult> { MayRunAtOnce = _channel.ReaderMayRunAtOnce(cancellationToken) }, cancellationToken);
+            earlier.ForEach(operation => operation.Fail(new OperationCanceledException()));
+            return operation;
         }
 
         public override IAsyncEnumerable<T> ReadAllAsync(CancellationToken cancellationToken = default) =>
-            new ChannelItems<T>(this, cancellationToken);
+            FrayRuntime.ControlledContext() == null
+                ? base.ReadAllAsync(cancellationToken)
+                : new ChannelItems<T>(this, cancellationToken);
     }
 
     private sealed class ModelledWriter : ChannelWriter<T>
@@ -367,10 +451,12 @@ internal sealed class ModelledChannel<T> : Channel<T>
             {
                 return default;
             }
-            var write = _channel.Wait<WriteOperation, bool>(model.Writers, new WriteOperation { Item = item }, cancellationToken);
+            var write = _channel.Wait<WriteOperation, bool>(model.Writers,
+                new WriteOperation { Item = item, MayRunAtOnce = _channel.WriterMayRunAtOnce(cancellationToken) },
+                cancellationToken);
             if (_channel._capacity == 0)
             {
-                TakeAll(model.WaitingReaders).ForEach(reader => reader.Complete(true));
+                _channel.Wake(TakeAll(model.WaitingReaders));
             }
             return write.Completion;
         }
@@ -386,7 +472,8 @@ internal sealed class ModelledChannel<T> : Channel<T>
             {
                 return new ValueTask<bool>(true);
             }
-            return _channel.Wait<Operation<bool>, bool>(model.WaitingWriters, new Operation<bool>(), cancellationToken).Result;
+            return _channel.Wait<Operation<bool>, bool>(model.WaitingWriters,
+                new Operation<bool> { MayRunAtOnce = _channel.WriterMayRunAtOnce(cancellationToken) }, cancellationToken).Result;
         }
     }
 }

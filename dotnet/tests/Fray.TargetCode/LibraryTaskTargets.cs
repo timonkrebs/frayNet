@@ -31,7 +31,7 @@ public static class LibraryTaskTargets
     }
 
     /// <summary>Has only something to read once somebody lets it.</summary>
-    private sealed class SlowStream : MemoryStream
+    internal sealed class SlowStream : MemoryStream
     {
         private readonly Func<Task> _wait;
 
@@ -457,6 +457,49 @@ public static class LibraryTaskTargets
         end.Wait();
     }
 
+    /// <summary>A stream of items that are the ticks of a timer.</summary>
+    private sealed class Ticks : IAsyncEnumerable<int>, IAsyncEnumerator<int>
+    {
+        private readonly PeriodicTimer _timer;
+
+        public Ticks(PeriodicTimer timer) => _timer = timer;
+
+        public int Current => 1;
+
+        public IAsyncEnumerator<int> GetAsyncEnumerator(CancellationToken cancellationToken = default) => this;
+
+        public ValueTask<bool> MoveNextAsync() => _timer.WaitForNextTickAsync();
+
+        public ValueTask DisposeAsync() => default;
+    }
+
+    /// <summary>A deadlock, although the library goes on with every tick.</summary>
+    public static void ALibraryCountsTheTicks()
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+        JsonSerializer.SerializeAsync(Stream.Null, new Ticks(timer)).Wait();
+    }
+
+    private sealed class WrittenStream : MemoryStream
+    {
+        private readonly Func<ValueTask> _write;
+
+        public WrittenStream(Func<ValueTask> write) => _write = write;
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) =>
+            _write();
+    }
+
+    /// <summary>The library writes to a stream with a source of its own, which takes ten seconds.</summary>
+    public static void ALibraryAwaitsASource()
+    {
+        var written = new ValueTaskSourceTargets.Promise(isAsynchronous: false);
+        var end = JsonSerializer.SerializeAsync(new WrittenStream(() => written.End), 1);
+        Thread.Sleep(10_000);
+        written.Complete(0);
+        end.Wait();
+    }
+
     private sealed class NoticingScheduler : TaskScheduler
     {
         private readonly Action _onQueue;
@@ -571,13 +614,25 @@ public static class LibraryTaskTargets
         Expect(end.IsCompleted, "It should have been fast enough.");
     }
 
-    /// <param name="goOn">Waits for the task, and takes less than a second afterwards.</param>
-    public static void WaitsForASecondAfterTheSignal(Func<Task, Task> goOn)
+    /// <param name="goOn">Waits for the value task, and takes less than a second afterwards.</param>
+    public static void WaitsForASecondAfterTheSignal(Func<ValueTask<int>, Task> goOn)
     {
-        var signal = new TaskCompletionSource();
-        var end = goOn(signal.Task);
-        signal.SetResult();
-        Expect(Task.WaitAny(end, Task.Delay(1000)) == 0, "It should have been fast enough.");
+        var signal = new TaskCompletionSource<int>();
+        var signalElsewhere = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var channel = Channel.CreateUnbounded<int>();
+        var promise = new ValueTaskSourceTargets.Promise(isAsynchronous: false);
+        foreach (var (task, complete) in new (ValueTask<int>, Action)[]
+        {
+            (new(signal.Task), () => signal.SetResult(1)),
+            (new(signalElsewhere.Task), () => signalElsewhere.SetResult(1)),
+            (channel.Reader.ReadAsync(), () => channel.Writer.TryWrite(1)),
+            (promise.Result, () => promise.Complete(1)),
+        })
+        {
+            var end = goOn(task);
+            complete();
+            Expect(Task.WaitAny(end, Task.Delay(1000)) == 0, "It should have been fast enough.");
+        }
     }
 
     /// <param name="waitFor">Returns false if it has given up.</param>

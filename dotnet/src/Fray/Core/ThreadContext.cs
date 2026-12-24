@@ -99,8 +99,14 @@ public sealed class ThreadContext
     /// </summary>
     internal bool IsPoolThread { get; set; }
 
-    /// <summary>Whether it only exists because a timer has ticked, directly or not.</summary>
+    /// <summary>Whether its current code only runs because a timer has ticked, directly or not.</summary>
     internal bool IsTimerWork { get; set; }
+
+    /// <summary>In how many nested pieces of code the thread is that were waiting for something (see <see cref="Resumption"/>).</summary>
+    internal int ResumptionDepth { get; set; }
+
+    /// <summary>What has to be thrown once more (see <see cref="RunContext.GoOnUnwinding()"/>).</summary>
+    internal TargetTerminateException? Unwinding { get; set; }
 
     internal ThreadContext(RunContext runContext, Thread thread, string name, int index, int parentIndex)
     {

@@ -12,11 +12,14 @@ internal interface IPendingValueTask
     /// <summary>For reports: what somebody who awaits it waits for.</summary>
     ResourceType Type { get; }
 
+    /// <summary>What decides in .NET where the code goes on that awaits it.</summary>
+    Completer Completer => Completer.Task;
+
+    /// <summary>Whether this can be the thread that completes it.</summary>
+    bool MayRunAtOnce => true;
+
     /// <summary>Returns what completes at the same time. Throws if somebody else awaits it already.</summary>
     Task StartAwaiting();
-
-    /// <summary>What code that was not rewritten will do as soon as it is complete, if it awaits this.</summary>
-    object? Awaiting => null;
 }
 
 /// <inheritdoc cref="IPendingValueTask"/>
@@ -36,12 +39,18 @@ internal sealed class PendingValueTask<TResult> : IPendingValueTask, IValueTaskS
     }
 
     /// <param name="foreignTask">Its original is what .NET would return to somebody who wants a task instead.</param>
-    public PendingValueTask(ForeignTasks.ForeignTask foreignTask) : this(foreignTask.StandIn, ResourceType.Task) =>
+    public PendingValueTask(ForeignTasks.ForeignTask foreignTask) : this(foreignTask.StandIn, ResourceType.Task)
+    {
         _foreignTask = foreignTask.Original;
+        // Libraries usually have a ManualResetValueTaskSourceCore in their sources, too.
+        Completer = Completer.Source;
+    }
 
     public ResourceType Type { get; }
 
-    public object? Awaiting { get; private set; }
+    public Completer Completer { get; init; }
+
+    public bool MayRunAtOnce { get; init; } = true;
 
     /// <summary>Has to be called before the test looks at the value task or awaits it.</summary>
     public void OnUse() => ControlledTask.Controlled(_foreignTask);
@@ -104,31 +113,22 @@ internal sealed class PendingValueTask<TResult> : IPendingValueTask, IValueTaskS
 
     void IValueTaskSource.GetResult(short token) => GetResult(token);
 
-    /// <summary>
-    /// Only code that was not rewritten calls this, such as the async methods of Fray itself.
-    /// They go on on a thread under Fray's control.
-    /// </summary>
-    public void OnCompleted(Action<object?> continuation, object? state, short token, ValueTaskSourceOnCompletedFlags flags)
-    {
-        void Resume() => continuation(state);
-        var resume = flags.HasFlag(ValueTaskSourceOnCompletedFlags.UseSchedulingContext)
-            ? ControlledAsync.CaptureContext(Resume)
-            : null;
-        Awaiting = state;
-        var end = StartAwaiting().ContinueWith((_, _) => (resume ?? Resume)(), this, CancellationToken.None,
-            TaskContinuationOptions.HideScheduler, CarrierScheduler.ForContinuations);
-        FrayRuntime.ControlledContext()?.ForeignTasks.AddOwn(end);
-    }
+    public void OnCompleted(Action<object?> continuation, object? state, short token,
+        ValueTaskSourceOnCompletedFlags flags) =>
+        Resumption.Register(this, StartAwaiting(), continuation, state, flags);
 }
 
 /// <summary>For the async methods of Fray itself, which work with and without control.</summary>
 internal static class PendingValueTask
 {
-    /// <summary>What to return instead of the result of an async method that must be awaited only once.</summary>
+    /// <summary>What to return instead of the result of an async method that is a part of an async iterator in .NET.</summary>
     public static ValueTask<TResult> Of<TResult>(ValueTask<TResult> result, ResourceType type) =>
         FrayRuntime.ControlledContext() == null || result.IsCompleted
             ? result
-            : new ValueTask<TResult>(new PendingValueTask<TResult>(ControlledTask.Track(result.AsTask()), type), 0);
+            : new ValueTask<TResult>(new PendingValueTask<TResult>(ControlledTask.Track(result.AsTask()), type)
+            {
+                Completer = Completer.Source,
+            }, 0);
 
     /// <summary>What to await instead of the argument.</summary>
     public static ValueTask Await(Task task) =>

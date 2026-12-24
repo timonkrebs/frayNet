@@ -60,8 +60,11 @@ public static class ControlledPeriodicTimer
 
         public ResourceType Type => ResourceType.Timer;
 
-        public Task StartAwaiting() =>
-            _tick.IsCompleted ? Task.CompletedTask : ValueTaskSources.StartAwaiting(_tick);
+        public Completer Completer => Completer.Source;
+
+        public Task StartAwaiting() => _tick.IsCompleted
+            ? Task.CompletedTask
+            : ControlledTask.Track(ValueTaskSources.CompletionOf(_tick));
 
         public bool GetResult(short token) => _tick.Result;
 
@@ -70,28 +73,9 @@ public static class ControlledPeriodicTimer
             : _tick.IsCanceled ? ValueTaskSourceStatus.Canceled
             : ValueTaskSourceStatus.Succeeded;
 
-        /// <summary>Only code that was not rewritten calls this.</summary>
         public void OnCompleted(Action<object?> continuation, object? state, short token,
-            ValueTaskSourceOnCompletedFlags flags)
-        {
-            Action resume = () => continuation(state);
-            if (flags.HasFlag(ValueTaskSourceOnCompletedFlags.FlowExecutionContext))
-            {
-                resume = ControlledAsync.WithCurrentLocals(resume);
-            }
-            if (flags.HasFlag(ValueTaskSourceOnCompletedFlags.UseSchedulingContext))
-            {
-                resume = ControlledAsync.CaptureContext(resume) ?? resume;
-            }
-            if (_tick.IsCompleted)
-            {
-                ControlledThreadPool.UnsafeQueueUserWorkItem(_ => resume(), null);
-            }
-            else
-            {
-                _tick.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(resume);
-            }
-        }
+            ValueTaskSourceOnCompletedFlags flags) =>
+            Resumption.Register(this, StartAwaiting(), continuation, state, flags);
     }
 
     // -----------------------------------------------------------------

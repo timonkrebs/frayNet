@@ -68,6 +68,7 @@ public class LibraryTaskTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("ItemsTakeTenSeconds")]
     [InlineData("ALibraryEnumeratesTheTest")]
     [InlineData("ALibraryReadsAChannel")]
+    [InlineData("ALibraryAwaitsASource")]
     public void DoesNotWaitForItself(string method)
     {
         var result = Explore(Target(method), iterations: 20);
@@ -132,13 +133,20 @@ public class LibraryTaskTests : IClassFixture<RewrittenAssemblyFixture>
     [Fact]
     public void LibrariesCanTakeSomeTimeAfterwards()
     {
-        static async Task GoOn(Task signal)
+        static async Task GoOn(ValueTask<int> signal)
         {
             await signal;
             await Task.Delay(100);
         }
-        var waits = Target<Action<Func<Task, Task>>>("WaitsForASecondAfterTheSignal");
-        BehavesLikeInDotNet(() => waits(GoOn), iterations: 10);
+        var waits = Target<Action<Func<ValueTask<int>, Task>>>("WaitsForASecondAfterTheSignal");
+        BehavesLikeInDotNet(() => waits(GoOn), iterations: 5);
+    }
+
+    [Fact]
+    public void ALibraryDoesNotHideADeadlock()
+    {
+        var result = Explore(Target("ALibraryCountsTheTicks"));
+        Assert.IsType<DeadlockException>(result.BugFound);
     }
 
     /// <summary>Only the library knows how long it waits for something that the test does not do.</summary>

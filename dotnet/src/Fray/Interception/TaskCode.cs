@@ -30,7 +30,7 @@ internal sealed class TaskCode
         if (antecedent != null)
         {
             var controlled = ControlledTask.Controlled(antecedent);
-            ControlledTask.BeforeContinuation(controlled, callsScheduler: !_runsOnCarrier);
+            ControlledTask.BeforeContinuation(controlled);
             // The stand-in for a task does not have its options.
             _mustNotRunInline = !controlled.IsCompleted &&
                 antecedent.CreationOptions.HasFlag(TaskCreationOptions.RunContinuationsAsynchronously);

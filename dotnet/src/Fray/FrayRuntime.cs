@@ -59,6 +59,8 @@ public static class FrayRuntime
 
     internal static void Install(RunContext context) => _activeContext = context;
 
+    internal static bool IsActive(RunContext context) => ReferenceEquals(_activeContext, context);
+
     /// <summary>
     /// Uninstalls <paramref name="context"/> if it is still the active one. An
     /// iteration that timed out may finish much later; it must not take the

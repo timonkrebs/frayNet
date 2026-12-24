@@ -738,6 +738,39 @@ public static class TimerTargets
         }
     }
 
+    /// <summary>The method does not belong to the timer, although it always goes on within a callback.</summary>
+    public static void AMethodWaitsForEveryTick()
+    {
+        var tick = new TaskCompletionSource();
+        async Task Count()
+        {
+            for (var i = 0; i < 1_100; i++)
+            {
+                await tick.Task;
+                tick = new TaskCompletionSource();
+            }
+        }
+        var end = Count();
+        using var timer = new Timer(_ => tick.TrySetResult(), null, 0, 100);
+        end.Wait();
+    }
+
+    /// <summary>The main thread runs the rest of a callback, but it still has work of its own.</summary>
+    public static void HelpsTheTimer()
+    {
+        var source = new TaskCompletionSource();
+        async Task Callback() => await source.Task;
+        using var isWaiting = new ManualResetEventSlim();
+        using var once = new Timer(_ =>
+        {
+            _ = Callback();
+            isWaiting.Set();
+        }, null, 0, Never);
+        isWaiting.Wait();
+        source.SetResult();
+        EveryTickMatters();
+    }
+
     // -----------------------------------------------------------------
     // Timers from elsewhere
     // -----------------------------------------------------------------

@@ -15,10 +15,9 @@ namespace Fray.Interception;
 /// rewritten code intact.
 ///
 /// Model: <c>MoveNext</c> runs inline up to the first suspension, exactly as
-/// in real .NET. At <c>AwaitUnsafeOnCompleted</c> the continuation becomes a
-/// controlled carrier thread that model-joins the awaited task and then
-/// resumes the state machine, so every async method is a schedulable unit of
-/// the exploration. Builder tasks are promise entries completed by
+/// in real .NET. At <c>AwaitUnsafeOnCompleted</c> the rest of the method becomes a
+/// <see cref="Resumption"/>, which goes on where .NET would do so once the awaited
+/// task has completed. Builder tasks are promise entries completed by
 /// <c>SetResult</c>/<c>SetException</c>.
 /// </summary>
 [Replaces(typeof(AsyncTaskMethodBuilder), typeof(AsyncTaskMethodBuilder<>), typeof(AsyncVoidMethodBuilder),
@@ -276,7 +275,7 @@ public static class ControlledAsync
     }
 
     // -----------------------------------------------------------------
-    // Suspension: continuation carriers
+    // Suspension, see Resumption
     // -----------------------------------------------------------------
 
     /// <param name="stateMachine">
@@ -287,126 +286,57 @@ public static class ControlledAsync
     internal static void Suspend<TAwaiter, TStateMachine>(RunContext runContext, ref TAwaiter awaiter,
         TStateMachine stateMachine)
         where TStateMachine : IAsyncStateMachine =>
-        ContinueAfter(runContext, ref awaiter, () => stateMachine.MoveNext());
+        ContinueAfter(runContext, ref awaiter, () => stateMachine.MoveNext(), flowsLocals: true, typeof(TStateMachine));
 
     /// <summary>Calls <paramref name="continuation"/> once that has completed which the awaiter stands for.</summary>
     /// <param name="flowsLocals">Whether the continuation sees the same <see cref="AsyncLocal{T}"/>s.</param>
+    /// <param name="stateMachine">Null if the continuation does not belong to an async method.</param>
     internal static void ContinueAfter<TAwaiter>(RunContext runContext, ref TAwaiter awaiter, Action continuation,
-        bool flowsLocals = true)
+        bool flowsLocals, Type? stateMachine = null)
     {
-        if (!TryFindAwaited(ref awaiter, out var awaited))
-        {
-            LeaveTo(runContext, ref awaiter, continuation);
-            return;
-        }
-        var type = ResourceType.Task;
-        if (awaited is IPendingValueTask pending)
-        {
-            type = pending.Type;
-            try
-            {
-                awaited = pending.StartAwaiting();
-            }
-            catch (Exception e) when (e is not TargetTerminateException)
-            {
-                // In .NET this ends the process: the method cannot go on.
-                ControlledThreadLifecycle.ReportUnhandled(runContext, e);
-                return;
-            }
-        }
-        var resume = CaptureContext(continuation);
-        if (resume != null && IgnoresContext(ref awaiter))
-        {
-            resume = null;
-        }
-        if (awaited == null && resume != null)
-        {
-            // As in .NET, this keeps its place among whatever the test does next.
-            resume();
-            return;
-        }
-        void Resume()
-        {
-            if (awaited is Task task)
-            {
-                // Faults are not surfaced here: the resumed state machine
-                // observes them through the awaiter's GetResult.
-                ControlledTask.Await(runContext, task, type);
-            }
-            (resume ?? continuation)();
-        }
-        const string name = "async-continuation";
-        var carrier = flowsLocals
-            ? ControlledCarrier.Start(runContext, Resume, name)
-            : ControlledCarrier.UnsafeStart(runContext, Resume, name);
-        if (type == ResourceType.Timer)
-        {
-            carrier.IsTimerWork = true;
-        }
-    }
-
-    /// <summary>For an awaiter that is not part of .NET: it decides itself when and where the code goes on.</summary>
-    private static void LeaveTo<TAwaiter>(RunContext runContext, ref TAwaiter awaiter, Action continuation)
-    {
-        continuation = WithCurrentLocals(continuation);
-        if (!CallbackHooks.IsRewritten(typeof(TAwaiter).Assembly))
+        var isKnown = TryFindAwaited(ref awaiter, out var awaited);
+        var isLibrary = !isKnown && !CallbackHooks.IsRewritten(typeof(TAwaiter).Assembly);
+        if (isLibrary)
         {
             UncontrolledCode.RequireLibrary(typeof(TAwaiter));
-            continuation = ForeignTasks.Defer(continuation);
         }
         try
         {
-            if (awaiter is ICriticalNotifyCompletion critical)
+            if (isKnown && awaited is null or Task or IPendingValueTask)
             {
-                critical.UnsafeOnCompleted(continuation);
+                var pending = awaited as IPendingValueTask;
+                new Resumption(runContext, continuation,
+                    usesContext: Resumption.HasContext && !IgnoresContext(ref awaiter), flowsLocals)
+                {
+                    Completer = pending?.Completer ?? Completer.Task,
+                    MayRunAtOnce = pending?.MayRunAtOnce ?? true,
+                    Type = pending?.Type ?? ResourceType.Task,
+                    StateMachine = stateMachine,
+                }.After(awaited as Task ?? pending?.StartAwaiting() ?? Task.CompletedTask);
+                return;
+            }
+            // It decides itself when and where the code goes on.
+            var resumption = new Resumption(runContext, continuation, usesContext: false, flowsLocals: stateMachine != null)
+            {
+                StateMachine = stateMachine,
+            };
+            resumption.WaitFor(awaited ?? awaiter!);
+            var goOn = isLibrary ? ForeignTasks.Defer(resumption) : resumption.Run;
+            if (awaiter is ICriticalNotifyCompletion critical && (stateMachine != null || !flowsLocals))
+            {
+                critical.UnsafeOnCompleted(goOn);
             }
             else
             {
-                ((INotifyCompletion)awaiter!).OnCompleted(continuation);
+                ((INotifyCompletion)awaiter!).OnCompleted(goOn);
             }
         }
-        catch (Exception e) when (e is not TargetTerminateException)
+        catch (Exception e) when (stateMachine != null && e is not TargetTerminateException)
         {
+            // In .NET this ends the process: the method cannot go on.
             ControlledThreadLifecycle.ReportUnhandled(runContext, e);
         }
     }
-
-    /// <summary>
-    /// Null if the current code can go on anywhere after an <c>await</c>. Otherwise it has
-    /// its own <see cref="SynchronizationContext"/> or <see cref="TaskScheduler"/>, which is
-    /// where the returned delegate runs <paramref name="resume"/>.
-    /// </summary>
-    internal static Action? CaptureContext(Action resume)
-    {
-        if (CurrentContext is { } context)
-        {
-            return () =>
-            {
-                var continuation = WithCurrentLocals(resume);
-                ControlledSynchronizationContext.Post(context, _ => continuation(), null);
-            };
-        }
-        var scheduler = TaskScheduler.Current;
-        return scheduler == TaskScheduler.Default
-            ? null
-            : () => Task.Factory.StartNew(resume, CancellationToken.None, TaskCreationOptions.None, scheduler);
-    }
-
-    /// <summary>
-    /// Returns what runs the action with the values that every <see cref="AsyncLocal{T}"/>
-    /// has at the moment.
-    /// </summary>
-    internal static Action WithCurrentLocals(Action action) => ExecutionContext.Capture() is { } context
-        ? () => ExecutionContext.Run(context, _ => action(), null)
-        : action;
-
-    /// <summary>Whether <see cref="CaptureContext"/> returns something.</summary>
-    internal static bool HasContext => CurrentContext != null || TaskScheduler.Current != TaskScheduler.Default;
-
-    private static SynchronizationContext? CurrentContext =>
-        SynchronizationContext.Current is { } context && context.GetType() != typeof(SynchronizationContext)
-            ? context
-            : null;
 
     /// <summary>Whether this is about <c>ConfigureAwait(false)</c>.</summary>
     private static bool IgnoresContext<TAwaiter>(ref TAwaiter awaiter)
@@ -433,8 +363,9 @@ public static class ControlledAsync
 
     /// <summary>Whether it is an awaiter of .NET, so that Fray knows what it waits for.</summary>
     /// <param name="awaited">
-    /// What has to complete first: a <see cref="Task"/> or an <see cref="IPendingValueTask"/>. Null
-    /// means that the result is already there, as with <see cref="Task.Yield"/>.
+    /// What has to complete first: a <see cref="Task"/>, an <see cref="IPendingValueTask"/> or an
+    /// <see cref="System.Threading.Tasks.Sources.IValueTaskSource"/> of the test. Null means that the
+    /// result is already there, as with <see cref="Task.Yield"/>.
     /// </param>
     private static bool TryFindAwaited<TAwaiter>(ref TAwaiter awaiter, out object? awaited)
     {

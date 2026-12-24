@@ -10,7 +10,7 @@ namespace Fray.Interception;
 /// <summary>
 /// Value tasks that have neither a task nor Fray behind them, but an
 /// <see cref="IValueTaskSource"/> of the test, such as an async iterator. The source
-/// itself decides when it completes and how; Fray only waits for that.
+/// itself decides when it completes and how, and who runs the code that waits for it.
 /// </summary>
 internal static class ValueTaskSources
 {
@@ -21,43 +21,37 @@ internal static class ValueTaskSources
     public static bool IsControlled(object source) =>
         source is IPendingValueTask || CallbackHooks.IsRewritten(source.GetType().Assembly);
 
-    /// <summary>What to do with the boxed <paramref name="valueTask"/> to await it.</summary>
-    /// <param name="source">What is behind it.</param>
-    public static IPendingValueTask Find(object valueTask, object source) =>
-        source as IPendingValueTask ?? new Awaited(valueTask, IsControlled(source));
+    /// <summary>
+    /// What has to be awaited instead of the boxed <paramref name="valueTask"/>: an <see cref="IPendingValueTask"/>,
+    /// or the source itself if it knows on its own where to go on.
+    /// </summary>
+    /// <param name="source">What is behind the value task.</param>
+    public static object Find(object valueTask, object source) => IsControlled(source) ? source : new Foreign(valueTask);
 
-    private sealed class Awaited : IPendingValueTask
+    /// <summary>One that threads complete which Fray does not control.</summary>
+    private sealed class Foreign : IPendingValueTask
     {
         private readonly object _valueTask;
-        private readonly bool _isControlled;
 
-        public Awaited(object valueTask, bool isControlled)
-        {
-            _valueTask = valueTask;
-            _isControlled = isControlled;
-        }
+        public Foreign(object valueTask) => _valueTask = valueTask;
 
         public ResourceType Type => ResourceType.Task;
 
-        public Task StartAwaiting() => ValueTaskSources.StartAwaiting(_valueTask, _isControlled);
+        /// <summary>Libraries usually have a <see cref="ManualResetValueTaskSourceCore{TResult}"/> in their sources, too.</summary>
+        public Completer Completer => Completer.Source;
+
+        public Task StartAwaiting() => ControlledTask.Controlled(CompletionOf(_valueTask));
     }
 
-    /// <inheritdoc cref="IPendingValueTask.StartAwaiting"/>
-    public static Task StartAwaiting(object valueTask, bool isControlled = true)
+    /// <summary>
+    /// Returns a task that completes together with a boxed value task, on the same thread. Nobody else may await that one.
+    /// </summary>
+    public static Task CompletionOf(object valueTask)
     {
-        var completion = new Completion();
-        Registrations.GetOrAdd(valueTask.GetType(), FindRegistration)(valueTask, completion.Signal);
-        return isControlled ? ControlledTask.Track(completion.Task) : ControlledTask.Controlled(completion.Task);
+        var completion = new TaskCompletionSource();
+        Registrations.GetOrAdd(valueTask.GetType(), FindRegistration)(valueTask, completion.SetResult);
+        return completion.Task;
     }
-
-    private sealed class Completion : TaskCompletionSource
-    {
-        public void Signal() => SetResult();
-    }
-
-    /// <summary>Whether this belongs to a continuation of Fray that only wakes a thread.</summary>
-    /// <param name="state">What a source gets together with the continuation.</param>
-    public static bool OnlyWakes(object? state) => state is Action { Target: Completion };
 
     private static Action<object, Action> FindRegistration(Type valueTask)
     {

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Threading.Channels;
 using Fray.Core;
 using Xunit;
@@ -11,8 +12,10 @@ public class ChannelTests : IClassFixture<RewrittenAssemblyFixture>
 
     public ChannelTests(RewrittenAssemblyFixture fixture) => _fixture = fixture;
 
-    private Action Target(string method) => _fixture.Assembly.GetType("Fray.TargetCode.ChannelTargets")!
-        .GetMethod(method)!.CreateDelegate<Action>();
+    private Action Target(string method) => Target<Action>(method);
+
+    private TDelegate Target<TDelegate>(string method) where TDelegate : Delegate =>
+        _fixture.Assembly.GetType("Fray.TargetCode.ChannelTargets")!.GetMethod(method)!.CreateDelegate<TDelegate>();
 
     private static FrayResult Explore(Action target) =>
         FrayTestRunner.Run(target, new FrayConfiguration { Iterations = 150, Seed = 42 });
@@ -54,6 +57,31 @@ public class ChannelTests : IClassFixture<RewrittenAssemblyFixture>
     {
         var result = Explore(Target("CancelsAReadOfAnotherIteration"));
         Assert.True(result.BugFound == null, result.ErrorReport);
+    }
+
+    /// <summary>Whoever closes a channel knows why. In .NET, nobody else has to look at it either.</summary>
+    [Fact]
+    public void FailuresDoNotHaveToBeObserved()
+    {
+        const string message = "Nobody has to look at this.";
+        var fails = Target<Action<Exception>>("NobodyLooksAtTheFailure");
+        void Fail() => fails(new FormatException(message));
+        var unobserved = new ConcurrentQueue<string>();
+        void Note(object? sender, UnobservedTaskExceptionEventArgs args) => unobserved.Enqueue(args.Exception.ToString());
+        TaskScheduler.UnobservedTaskException += Note;
+        try
+        {
+            var result = Explore(Fail);
+            Assert.True(result.BugFound == null, result.ErrorReport);
+            WithoutFray.Run(Fail);
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= Note;
+        }
+        Assert.DoesNotContain(unobserved, failure => failure.Contains(message));
     }
 
     [Fact]

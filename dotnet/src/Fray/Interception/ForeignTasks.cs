@@ -67,7 +67,7 @@ internal sealed class ForeignTasks
     /// The tasks of libraries that are going on on threads under Fray's control. Each of these may have to
     /// wait itself, for example because the library calls the test.
     /// </summary>
-    private readonly List<HashSet<object>> _heldUp = new();
+    private readonly List<(Thread Thread, HashSet<object> Tasks)> _heldUp = new();
 
     private readonly object _completion = new();
     private readonly Patience _patience;
@@ -197,13 +197,12 @@ internal sealed class ForeignTasks
 
     /// <summary>
     /// Returns what an awaiter of a library may call wherever it likes. If Fray does not control
-    /// the thread, <paramref name="continuation"/> runs later, on another one.
+    /// the thread, the code runs later, on another one.
     /// </summary>
-    public static Action Defer(Action continuation)
+    public static Action Defer(Resumption code)
     {
         var signal = new TaskCompletionSource();
-        ControlledTask.Controlled(signal.Task).ContinueWith(_ => continuation(), CancellationToken.None,
-            TaskContinuationOptions.ExecuteSynchronously | TaskContinuationOptions.HideScheduler, CarrierScheduler.Inline);
+        Hook.Add(ControlledTask.Controlled(signal.Task), code.Run, afterOthers: true);
         return () => signal.TrySetResult();
     }
 
@@ -219,6 +218,11 @@ internal sealed class ForeignTasks
             if (isRegistered && FrayRuntime.ContextOfCallback() == _runContext)
             {
                 _pending.Remove(foreign);
+                if (IsEndOfAsyncMethod(foreign.Original))
+                {
+                    foreign.CompleteStandIn();
+                    return;
+                }
                 // Whoever completes the task may hold a lock at that moment.
                 CallbackHooks.Enter();
                 try
@@ -237,21 +241,7 @@ internal sealed class ForeignTasks
                 Monitor.PulseAll(_completion);
             }
         }
-        // Must not look like code of the test that runs elsewhere.
-        var flow = ExecutionContext.IsFlowSuppressed() ? default : ExecutionContext.SuppressFlow();
-        try
-        {
-            // Runs on the thread that completes the task, before anything else that waits for it.
-            foreign.Original.ContinueWith(_ => OnCompleted(), CancellationToken.None, TaskContinuationOptions.None,
-                CarrierScheduler.Inline);
-        }
-        finally
-        {
-            if (flow != default)
-            {
-                flow.Undo();
-            }
-        }
+        Hook.Add(foreign.Original, OnCompleted, afterOthers: false);
         isRegistered = true;
     }
 
@@ -444,29 +434,55 @@ internal sealed class ForeignTasks
     {
         if (_pending.Count > 0 && !own.IsCompleted && TaskDependencies.IsAwaitedByLibrary(own))
         {
-            var heldUp = TaskDependencies.FindDependentOn(new[] { own });
+            var heldUp = (Thread.CurrentThread, TaskDependencies.FindDependentOn(new[] { own }));
             _heldUp.Add(heldUp);
-            // Runs after them.
-            own.ContinueWith(_ => _heldUp.Remove(heldUp), CancellationToken.None,
-                TaskContinuationOptions.ExecuteSynchronously, CarrierScheduler.Inline);
+            Hook.Add(own, () => _heldUp.Remove(heldUp), afterOthers: true);
         }
     }
 
+    /// <summary>Lets code of a library go on on the current thread.</summary>
+    /// <param name="waiting">What has been waiting, such as the task of an async method.</param>
+    public void GoOn(object waiting, Action code)
+    {
+        if (_pending.Count == 0)
+        {
+            code();
+            return;
+        }
+        var heldUp = (Thread.CurrentThread, TaskDependencies.FindDependentOn(new[] { waiting }));
+        _heldUp.Add(heldUp);
+        try
+        {
+            code();
+        }
+        finally
+        {
+            _heldUp.Remove(heldUp);
+        }
+    }
+
+    /// <summary>
+    /// Whether the current thread completes a task of a library only because something has happened
+    /// for which async methods have been waiting. These do not hold any lock when they end.
+    /// </summary>
+    private bool IsEndOfAsyncMethod(Task task) =>
+        _heldUp.Exists(entry => entry.Thread == Thread.CurrentThread && entry.Tasks.Contains(task));
+
     private HashSet<object> FindDependentOnTest() => TaskDependencies.FindDependentOn(
-        _ownTasks.Where(TaskDependencies.IsPending).Concat(_heldUp.SelectMany(tasks => tasks)));
+        _ownTasks.Where(TaskDependencies.IsPending).Concat(_heldUp.SelectMany(entry => entry.Tasks)));
 
     /// <summary>A task and its stand-in.</summary>
     internal sealed class ForeignTask
     {
-        private static readonly ConcurrentDictionary<Type, Func<Task, Task, Task>> Followers = new();
+        private static readonly ConcurrentDictionary<Type, Func<Task, (Task, Action)>> Followers = new();
 
-        private readonly TaskCompletionSource _mayComplete = new();
         private readonly Func<ThreadContext> _startCompletion;
 
         public ForeignTask(RunContext runContext, Task original)
         {
             Original = original;
-            StandIn = ControlledTask.Track(FollowerFor(original)(_mayComplete.Task, original));
+            (StandIn, CompleteStandIn) = Follow(original);
+            ControlledTask.Track(StandIn);
             StartTime = runContext.Now;
             FirstStep = runContext.Step;
             _startCompletion = ControlledCarrier.StartLater(runContext, CompleteStandIn, "foreign-task");
@@ -493,33 +509,34 @@ internal sealed class ForeignTasks
         public void StartCompletion() => _startCompletion();
 
         /// <summary>The original task must have completed: the stand-in has the same result.</summary>
-        public void CompleteStandIn() => _mayComplete.SetResult();
+        public Action CompleteStandIn { get; }
 
         /// <summary>Returns another task with the same result as one that has completed.</summary>
         public static Task Copy(Task task)
         {
-            var first = new TaskCompletionSource();
-            var copy = FollowerFor(task)(first.Task, task);
+            var (copy, complete) = Follow(task);
             // Only now, because .NET does not wrap a task if nobody has to wait for it.
-            first.SetResult();
+            complete();
             return copy;
         }
 
-        private static Func<Task, Task, Task> FollowerFor(Task task) => Followers.GetOrAdd(task.GetType(), FindFollower);
-
-        /// <summary>Returns what creates a task that ends like the second one after the first one has ended.</summary>
-        private static Func<Task, Task, Task> FindFollower(Type type) =>
-            TaskDependencies.ResultOf(type) is { } result
+        /// <summary>Returns a task, and what makes it end like the original one.</summary>
+        private static (Task StandIn, Action Complete) Follow(Task original) =>
+            Followers.GetOrAdd(original.GetType(), static type => TaskDependencies.ResultOf(type) is { } result
                 ? typeof(ForeignTask).GetMethod(nameof(FollowWithResult), BindingFlags.NonPublic | BindingFlags.Static)!
-                    .MakeGenericMethod(result).CreateDelegate<Func<Task, Task, Task>>()
-                : Follow;
+                    .MakeGenericMethod(result).CreateDelegate<Func<Task, (Task, Action)>>()
+                : FollowWithoutResult)(original);
 
-        private static Task Follow(Task first, Task second) =>
-            first.ContinueWith(static (_, second) => (Task)second!, second, CancellationToken.None,
-                TaskContinuationOptions.ExecuteSynchronously, CarrierScheduler.Inline).Unwrap();
+        private static (Task, Action) FollowWithoutResult(Task original)
+        {
+            var outer = new TaskCompletionSource<Task>();
+            return (outer.Task.Unwrap(), () => outer.SetResult(original));
+        }
 
-        private static Task FollowWithResult<TResult>(Task first, Task second) =>
-            first.ContinueWith(static (_, second) => (Task<TResult>)second!, second, CancellationToken.None,
-                TaskContinuationOptions.ExecuteSynchronously, CarrierScheduler.Inline).Unwrap();
+        private static (Task, Action) FollowWithResult<TResult>(Task original)
+        {
+            var outer = new TaskCompletionSource<Task<TResult>>();
+            return (outer.Task.Unwrap(), () => outer.SetResult((Task<TResult>)original));
+        }
     }
 }

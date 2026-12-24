@@ -254,20 +254,28 @@ public static class ControlledTaskExtensions
     // .NET reacts to the end of both tasks.
 
     public static Task Unwrap(Task<Task> task) =>
-        FrayRuntime.ControlledContext() == null || ControlledTask.Controlled(task) is not { IsCompleted: false } controlled
-            ? task.Unwrap()
-            : ControlledTask.Track(controlled.ContinueWith(
-                outer => !outer.IsCompletedSuccessfully ? outer.Unwrap()
-                    : outer.Result == null ? null! : ControlledTask.KeepOffThreadPool(outer.Result),
-                CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously,
-                CarrierScheduler.ForContinuations).Unwrap());
+        InnerOf(task, ControlledTask.KeepOffThreadPool, TaskExtensions.Unwrap) is { } inner
+            ? ControlledTask.Track(inner.Unwrap())
+            : task.Unwrap();
 
     public static Task<TResult> Unwrap<TResult>(Task<Task<TResult>> task) =>
-        FrayRuntime.ControlledContext() == null || ControlledTask.Controlled(task) is not { IsCompleted: false } controlled
-            ? task.Unwrap()
-            : ControlledTask.Track(controlled.ContinueWith(
-                outer => !outer.IsCompletedSuccessfully ? outer.Unwrap()
-                    : outer.Result == null ? null! : ControlledTask.KeepOffThreadPool(outer.Result),
-                CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously,
-                CarrierScheduler.ForContinuations).Unwrap());
+        InnerOf(task, ControlledTask.KeepOffThreadPool, TaskExtensions.Unwrap) is { } inner
+            ? ControlledTask.Track(inner.Unwrap())
+            : task.Unwrap();
+
+    /// <summary>Null if there is no need to wait for the inner task.</summary>
+    /// <param name="unwrap">For a task that has failed.</param>
+    private static Task<TTask>? InnerOf<TTask>(Task<TTask> task, Func<TTask, TTask> keepOffThreadPool,
+        Func<Task<TTask>, TTask> unwrap) where TTask : Task
+    {
+        if (FrayRuntime.ControlledContext() == null || ControlledTask.Controlled(task) is not { IsCompleted: false } outer)
+        {
+            return null;
+        }
+        var inner = new TaskCompletionSource<TTask>();
+        ControlledTask.OnCompletion(task, inner.Task, () => ControlledTask.Complete(inner.Task, () =>
+            inner.TrySetResult(!outer.IsCompletedSuccessfully ? unwrap(outer)
+                : outer.Result == null ? null! : keepOffThreadPool(outer.Result))));
+        return inner.Task;
+    }
 }

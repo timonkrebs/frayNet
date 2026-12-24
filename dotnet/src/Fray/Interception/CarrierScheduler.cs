@@ -14,20 +14,13 @@ internal sealed class CarrierScheduler : TaskScheduler
     public static readonly CarrierScheduler ForTasks = new("task-worker");
     public static readonly CarrierScheduler ForContinuations = new("continuation");
 
-    /// <summary>Runs a task at once, on the thread that queues it.</summary>
-    public static readonly CarrierScheduler Inline = new(null);
+    private readonly string _threadName;
 
-    private readonly string? _threadName;
-
-    private CarrierScheduler(string? threadName) => _threadName = threadName;
+    private CarrierScheduler(string threadName) => _threadName = threadName;
 
     protected override void QueueTask(Task task)
     {
-        if (_threadName == null)
-        {
-            TryExecuteTask(task);
-        }
-        else if (FrayRuntime.ControlledContext() is { } runContext)
+        if (FrayRuntime.ControlledContext() is { } runContext)
         {
             var thread = ControlledCarrier.Start(runContext, () => TryExecuteTask(task), _threadName,
                 isPoolThread: !task.CreationOptions.HasFlag(TaskCreationOptions.LongRunning));

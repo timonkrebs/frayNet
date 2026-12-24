@@ -88,7 +88,8 @@ internal sealed class Clock
     }
 
     /// <summary>Wakes the threads whose timeouts have elapsed. Time passes if it has to.</summary>
-    public void Advance(IReadOnlyList<ThreadContext> threads)
+    /// <param name="hasSuspendedCode">Whether there is code that waits without a thread.</param>
+    public void Advance(IReadOnlyList<ThreadContext> threads, bool hasSuspendedCode)
     {
         if (AllPoll(threads))
         {
@@ -102,7 +103,7 @@ internal sealed class Clock
             }
         }
         Elapse(threads, Now);
-        while (HasToWait(threads))
+        while (HasToWait(threads, hasSuspendedCode))
         {
             _foreignTimeouts.Update();
             var deadline = NextDeadline(threads);
@@ -137,10 +138,10 @@ internal sealed class Clock
         return anyPolls;
     }
 
-    /// <summary>Whether no thread can run, although not all of them have ended.</summary>
-    private static bool HasToWait(IReadOnlyList<ThreadContext> threads)
+    /// <summary>Whether no thread can run, although not everything has come to an end.</summary>
+    private static bool HasToWait(IReadOnlyList<ThreadContext> threads, bool hasSuspendedCode)
     {
-        var anyWaits = false;
+        var anyWaits = hasSuspendedCode;
         foreach (var thread in threads)
         {
             if (thread.State == FrayThreadState.Runnable)

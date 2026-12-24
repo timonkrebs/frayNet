@@ -23,6 +23,7 @@ public class ValueTaskSourceTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("ASourceDecidesWhereTheCodeGoesOn")]
     [InlineData("TheCodeCanStayInItsContext")]
     [InlineData("ASourceIsUsedOverAndOver")]
+    [InlineData("ResetsAPromiseAfterItsUse")]
     [InlineData("AWaitingLibraryGoesOnUnderControl")]
     [InlineData("ASourceNeedsNoHelpOfDotNet")]
     [InlineData("AnAwaiterDecidesWhereTheCodeGoesOn")]

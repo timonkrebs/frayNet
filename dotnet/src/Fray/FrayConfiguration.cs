@@ -98,7 +98,10 @@ public sealed class FrayConfiguration
     /// <summary>Explore spurious wakeups of waits, as permitted by monitor semantics.</summary>
     public bool AllowSpuriousWakeups { get; set; } = true;
 
-    /// <summary>Abort remaining controlled threads once the test body returned.</summary>
+    /// <summary>
+    /// Abort remaining controlled threads once the test body returned. Otherwise, they run to
+    /// their end, and so do async methods that are still waiting for something.
+    /// </summary>
     public bool AbortThreadsAfterMainExit { get; set; } = true;
 
     /// <summary>Keep exploring after the first bug instead of stopping.</summary>

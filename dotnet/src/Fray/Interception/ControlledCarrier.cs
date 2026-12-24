@@ -28,26 +28,14 @@ internal static class ControlledCarrier
     internal static ThreadContext UnsafeStart(RunContext runContext, Action body, string name) =>
         UnsafeStart(runContext, parent: null, UncontrolledCode.Current, body, name);
 
-    /// <inheritdoc cref="UnsafeStart(RunContext, Action, string)"/>
-    /// <param name="body"><inheritdoc cref="Start(RunContext, Action{Action}, string)"/></param>
-    internal static void UnsafeStart(RunContext runContext, Action<Action> body, string name) =>
-        UnsafeStart(runContext, parent: null, UncontrolledCode.Current, body, name);
-
     private static ThreadContext UnsafeStart(RunContext runContext, ThreadContext? parent, UncontrolledCode? watcher,
         Action body, string name) =>
-        UnsafeStart(runContext, parent, watcher, waitForItsTurn =>
-        {
-            waitForItsTurn();
-            body();
-        }, name);
-
-    private static ThreadContext UnsafeStart(RunContext runContext, ThreadContext? parent, UncontrolledCode? watcher,
-        Action<Action> body, string name) =>
-        Start(runContext, parent, waitForItsTurn => body(() =>
+        Start(runContext, parent, waitForItsTurn =>
         {
             waitForItsTurn();
             watcher?.Watch();
-        }), name, isPoolThread: true, thread => thread.UnsafeStart());
+            body();
+        }, name, isPoolThread: true, thread => thread.UnsafeStart());
 
     /// <summary>
     /// Starts the thread at the deadline. As with the timers that .NET uses

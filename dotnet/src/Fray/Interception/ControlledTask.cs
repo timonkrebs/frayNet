@@ -25,8 +25,8 @@ public static class ControlledTask
         /// <summary>Those that Fray has added. The test does not see them.</summary>
         public TaskCreationOptions AddedOptions;
 
-        /// <summary>Whether its completion calls a scheduler that the test implements.</summary>
-        public bool CallsScheduler;
+        /// <summary>The code of the test that has awaited it first.</summary>
+        public Resumption? FirstAwait;
     }
 
     private static readonly ConditionalWeakTable<Task, Entry> Entries = new();
@@ -78,12 +78,7 @@ public static class ControlledTask
         return task.IsCompleted ? foreignTasks.FindStandIn(task) ?? task : foreignTasks.StandInFor(task);
     }
 
-    /// <summary>
-    /// Completes a task of the test that may have
-    /// <see cref="TaskCreationOptions.RunContinuationsAsynchronously"/>. Whatever waits for it in the test goes on
-    /// on threads of its own. If a library waits for it as well, .NET would run that code in the
-    /// thread pool. Instead, it goes on on another thread under Fray's control.
-    /// </summary>
+    /// <summary>Completes a task of the test.</summary>
     /// <param name="complete">Returns whether it has completed the task.</param>
     internal static bool Complete(Task task, Func<bool> complete)
     {
@@ -91,86 +86,10 @@ public static class ControlledTask
         {
             return complete();
         }
-        if (!task.CreationOptions.HasFlag(TaskCreationOptions.RunContinuationsAsynchronously) ||
-            !TaskDependencies.IsAwaitedByLibrary(task))
-        {
-            runContext.ForeignTasks.BeforeCompletion(task);
-            return complete();
-        }
-        var caller = FrayRuntime.CurrentThreadContext;
-        var hasCompleted = false;
-        Exception? failure = null;
-        ControlledCarrier.UnsafeStart(runContext, waitForItsTurn =>
-        {
-            // Until then, this happens on behalf of the caller, which waits.
-            FrayRuntime.CurrentThreadContext = caller;
-            var isWaiting = false;
-            // Runs after what wakes the threads of the test, and before the code of the library.
-            task.ContinueWith(_ =>
-            {
-                hasCompleted = true;
-                AllowInlining(task, false);
-                try
-                {
-                    WaitOnce();
-                }
-                catch (TargetTerminateException)
-                {
-                    // The execution ends. The code of the library notices it as soon as it needs Fray.
-                }
-            }, CancellationToken.None, TaskContinuationOptions.None, CarrierScheduler.Inline);
-            void WaitOnce()
-            {
-                if (!isWaiting)
-                {
-                    isWaiting = true;
-                    waitForItsTurn();
-                }
-            }
-            try
-            {
-                hasCompleted = CompleteInline(task, complete);
-            }
-            catch (Exception e) when (!isWaiting)
-            {
-                failure = e;
-            }
-            WaitOnce();
-        }, "continuation");
-        if (failure != null)
-        {
-            ExceptionDispatchInfo.Throw(failure);
-        }
-        return hasCompleted;
-    }
-
-    /// <summary>Like <see cref="Complete"/>, but the library goes on on the current thread.</summary>
-    private static bool CompleteInline(Task task, Func<bool> complete)
-    {
-        FrayRuntime.ControlledContext()?.ForeignTasks.BeforeCompletion(task);
-        AllowInlining(task, true);
-        try
-        {
-            return complete();
-        }
-        finally
-        {
-            AllowInlining(task, false);
-        }
-    }
-
-    /// <summary>.NET only looks at this option once, when the task completes.</summary>
-    private static void AllowInlining(Task task, bool isAllowed)
-    {
-        const int option = (int)TaskCreationOptions.RunContinuationsAsynchronously;
-        if (isAllowed)
-        {
-            Interlocked.And(ref StateFlags(task), ~option);
-        }
-        else
-        {
-            Interlocked.Or(ref StateFlags(task), option);
-        }
+        PrepareCompletion(runContext, task);
+        var isFirst = complete();
+        runContext.GoOnUnwinding();
+        return isFirst;
     }
 
     /// <summary>
@@ -182,20 +101,67 @@ public static class ControlledTask
         if (IsTracked(task) && FrayRuntime.ControlledContext() is { } runContext)
         {
             runContext.BeforeObjectOperation(task, MemoryOpType.MemoryWrite);
-            runContext.ForeignTasks.BeforeCompletion(task);
+            PrepareCompletion(runContext, task);
         }
+    }
+
+    private static void PrepareCompletion(RunContext runContext, Task task)
+    {
+        TakeLibraries(runContext, task);
+        runContext.ForeignTasks.BeforeCompletion(task);
+    }
+
+    /// <summary>
+    /// Libraries that wait for the task must not go on in the real thread pool. If they do so in a place that belongs
+    /// to the test, Fray has to know what runs there.
+    /// </summary>
+    private static void TakeLibraries(RunContext runContext, Task task)
+    {
+        foreach (var code in TaskDependencies.TakeFromDotNet(task, awaited => HasFirstAwait(awaited, runContext)))
+        {
+            void GoOn()
+            {
+                if (code.Combination != null)
+                {
+                    TakeLibraries(runContext, code.Combination);
+                }
+                code.GoOn();
+            }
+            new Resumption(runContext, GoOn, code.Destination) { Awaiting = code.Waiting }.After(code.Awaited);
+            if (code.Next != null)
+            {
+                TaskDependencies.MoveLastBefore(code.Next, code.Awaited);
+            }
+        }
+    }
+
+    /// <summary>Whether the test has awaited the task before anybody else. A static field can contain tasks of earlier executions.</summary>
+    private static bool HasFirstAwait(Task task, RunContext runContext) =>
+        Entries.TryGetValue(task, out var entry) && entry.FirstAwait?.RunContext == runContext;
+
+    /// <summary>
+    /// Of all the code that awaits a task, .NET only lets the one run on the thread that completes the task
+    /// that came first. It must not keep the others waiting.
+    /// </summary>
+    internal static bool TryBeFirstToAwait(Task task, Resumption code)
+    {
+        if (HasFirstAwait(task, code.RunContext) || TaskDependencies.IsAwaited(task))
+        {
+            return false;
+        }
+        GetEntry(task).FirstAwait = code;
+        return true;
     }
 
     /// <summary>
     /// A scheduling point: whether the task has already completed can decide on
     /// which thread its continuation runs.
     /// </summary>
-    internal static void BeforeContinuation(Task task, bool callsScheduler)
+    internal static void BeforeContinuation(Task task)
     {
         if (!task.IsCompleted)
         {
             FrayRuntime.ControlledContext()?.BeforeObjectOperation(task, MemoryOpType.MemoryRead);
-            GetEntry(task).CallsScheduler |= callsScheduler;
         }
     }
 
@@ -255,10 +221,7 @@ public static class ControlledTask
             if (!entry.WakesThreads)
             {
                 entry.WakesThreads = true;
-                // Without ExecuteSynchronously, this happens before any code of the
-                // test that the completion runs, as with the threads that .NET wakes.
-                task.ContinueWith(_ => FrayRuntime.ContextOfCallback()?.Wake(task), CancellationToken.None,
-                    TaskContinuationOptions.None, CarrierScheduler.Inline);
+                Hook.AddWakeUp(task, () => FrayRuntime.ContextOfCallback()?.Wake(task));
             }
         }
         return runContext.WaitUntil(task, type, () => task.IsCompleted, blockedUntil, cancellationToken);
@@ -271,20 +234,35 @@ public static class ControlledTask
     internal static Task KeepOffThreadPool(Task task)
     {
         var controlled = Controlled(task);
-        return controlled.IsCompleted || !task.CreationOptions.HasFlag(TaskCreationOptions.RunContinuationsAsynchronously)
-            ? controlled
-            : controlled.ContinueWith(completed => completed, CancellationToken.None, TaskContinuationOptions.None,
-                CarrierScheduler.ForContinuations).Unwrap();
+        if (controlled.IsCompleted || !RunsOthersElsewhere(task))
+        {
+            return controlled;
+        }
+        Task? end = null;
+        return end = controlled.ContinueWith(completed => CompleteWith(completed, end!), CancellationToken.None,
+            TaskContinuationOptions.HideScheduler, CarrierScheduler.ForContinuations).Unwrap();
     }
 
     /// <inheritdoc cref="KeepOffThreadPool(Task)"/>
     internal static Task<TResult> KeepOffThreadPool<TResult>(Task<TResult> task)
     {
         var controlled = Controlled(task);
-        return controlled.IsCompleted || !task.CreationOptions.HasFlag(TaskCreationOptions.RunContinuationsAsynchronously)
-            ? controlled
-            : controlled.ContinueWith(completed => completed, CancellationToken.None, TaskContinuationOptions.None,
-                CarrierScheduler.ForContinuations).Unwrap();
+        if (controlled.IsCompleted || !RunsOthersElsewhere(task))
+        {
+            return controlled;
+        }
+        Task<TResult>? end = null;
+        return end = controlled.ContinueWith(completed => CompleteWith(completed, end!), CancellationToken.None,
+            TaskContinuationOptions.HideScheduler, CarrierScheduler.ForContinuations).Unwrap();
+    }
+
+    private static TTask CompleteWith<TTask>(TTask completed, Task end) where TTask : Task
+    {
+        if (FrayRuntime.ControlledContext() is { } runContext)
+        {
+            PrepareCompletion(runContext, end);
+        }
+        return completed;
     }
 
     /// <summary>
@@ -307,12 +285,25 @@ public static class ControlledTask
             }
             reaction();
         }
-        Controlled(task).ContinueWith(_ => React(), CancellationToken.None,
-            TaskContinuationOptions.ExecuteSynchronously | TaskContinuationOptions.HideScheduler,
-            task.CreationOptions.HasFlag(TaskCreationOptions.RunContinuationsAsynchronously)
-                ? CarrierScheduler.ForContinuations
-                : CarrierScheduler.Inline);
+        var controlled = Controlled(task);
+        var isTooLate = controlled.IsCompleted;
+        Hook.Add(controlled, () =>
+        {
+            if (!isTooLate && RunsOthersElsewhere(task))
+            {
+                Task.Factory.StartNew(React, CancellationToken.None, TaskCreationOptions.HideScheduler,
+                    CarrierScheduler.ForContinuations);
+            }
+            else
+            {
+                React();
+            }
+        }, afterOthers: true);
     }
+
+    /// <summary>Whether nothing may run on the thread that completes the task. Some only get this option at the last moment.</summary>
+    internal static bool RunsOthersElsewhere(Task task) =>
+        task.CreationOptions.HasFlag(TaskCreationOptions.RunContinuationsAsynchronously);
 
     // -----------------------------------------------------------------
     // Task.Run
@@ -457,32 +448,37 @@ public static class ControlledTask
         {
             return Task.CompletedTask;
         }
-        // The timer must not run any code.
-        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var entry = GetEntry(completion.Task);
-        entry.AddedOptions = TaskCreationOptions.RunContinuationsAsynchronously;
+        var completion = new TaskCompletionSource();
+        Track(completion.Task);
         ModelTimer? timer = null;
         var cancellation = CancellationCallbacks.React(runContext, cancellationToken, () =>
         {
             BeforeCompletion(completion.Task);
-            if (Complete(completion.Task, () => completion.TrySetCanceled(cancellationToken)))
+            if (completion.Task.IsCompleted)
             {
-                timer?.Stop();
+                return;
             }
+            // As in .NET. Unlike the timer, whoever cancels the task does not run what waits for it.
+            Interlocked.Or(ref StateFlags(completion.Task), (int)TaskCreationOptions.RunContinuationsAsynchronously);
+            Complete(completion.Task, () => completion.TrySetCanceled(cancellationToken));
+            timer?.Stop();
         });
         if (milliseconds != Timeout.Infinite)
         {
             timer = ControlledCarrier.StartAt(runContext, runContext.DeadlineFor(milliseconds), () =>
             {
                 cancellation.Unregister();
-                var needsThread = entry.CallsScheduler || TaskDependencies.IsAwaitedByLibrary(completion.Task);
-                if (!needsThread)
+                if (TaskDependencies.OnlyWakes(completion.Task))
                 {
-                    // Somebody may have canceled it at the same time.
                     completion.TrySetResult();
+                    return false;
                 }
-                return needsThread;
-            }, () => CompleteInline(completion.Task, completion.TrySetResult), "delay");
+                return true;
+            }, () =>
+            {
+                PrepareCompletion(runContext, completion.Task);
+                completion.TrySetResult();
+            }, "delay");
         }
         return completion.Task;
     }
