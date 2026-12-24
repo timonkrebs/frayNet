@@ -174,7 +174,7 @@ public sealed class RunContext
                 report.Append($"{blocked.Count - MaxReportedThreads} more threads are blocked.\n");
             }
             if (blocked.Any(entry => entry.ResourceInfo?.Type is ResourceType.Event or ResourceType.Semaphore or
-                ResourceType.CountdownLatch))
+                ResourceType.CountdownLatch or ResourceType.BlockingCollection))
             {
                 report.Append("Fray does not notice signals from elsewhere, such as a callback of the operating " +
                               "system. If one of these threads waits for one, this is a false alarm.\n");

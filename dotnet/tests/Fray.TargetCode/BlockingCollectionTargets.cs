@@ -1,0 +1,310 @@
+using System.Collections;
+using System.Collections.Concurrent;
+using static Fray.TargetCode.Check;
+
+namespace Fray.TargetCode;
+
+/// <summary>Plain code that passes items on with a <see cref="BlockingCollection{T}"/>.</summary>
+public static class BlockingCollectionTargets
+{
+    private static readonly CancellationToken Canceled = new(canceled: true);
+
+    /// <summary>Its lock belongs to the test, so that threads can be interrupted in there.</summary>
+    private sealed class LockedStack : IProducerConsumerCollection<int>
+    {
+        private readonly object _lock = new();
+        private readonly List<int> _items = new();
+
+        public int Count
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    return _items.Count;
+                }
+            }
+        }
+
+        public bool TryAdd(int item)
+        {
+            lock (_lock)
+            {
+                if (item < 0)
+                {
+                    throw new ArgumentException("It must not be negative.");
+                }
+                _items.Add(item);
+                return true;
+            }
+        }
+
+        public bool TryTake(out int item)
+        {
+            lock (_lock)
+            {
+                item = _items.Count > 0 ? _items[^1] : 0;
+                if (_items.Count == 0)
+                {
+                    return false;
+                }
+                _items.RemoveAt(_items.Count - 1);
+                return true;
+            }
+        }
+
+        public int[] ToArray()
+        {
+            lock (_lock)
+            {
+                return _items.ToArray();
+            }
+        }
+
+        public void CopyTo(int[] array, int index) => ToArray().CopyTo(array, index);
+
+        public IEnumerator<int> GetEnumerator() => ((IEnumerable<int>)ToArray()).GetEnumerator();
+
+        bool ICollection.IsSynchronized => false;
+
+        object ICollection.SyncRoot => _lock;
+
+        void ICollection.CopyTo(Array array, int index) => ToArray().CopyTo(array, index);
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    // -----------------------------------------------------------------
+    // Producers and consumers
+    // -----------------------------------------------------------------
+
+    public static void EveryItemArrivesOnce() => PassOn(new BlockingCollection<int>());
+
+    public static void EveryItemArrivesOnceThroughABottleneck() => PassOn(new BlockingCollection<int>(1));
+
+    public static void EveryItemArrivesOnceThroughOwnCode() => PassOn(new BlockingCollection<int>(new LockedStack(), 1));
+
+    private static void PassOn(BlockingCollection<int> items)
+    {
+        int produced = 0, sum = 0;
+        void Produce(int first)
+        {
+            items.Add(first);
+            Expect(items.TryAdd(first + 1, Timeout.Infinite), "Gave up.");
+            if (Interlocked.Increment(ref produced) == 2)
+            {
+                items.CompleteAdding();
+            }
+        }
+
+        Run(
+            () => Produce(1),
+            () => Produce(10),
+            () =>
+            {
+                foreach (var item in items.GetConsumingEnumerable())
+                {
+                    Interlocked.Add(ref sum, item);
+                }
+            },
+            () =>
+            {
+                while (items.TryTake(out var item, Timeout.Infinite))
+                {
+                    Interlocked.Add(ref sum, item);
+                }
+            });
+        Expect(sum == 24, $"Wrong sum: {sum}.");
+        Expect(items is { IsCompleted: true, IsAddingCompleted: true, Count: 0 }, "It is not completed.");
+        Expect(!items.GetConsumingEnumerable().Any(), "There is still an item.");
+    }
+
+    public static void KeepsTheOrder()
+    {
+        using var queue = new BlockingCollection<int>(2);
+        using var stack = new BlockingCollection<int>(new ConcurrentStack<int>());
+        Run(
+            () =>
+            {
+                for (var i = 0; i < 4; i++)
+                {
+                    queue.Add(i);
+                }
+                queue.CompleteAdding();
+            },
+            () =>
+            {
+                Expect(queue.Take() == 0, "This is not the first one.");
+                Expect(queue.GetConsumingEnumerable().SequenceEqual(new[] { 1, 2, 3 }), "Wrong order.");
+            });
+        stack.Add(1);
+        stack.Add(2);
+        Expect(stack.ToArray().SequenceEqual(new[] { 2, 1 }) && stack.SequenceEqual(new[] { 2, 1 }), "Wrong order.");
+        var copy = new int[3];
+        stack.CopyTo(copy, 1);
+        Expect(copy.SequenceEqual(new[] { 0, 2, 1 }) && stack.Take() == 2, "Wrong order.");
+    }
+
+    // -----------------------------------------------------------------
+    // Waiting
+    // -----------------------------------------------------------------
+
+    public static void EveryKindOfWaitEnds()
+    {
+        using var source = new CancellationTokenSource();
+        using var empty = new BlockingCollection<int>();
+        using var full = new BlockingCollection<int>(1) { 1 };
+        var soon = TimeSpan.FromMilliseconds(5);
+        Expect(!empty.TryTake(out _) && !empty.TryTake(out _, 5) && !empty.TryTake(out _, soon) &&
+            !empty.TryTake(out _, 5, source.Token), "There is nothing to take.");
+        Expect(!full.TryAdd(2) && !full.TryAdd(2, 5) && !full.TryAdd(2, soon) && !full.TryAdd(2, 5, source.Token),
+            "There is no room.");
+        Run(
+            () => Throws<OperationCanceledException>(() => empty.Take(source.Token)),
+            () => Throws<OperationCanceledException>(() => full.Add(2, source.Token)),
+            () => Throws<OperationCanceledException>(() => empty.GetConsumingEnumerable(source.Token).Count()),
+            () => Throws<OperationCanceledException>(() => BlockingCollection<int>.TakeFromAny(new[] { empty }, out _, source.Token)),
+            source.Cancel);
+        Run(
+            () => Throws<InvalidOperationException>(() => empty.Take()),
+            () => Expect(!empty.TryTake(out _, 60_000), "There is nothing to take."),
+            () => Expect(!empty.GetConsumingEnumerable().Any(), "There is nothing to take."),
+            empty.CompleteAdding);
+        Run(
+            () => Throws<InvalidOperationException>(() => full.Add(2)),
+            () => Throws<ArgumentException>(() => BlockingCollection<int>.AddToAny(new[] { full }, 2)),
+            full.CompleteAdding);
+        Expect(full.Take() == 1 && full.IsCompleted, "It was not completed.");
+    }
+
+    public static void AWaitingThreadHearsOfTheEnd()
+    {
+        using var full = new BlockingCollection<int>(1) { 1 };
+        Run(
+            () =>
+            {
+                var failure = Throws<InvalidOperationException>(() => full.Add(2));
+                Expect(failure.Message.StartsWith("CompleteAdding may not be used concurrently"), failure.Message);
+            },
+            () =>
+            {
+                Thread.Sleep(1000);
+                full.CompleteAdding();
+            });
+        var failure = Throws<InvalidOperationException>(() => full.Add(2));
+        Expect(failure.Message.StartsWith("The collection has been marked as complete"), failure.Message);
+    }
+
+    public static void TakesWhateverComesFirst()
+    {
+        var both = new[] { new BlockingCollection<string>(1), new BlockingCollection<string>(1) };
+        Run(
+            () => Expect(BlockingCollection<string>.AddToAny(both, "a") is 0 or 1, "Wrong index."),
+            () => Expect(BlockingCollection<string>.TryAddToAny(both, "b", 60_000) is 0 or 1, "Wrong index."),
+            () => Expect(BlockingCollection<string>.TryAddToAny(both, "c", TimeSpan.FromMinutes(1)) is 0 or 1, "Wrong index."),
+            () =>
+            {
+                var taken = new HashSet<string>();
+                var index = BlockingCollection<string>.TakeFromAny(both, out var item);
+                Expect(index is 0 or 1 && taken.Add(item!), "Wrong item.");
+                index = BlockingCollection<string>.TryTakeFromAny(both, out item, Timeout.Infinite);
+                Expect(index is 0 or 1 && taken.Add(item!), "Wrong item.");
+                index = BlockingCollection<string>.TryTakeFromAny(both, out item, TimeSpan.FromMinutes(1));
+                Expect(index is 0 or 1 && taken.Add(item!), "Wrong item.");
+            });
+        Expect(BlockingCollection<string>.TryTakeFromAny(both, out _) == -1, "There is nothing left.");
+        Expect(BlockingCollection<string>.TryAddToAny(both, "d") == 0 && BlockingCollection<string>.TryAddToAny(both, "e") == 1 &&
+            BlockingCollection<string>.TryAddToAny(both, "f") == -1 && BlockingCollection<string>.TryAddToAny(both, "f", 5) == -1,
+            "Each has room for one.");
+        both[0].CompleteAdding();
+        Throws<ArgumentException>(() => BlockingCollection<string>.TryAddToAny(both, "f"));
+        both[1].CompleteAdding();
+        Expect(BlockingCollection<string>.TryTakeFromAny(both, out var last, 5) == 0 && last == "d", "Wrong item.");
+        Expect(BlockingCollection<string>.TakeFromAny(both, out last) == 1 && last == "e", "Wrong item.");
+        Expect(BlockingCollection<string>.TryTakeFromAny(both, out _, Timeout.Infinite) == -1, "There is nothing left.");
+        Throws<ArgumentException>(() => BlockingCollection<string>.TakeFromAny(both, out _));
+    }
+
+    /// <summary>Whoever completes a collection waits for threads that are just adding something.</summary>
+    public static void CompletingWaitsForOwnCode()
+    {
+        using var items = new BlockingCollection<int>(new LockedStack());
+        var added = false;
+        Run(
+            () =>
+            {
+                try
+                {
+                    items.Add(1);
+                    added = true;
+                }
+                catch (InvalidOperationException)
+                {
+                    // It was too late.
+                }
+            },
+            () =>
+            {
+                try
+                {
+                    items.Add(-1);
+                }
+                catch (Exception e) when (e is ArgumentException or InvalidOperationException)
+                {
+                    // It does not accept this, or it was too late.
+                }
+            },
+            items.CompleteAdding);
+        Expect(items.Count == (added ? 1 : 0), "The item is lost.");
+    }
+
+    public static void RejectsWhatDotNetRejects()
+    {
+        var items = new BlockingCollection<int>(3);
+        var others = new[] { items, null! };
+        Throws<ArgumentOutOfRangeException>(() => items.TryTake(out _, -2));
+        Throws<ArgumentOutOfRangeException>(() => items.TryAdd(1, TimeSpan.FromDays(100)));
+        Throws<OperationCanceledException>(() => items.Add(1, Canceled));
+        Throws<OperationCanceledException>(() => items.TryTake(out _, 0, Canceled));
+        Throws<OperationCanceledException>(() => items.GetConsumingEnumerable(Canceled).Any());
+        Throws<ArgumentException>(() => BlockingCollection<int>.AddToAny(others, 1));
+        Throws<ArgumentException>(() => BlockingCollection<int>.TakeFromAny(Array.Empty<BlockingCollection<int>>(), out _));
+        Throws<ArgumentNullException>(() => BlockingCollection<int>.TryTakeFromAny(null!, out _));
+        items.CompleteAdding();
+        items.CompleteAdding();
+        Throws<InvalidOperationException>(() => items.TryAdd(1));
+        Expect(!items.GetConsumingEnumerable(Canceled).Any(), "It does not have to wait.");
+        items.Dispose();
+        Throws<ObjectDisposedException>(() => items.TryTake(out _));
+        Throws<ObjectDisposedException>(() => items.CompleteAdding());
+        Throws<ObjectDisposedException>(() => _ = items.Count);
+    }
+
+    // -----------------------------------------------------------------
+    // Bugs
+    // -----------------------------------------------------------------
+
+    /// <summary>A bug: the other thread can take the item in between.</summary>
+    public static void ChecksBeforeTaking()
+    {
+        using var items = new BlockingCollection<int> { 1 };
+        Both(() =>
+        {
+            if (items.Count > 0)
+            {
+                items.Take();
+            }
+        });
+    }
+
+    /// <summary>A bug: the second producer may still be at it.</summary>
+    public static void TheFirstProducerCompletes()
+    {
+        using var items = new BlockingCollection<int>();
+        Both(() =>
+        {
+            items.Add(1);
+            items.CompleteAdding();
+        });
+    }
+}

@@ -15,6 +15,7 @@ public enum ResourceType
     Task,
     Callback,
     Barrier,
+    BlockingCollection,
 }
 
 /// <summary>Identifies the resource a thread is blocked on, for reports.</summary>

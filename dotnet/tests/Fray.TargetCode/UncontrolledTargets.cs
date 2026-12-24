@@ -12,10 +12,8 @@ public static class UncontrolledTargets
     private static readonly ReaderWriterLock Writing = new();
     private static int _number;
 
-    public static void BlocksForReal(IAsyncResult operation, SemaphoreSlim semaphore, object monitor,
-        BlockingCollection<int> items)
+    public static void BlocksForReal(IAsyncResult operation, SemaphoreSlim semaphore, object monitor)
     {
-        items.Take();
         // It is not the waiting that Fray does not control, but where the handles come from.
         WaitHandle.WaitAny(new[] { semaphore.AvailableWaitHandle, operation.AsyncWaitHandle });
         Monitor.Wait(monitor, 1, exitContext: false);
