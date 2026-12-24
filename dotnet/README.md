@@ -208,9 +208,11 @@ as well.
 
 Some things to keep in mind:
 
-- Files and the network make a test slower. A replay is only exact if they do the same
-  again, no matter how fast. Every iteration should use files of its own, or
-  leave them like it has found them.
+- Files and the network make a test slower. A task that never completes costs most, such as
+  that of a server without clients: once the test waits for it, every timeout can take as
+  long as in reality, up to 5 seconds, and that in every iteration.
+- A replay is only exact if files and the network do the same again, no matter how
+  fast. Every iteration should use files of its own, or leave them like it has found them.
 - Code of your own that a library calls on one of its own threads is not controlled, and
   makes the test fail as described above. Examples are the request handlers behind the
   `TestServer` of ASP.NET Core, or what a library like Polly repeats after a delay.
