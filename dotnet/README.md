@@ -168,9 +168,10 @@ control, and names your assemblies that were not rewritten. Set
 example the one of a logger.
 
 Fray does not notice signals from such threads, for example when a callback of a
-library sets an event. A test that waits for one fails with a deadlock, and a wait
-with a timeout gives up at once. Every report of a bug therefore names the APIs of
-`FRAY001` that the test has used before: the bug may be a false alarm.
+library sets an event or cancels a `CancellationTokenSource`. A test that waits for one
+fails with a deadlock, and a wait with a timeout gives up at once. Every report of a bug
+therefore names the APIs of `FRAY001` that the test has used before: the bug may be a
+false alarm. Waiting for the *tasks* of a library works (see [below](#tasks-of-libraries)).
 
 A test can hang if a library calls your code while it holds a lock, like a dependency
 injection container that creates a singleton: Fray does not know that lock, and the
@@ -180,14 +181,42 @@ other threads that need it block for real. Rewriting the library as well helps:
 <Exec Command="dotnet fray-rewrite --in-place . Microsoft.Extensions.DependencyInjection.dll" WorkingDirectory="$(OutDir)" />
 ```
 
-A test can also wait for the tasks of a library that is rewritten. For
-`await Assert.ThrowsAsync(...)`, for example, add `xunit.assert.dll`, and `xunit.core.dll`
-for `await Record.ExceptionAsync(...)`.
-
 One mistake stays unnoticed: if the test only starts `FrayThread`s and
 `fray-rewrite` never runs, Fray cannot tell that the tested library uses plain
 locks. It then treats every call into the library as a single step, and the test
 passes although the library may contain bugs.
+
+### Tasks of libraries
+
+Packages and .NET itself do not have to be rewritten for a test to wait for their
+tasks: `HttpClient`, `File`, streams, sockets, `JsonSerializer` or
+`await Assert.ThrowsAsync(...)`, for example. Value tasks, async streams and awaiters work
+as well.
+
+- If your code completes the task, everything stays under Fray's control. That goes for an
+  `HttpClient` whose `HttpMessageHandler` belongs to the test, for example: the client
+  goes on where the handler ends, like in .NET.
+- Otherwise the task depends on something that takes real time, such as a disk. Fray lets
+  other threads go on in the meantime, for a different number of steps in every
+  iteration, and lets the test notice at some point that the task has completed. If all
+  threads have to wait, Fray does so as well, before any of its own [time](#time)
+  passes. After 5 seconds it gives up: a timeout elapses, or the test fails
+  with a deadlock whose report names the task.
+- If a library passes a token on to your code that it cancels after some time, as an
+  `HttpClient` does because of its `Timeout`, that happens in Fray's time. Timeouts that you
+  cannot see take real time.
+
+Some things to keep in mind:
+
+- Files and the network make a test slower. A replay is only exact if they do the same
+  again, no matter how fast. Every iteration should use files of its own, or
+  leave them like it has found them.
+- Code of your own that a library calls on one of its own threads is not controlled, and
+  makes the test fail as described above. Examples are the request handlers behind the
+  `TestServer` of ASP.NET Core, or what a library like Polly repeats after a delay.
+  Rewriting the library as well can help: for Polly, add `Polly.Core.dll` to the command above.
+- An `IValueTaskSource`, an awaiter or an async method of an assembly of *yours* that was
+  not rewritten fails with a `NotSupportedException`: Fray would miss the bugs in there.
 
 ### What the rewriter changes
 
@@ -309,12 +338,9 @@ code with no Fray reference), then verifies Fray finds its lost update and
 its lock-inversion deadlock — and that its correct code passes and replays
 deterministically.
 
-Waiting for something that a library completes which was not rewritten, or resuming
-through it, fails with a `NotSupportedException` instead of stalling the exploration.
-That concerns its tasks, value tasks, async streams, awaiters and `TaskScheduler`s, for
-example, and rewriting the library as well [can help](#what-fray-does-not-control). The
-same goes for `WaitAny` and `WaitAll` with a handle that Fray does not control, such as
-`SemaphoreSlim.AvailableWaitHandle`, next to one that it does. If the test catches the
+`WaitAny` and `WaitAll` with a handle that Fray does not control, such as
+`SemaphoreSlim.AvailableWaitHandle`, next to one that it does, fail with a
+`NotSupportedException` instead of stalling the exploration. If the test catches the
 exception, or .NET does, as in a `System.Timers.Timer`, the report of a bug still names it.
 
 ### Memory accesses
@@ -455,7 +481,8 @@ seeded runs are deterministic.
 ## Time
 
 Tests do not wait for timeouts: while threads have something to do, time stands
-still, and then it jumps to the next one.
+still, and then it jumps to the next one. Only what a library does elsewhere, such as
+reading a file, [takes real time](#tasks-of-libraries).
 
 - Timeouts that are up to half a second apart elapse in any order, because threads
   are not punctual in reality either. So Fray finds tests that rely on `Sleep(50)`
@@ -503,7 +530,8 @@ With `ReportDirectory` set, the first failing iteration writes:
 
 - `recording.json` — every scheduling decision up to the bug
 - `random.json` — all random values drawn, by the scheduler as well as by the
-  engine itself (spurious wakeups, signal choice)
+  engine itself (spurious wakeups, signal choice), and whether the
+  [tasks of libraries](#tasks-of-libraries) had completed whenever that mattered
 - `schedule.json` — the scheduler and its state
 - `error.txt` — the failure and the blocked-thread dump
 
@@ -517,7 +545,7 @@ a `ReplayScheduler` follows the recording instead.
 its own folder, and `Replay`. A replay that diverges fails the test, because it
 cannot tell whether the bug is gone.
 
-Four things to know when a replay diverges:
+Five things to know when a replay diverges:
 
 - A report belongs to the version of Fray that has written it. Others may take
   different steps.
@@ -528,6 +556,8 @@ Four things to know when a replay diverges:
   time it runs in a process. A failure that was found in a later iteration can
   therefore diverge when it is replayed in a new process. Setting `Seed` instead
   avoids that, because it starts over with the first iteration.
+- What the test reads from files or the network has to be the same again. It does not
+  matter whether that takes more or less time.
 - `SchedulerKind.Surw` recognizes places in the code by their stack traces, which
   change when .NET optimizes the code. It does not do that with rewritten code and
   debug builds. Release builds that only use the wrappers can diverge.
