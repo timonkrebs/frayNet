@@ -353,6 +353,7 @@ public static class AssemblyRewriter
     {
         var memory = new MemoryInstrumenter(method);
         var collections = new CollectionInstrumenter(method);
+        var returned = new ReturnInstrumenter(method);
         var count = 0;
         foreach (var instruction in body.Instructions.ToList())
         {
@@ -362,6 +363,10 @@ public static class AssemblyRewriter
                 (instrumentMemory || CollectionCalls.IsConcurrent((MethodReference)instruction.Operand)))
             {
                 isInstrumented |= collections.TryInstrument(instruction);
+            }
+            if (instruction.OpCode.Code is Code.Call or Code.Callvirt)
+            {
+                returned.Instrument(instruction);
             }
             count += isInstrumented ? 1 : 0;
         }

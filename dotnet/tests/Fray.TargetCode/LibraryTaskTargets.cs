@@ -1,0 +1,672 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
+using System.Threading.Channels;
+using System.Threading.Tasks.Sources;
+using Fray.TargetLibrary;
+using static Fray.TargetCode.Check;
+
+namespace Fray.TargetCode;
+
+/// <summary>Plain code that waits for tasks of .NET itself, which is not rewritten.</summary>
+public static class LibraryTaskTargets
+{
+    private const string Address = "http://localhost/";
+
+    // -----------------------------------------------------------------
+    // Threads of the test complete the tasks
+    // -----------------------------------------------------------------
+
+    /// <summary>What tests usually pass to an <see cref="HttpClient"/> instead of using the network.</summary>
+    private sealed class Handler : HttpMessageHandler
+    {
+        private readonly Func<CancellationToken, Task<string>> _answer;
+
+        public Handler(Func<CancellationToken, Task<string>> answer) => _answer = answer;
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
+            CancellationToken cancellationToken) =>
+            new(HttpStatusCode.OK) { Content = new StringContent(await _answer(cancellationToken)) };
+    }
+
+    /// <summary>Has only something to read once somebody lets it.</summary>
+    private sealed class SlowStream : MemoryStream
+    {
+        private readonly Func<Task> _wait;
+
+        public SlowStream(string content, Func<Task> wait) : base(Encoding.UTF8.GetBytes(content)) => _wait = wait;
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await _wait();
+            return Read(buffer.Span);
+        }
+
+        public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            await _wait();
+            return Read(buffer, offset, count);
+        }
+
+        public override async ValueTask DisposeAsync()
+        {
+            await _wait();
+            await base.DisposeAsync();
+        }
+    }
+
+    public static void EveryWayToWaitForAnAnswer()
+    {
+        foreach (var wait in new Func<Task<string>, Task<string>>[]
+        {
+            async answer => await answer,
+            async answer => await answer.ConfigureAwait(false),
+            async answer => await answer.ConfigureAwait(ConfigureAwaitOptions.ForceYielding),
+            async answer =>
+            {
+                await ((Task)answer).ConfigureAwait(false);
+                return answer.Result;
+            },
+            async answer => await new ValueTask<string>(answer),
+            async answer => (await Task.WhenAll(answer, Task.Run(() => "no")))[0],
+            async answer => await await Task.WhenAny(answer, new TaskCompletionSource<string>().Task),
+            async answer => await answer.WaitAsync(TimeSpan.FromSeconds(10)),
+            async answer => await answer.ContinueWith(completed => completed == answer ? completed.Result : "no"),
+            async answer => await Task.Run(() => answer),
+            async answer => await Task.FromResult(answer).ContinueWith(outer => outer.Result).Unwrap(),
+            async answer => (await JsonSerializer.DeserializeAsync<string[]>(new SlowStream("[\"yes\"]", () => answer)))![0],
+            answer => Task.FromResult(answer.Result),
+            answer => Task.FromResult(answer.GetAwaiter().GetResult()),
+            answer => Task.FromResult(answer.Wait(10_000) ? answer.Result : "no"),
+            answer =>
+            {
+                Task.WaitAll(answer, Task.Run(() => { }));
+                return answer;
+            },
+            answer => Task.WaitAny(new TaskCompletionSource().Task, answer) == 1 ? answer : Task.FromResult("no"),
+            answer =>
+            {
+                while (!answer.IsCompleted)
+                {
+                    Thread.Yield();
+                }
+                return answer;
+            },
+#if NET9_0_OR_GREATER
+            answer =>
+            {
+                Task.WhenAny(answer).Wait();
+                var source = new TaskCompletionSource<string>();
+                source.SetFromTask(answer);
+                return source.Task;
+            },
+#endif
+        })
+        {
+            var knows = new TaskCompletionSource<string>();
+            using var client = new HttpClient(new Handler(_ => knows.Task));
+            var answer = client.GetStringAsync(Address);
+            Expect(!answer.IsCompleted, "Nobody has answered yet.");
+            var thread = new Thread(() => knows.SetResult("yes"));
+            thread.Start();
+            Expect(wait(answer).Result == "yes", "This is not the answer.");
+            Expect(answer is { IsCompletedSuccessfully: true, Exception: null }, "Nobody has to wait anymore.");
+            thread.Join();
+        }
+    }
+
+    public static void AnAnswerKeepsItsFailure()
+    {
+        var failure = new NotSupportedException("There is no answer.");
+        using var client = new HttpClient(new Handler(async _ =>
+        {
+            await Task.Yield();
+            throw failure;
+        }));
+        async Task<Exception?> Ask()
+        {
+            try
+            {
+                await client.GetStringAsync(Address);
+                return null;
+            }
+            catch (NotSupportedException e)
+            {
+                return e;
+            }
+        }
+        Expect(Ask().Result == failure, "The exception is the one of the handler.");
+        var answer = client.GetStringAsync(Address);
+        Expect(Throws<AggregateException>(answer.Wait).InnerException == failure, "Wait() wraps the exception.");
+        Expect(answer is { IsFaulted: true, Status: TaskStatus.Faulted }, "The answer has failed.");
+        Expect(answer.Exception!.InnerExceptions.Single() == failure, "It keeps the exception.");
+    }
+
+    public static void AnAnswerCanBeCanceled()
+    {
+        using var source = new CancellationTokenSource();
+        using var client = new HttpClient(new Handler(async token =>
+        {
+            await Task.Delay(Timeout.Infinite, token);
+            return "This never happens.";
+        }));
+        var answer = client.GetStringAsync(Address, source.Token);
+        source.CancelAfter(20);
+        var canceled = Throws<AggregateException>(answer.Wait).InnerException as TaskCanceledException;
+        Expect(canceled?.CancellationToken == source.Token, "The exception names the token of the caller.");
+        Expect(answer.IsCanceled, "The answer is canceled.");
+    }
+
+    public static void AReaderWaitsForItsStream()
+    {
+        static async Task Read(bool continueOnCapturedContext)
+        {
+            using var mayRead = new SemaphoreSlim(0);
+            using var reader = new StreamReader(new SlowStream("one\ntwo\n", () => mayRead.WaitAsync()));
+            var first = reader.ReadLineAsync(CancellationToken.None);
+            Expect(!first.IsCompleted, "There is nothing to read yet.");
+            _ = Task.Run(() => mayRead.Release());
+            Expect(await first.ConfigureAwait(continueOnCapturedContext) == "one", "This is not the first line.");
+            Expect(await reader.ReadLineAsync() == "two", "The reader already knows the second line.");
+            var end = reader.ReadToEndAsync();
+            mayRead.Release();
+            Expect(await end == "", "There is nothing left.");
+        }
+        Read(true).Wait();
+        Read(false).Wait();
+    }
+
+    /// <summary>A writer closes it once it is flushed.</summary>
+    private sealed class FlushedStream : MemoryStream
+    {
+        private readonly Func<Task> _flush;
+        private readonly Action _closed;
+
+        public FlushedStream(Func<Task> flush, Action closed) => (_flush, _closed) = (flush, closed);
+
+        public override Task FlushAsync(CancellationToken cancellationToken) => _flush();
+
+        protected override void Dispose(bool disposing)
+        {
+            _closed();
+            base.Dispose(disposing);
+        }
+    }
+
+    /// <summary>Not all tasks let others go on on the thread that completes them.</summary>
+    public static void LibrariesGoOnElsewhere()
+    {
+        const TaskCreationOptions elsewhere = TaskCreationOptions.RunContinuationsAsynchronously;
+        var source = new TaskCompletionSource(elsewhere);
+        var canceled = new TaskCompletionSource<int>("state", elsewhere);
+        var failed = new TaskCompletionSource<int>(elsewhere);
+        var semaphore = new SemaphoreSlim(0);
+        var cancellation = new CancellationTokenSource();
+        foreach (var (task, complete) in new (Task, Action)[]
+        {
+            (source.Task, () => source.SetResult()),
+            (canceled.Task, () => Expect(canceled.TrySetCanceled() && !canceled.TrySetResult(1), "It is completed only once.")),
+            (failed.Task, () =>
+            {
+                Throws<ArgumentNullException>(() => failed.SetException((Exception)null!));
+                failed.SetException(new NotSupportedException());
+            }),
+            (semaphore.WaitAsync(), () => semaphore.Release()),
+            (Task.Delay(Timeout.Infinite, cancellation.Token), cancellation.Cancel),
+            (Task.Delay(1), () => Thread.Sleep(600)),
+        })
+        {
+            var gate = new object();
+            var isCompleting = false;
+            var isClosed = false;
+            var options = task.CreationOptions;
+            var end = new StreamWriter(new FlushedStream(() => task, () =>
+            {
+                lock (gate)
+                {
+                    Expect(!isCompleting, "The library goes on before the end of the operation.");
+                    isClosed = true;
+                }
+            })).DisposeAsync().AsTask();
+            var watcher = Task.Run(async () =>
+            {
+                await Task.WhenAny(task);
+                lock (gate)
+                {
+                    Expect(!isCompleting, "The test goes on before the end of the operation.");
+                }
+            });
+            lock (gate)
+            {
+                isCompleting = true;
+                complete();
+                Expect(task.IsCompleted, "It should be completed now.");
+                isCompleting = false;
+            }
+            Expect((task.CreationOptions & options) == options, "It does not lose its options.");
+            Task.WhenAny(end).Wait();
+            watcher.Wait();
+            Expect(isClosed && end.Status == task.Status, "The library has not done everything.");
+        }
+    }
+
+    public static void LibrariesGoOnAtOnce()
+    {
+        var source = new TaskCompletionSource();
+        var isClosed = false;
+        var end = new StreamWriter(new FlushedStream(() => source.Task, () => isClosed = true)).DisposeAsync().AsTask();
+        source.SetResult();
+        Expect(isClosed, "The library is called before the end of the operation.");
+        end.Wait();
+    }
+
+    public static void AnAnswerTakesTenSeconds()
+    {
+        using var client = new HttpClient(new Handler(async _ =>
+        {
+            await Task.Delay(10_000);
+            return "yes";
+        }));
+        Expect(client.GetStringAsync(Address).Result == "yes", "This is not the answer.");
+    }
+
+    /// <summary>The library calls the test, which takes ten seconds there.</summary>
+    public static void ALibraryGoesOnInTheTest()
+    {
+        var source = new TaskCompletionSource();
+        var stream = new FlushedStream(() => source.Task, () => Thread.Sleep(10_000));
+        var end = new StreamWriter(stream).DisposeAsync().AsTask();
+        _ = Task.Run(source.SetResult);
+        end.Wait();
+    }
+
+    /// <summary>The library reads the items from a stream, which takes ten seconds every time.</summary>
+    public static void ItemsTakeTenSeconds()
+    {
+        var items = JsonSerializer.DeserializeAsyncEnumerable<int>(new SlowStream("[1, 2, 3]", () => Task.Delay(10_000)));
+        Expect(items.ToBlockingEnumerable().Sum() == 6, "Some numbers are missing.");
+    }
+
+    /// <summary>The library waits for the next item, which takes ten seconds.</summary>
+    public static void ALibraryEnumeratesTheTest()
+    {
+        static async IAsyncEnumerable<int> Count()
+        {
+            yield return 1;
+            await Task.Delay(10_000);
+            yield return 2;
+        }
+        JsonSerializer.SerializeAsync(new MemoryStream(), Count()).Wait();
+    }
+
+    /// <summary>Somebody writes to the channel after ten seconds.</summary>
+    public static void ALibraryReadsAChannel()
+    {
+        var channel = Channel.CreateUnbounded<int>();
+        var end = JsonSerializer.SerializeAsync(new MemoryStream(), channel.Reader.ReadAllAsync());
+        Thread.Sleep(10_000);
+        channel.Writer.TryWrite(1);
+        channel.Writer.Complete();
+        end.Wait();
+    }
+
+    private sealed class NoticingScheduler : TaskScheduler
+    {
+        private readonly Action _onQueue;
+
+        public NoticingScheduler(Action onQueue) => _onQueue = onQueue;
+
+        protected override void QueueTask(Task task)
+        {
+            _onQueue();
+            new Thread(() => TryExecuteTask(task)).Start();
+        }
+
+        protected override bool TryExecuteTaskInline(Task task, bool taskWasPreviouslyQueued) => false;
+
+        protected override IEnumerable<Task> GetScheduledTasks() => Array.Empty<Task>();
+    }
+
+    /// <summary>The library goes on elsewhere, but whoever completes the task calls the scheduler.</summary>
+    public static void ALibraryAndASchedulerWaitForTheTest()
+    {
+        var gate = new object();
+        var source = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var end = new StreamWriter(new FlushedStream(() => source.Task, () => { })).DisposeAsync().AsTask();
+        var next = source.Task.ContinueWith(_ => { }, new NoticingScheduler(
+            () => Expect(Monitor.IsEntered(gate), "Another thread calls the scheduler.")));
+        lock (gate)
+        {
+            source.SetResult();
+        }
+        Task.WaitAll(end, next);
+    }
+
+    /// <summary>The stream of items is not a part of the test, but what it reads is.</summary>
+    public static void ItemsArriveOneAfterTheOther()
+    {
+        static SlowStream Open() => new("[1, 2, 3]", async () => await Task.Yield());
+        static async Task<int> AddUp()
+        {
+            var sum = 0;
+            await foreach (var number in JsonSerializer.DeserializeAsyncEnumerable<int>(Open()))
+            {
+                sum += number;
+            }
+            await foreach (var number in JsonSerializer.DeserializeAsyncEnumerable<int>(Open())
+                .WithCancellation(CancellationToken.None).ConfigureAwait(false))
+            {
+                sum += number;
+            }
+            await using (new StreamWriter(Open()))
+            {
+            }
+            await using (new StreamWriter(Open()).ConfigureAwait(false))
+            {
+            }
+            return sum;
+        }
+        Expect(AddUp().Result == 12, "Some numbers are missing.");
+        Expect(JsonSerializer.DeserializeAsyncEnumerable<int>(Open()).ToBlockingEnumerable().Sum() == 6,
+            "Some numbers are missing.");
+    }
+
+    /// <summary>As <c>Assert.ThrowsAsync</c> does it, for example.</summary>
+    /// <param name="catchFailure">Returns the exception with which the code fails, or null.</param>
+    public static void ALibraryWaitsForTheTest(Func<Func<Task>, Task<Exception?>> catchFailure)
+    {
+        var failure = new NotSupportedException("This is how it ends.");
+        async Task Fail(Task first, bool continueOnCapturedContext)
+        {
+            await first.ConfigureAwait(continueOnCapturedContext);
+            throw failure;
+        }
+        var signal = new TaskCompletionSource();
+        async Task<bool> Fails(Task first) =>
+            await catchFailure(() => Fail(first, true)) == failure && await catchFailure(() => Fail(first, false)) == failure;
+        Expect(Fails(Task.CompletedTask).Result, "The exception is lost.");
+        Expect(Fails(Task.Run(() => { })).Result, "The exception is lost.");
+        var fails = Fails(signal.Task);
+        Expect(!fails.IsCompleted, "Nobody has given a signal.");
+        signal.SetResult();
+        Expect(fails.Result, "The exception is lost.");
+        Expect(catchFailure(async () => await Task.Yield()).Result == null, "It does not fail.");
+    }
+
+    /// <param name="start">Nobody knows how long this takes.</param>
+    public static void AssumesThatItIsFast(Func<Task> start) => Expect(start().IsCompleted, "It has taken longer.");
+
+    /// <param name="start">It can end while another thread is in the middle of something.</param>
+    public static void WorksInTheMeantime(Func<Task> start)
+    {
+        int first = 0, second = 0;
+        async Task Compare()
+        {
+            await start();
+            Expect(first == second, "The other thread is still at work.");
+        }
+        void Work()
+        {
+            for (var i = 0; i < 10; i++)
+            {
+                first++;
+                second++;
+            }
+        }
+        Task.WhenAll(Compare(), Task.Run(Work)).GetAwaiter().GetResult();
+    }
+
+    /// <param name="start">Takes less than a second.</param>
+    public static void WaitsForASecond(Func<Task> start)
+    {
+        var end = start();
+        Thread.Sleep(1000);
+        Expect(end.IsCompleted, "It should have been fast enough.");
+    }
+
+    /// <param name="goOn">Waits for the task, and takes less than a second afterwards.</param>
+    public static void WaitsForASecondAfterTheSignal(Func<Task, Task> goOn)
+    {
+        var signal = new TaskCompletionSource();
+        var end = goOn(signal.Task);
+        signal.SetResult();
+        Expect(Task.WaitAny(end, Task.Delay(1000)) == 0, "It should have been fast enough.");
+    }
+
+    /// <param name="waitFor">Returns false if it has given up.</param>
+    public static void ALibraryGivesUp(Func<Task, Task<bool>> waitFor) =>
+        Expect(!waitFor(new TaskCompletionSource().Task).Result, "Nobody has given a signal.");
+
+    public static void AsksTwice()
+    {
+        var questions = 0;
+        string? known = null;
+        using var client = new HttpClient(new Handler(async _ =>
+        {
+            Interlocked.Increment(ref questions);
+            await Task.Yield();
+            return "yes";
+        }));
+        async Task Ask() => known ??= await client.GetStringAsync(Address);
+        Task.WaitAll(Task.Run(Ask), Task.Run(Ask));
+        Expect(questions == 1, "One answer would have been enough.");
+    }
+
+    public static void AssumesThatTheAnswerIsThere()
+    {
+        using var client = new HttpClient(new Handler(async _ =>
+        {
+            await Task.Yield();
+            return "yes";
+        }));
+        var answer = client.GetStringAsync(Address);
+        Thread.Yield();
+        Expect(answer.IsCompleted, "The answer has not arrived yet.");
+    }
+
+    public static void NobodyAnswers()
+    {
+        using var client = new HttpClient(new Handler(_ => new TaskCompletionSource<string>().Task));
+        client.GetStringAsync(Address).Wait();
+    }
+
+    // -----------------------------------------------------------------
+    // .NET completes the tasks on its own threads
+    // -----------------------------------------------------------------
+
+    private static void WithFile(Func<string, Task> use)
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            use(path).Wait();
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    public static void ReadsWhatItHasWritten() => WithFile(async path =>
+    {
+        await File.WriteAllTextAsync(path, "one\ntwo");
+        Expect(await File.ReadAllTextAsync(path) == "one\ntwo", "This is not what the file contains.");
+        var lines = new List<string>();
+        await foreach (var line in File.ReadLinesAsync(path))
+        {
+            lines.Add(line);
+        }
+        Expect(lines.Count == 2, "A line is missing.");
+        var buffer = new byte[3];
+        await using (var file = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None, 1, useAsync: true))
+        {
+            var read = file.ReadAsync(buffer);
+            Expect(await read == 3 && buffer[0] == 'o', "This is not what the file starts with.");
+            await file.WriteAsync(buffer);
+        }
+        Expect(await File.ReadAllTextAsync(path) == "oneoneo", "This is not what the file contains now.");
+    });
+
+    public static void TalksToItself()
+    {
+        static async Task Talk()
+        {
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            var accepted = listener.AcceptTcpClientAsync();
+            using var client = new TcpClient();
+            await client.ConnectAsync(IPAddress.Loopback, ((IPEndPoint)listener.LocalEndpoint).Port);
+            using var server = await accepted;
+            var buffer = new byte[1];
+            var received = client.GetStream().ReadAsync(buffer);
+            var isLate = Task.Delay(200);
+            Expect(await Task.WhenAny(received.AsTask(), isLate) == isLate, "Nobody has sent anything yet.");
+            await server.GetStream().WriteAsync(new byte[] { 42 });
+            await client.GetStream().ReadExactlyAsync(new byte[0]);
+            listener.Stop();
+        }
+        Talk().Wait();
+    }
+
+    public static void AFileIsFasterThanASecond() => WithFile(async path =>
+    {
+        var content = File.ReadAllTextAsync(path);
+        var second = Task.Delay(1000);
+        Expect(await Task.WhenAny(second, content) == content, "This cannot take a second.");
+    });
+
+    /// <summary>Time also passes for what nobody waits for.</summary>
+    public static void ASecondIsEnoughForAFile() => WithFile(async path =>
+    {
+        var written = File.WriteAllTextAsync(path, "content");
+        Thread.Sleep(1000);
+        Expect(new FileInfo(path).Length > 0, "It cannot take that long.");
+        await written;
+
+        var read = File.ReadAllTextAsync(path);
+        Thread.Sleep(1000);
+        Expect(read.IsCompleted && read.Result == "content", "It cannot take that long.");
+
+        await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1, useAsync: true);
+        var some = file.ReadAsync(new byte[4]);
+        await Task.Delay(1000);
+        Expect(some.IsCompleted && some.Result == 4, "It cannot take that long.");
+    });
+
+    public static void AsksWhetherAFileIsThere() => WithFile(async path =>
+    {
+        var content = File.ReadAllTextAsync(path);
+        while (!content.IsCompleted)
+        {
+            Thread.Sleep(1);
+        }
+        await content;
+    });
+
+    public static void AssumesThatAFileIsFaster() => WithFile(async path =>
+    {
+        var content = File.ReadAllTextAsync(path);
+        var moment = Task.Delay(100);
+        Expect(await Task.WhenAny(moment, content) == content, "It has taken longer.");
+    });
+
+    public static void AssumesThatFilesKeepTheirOrder() => WithFile(async path =>
+    {
+        var first = File.ReadAllTextAsync(path);
+        var second = File.ReadAllTextAsync(path);
+        Expect(await Task.WhenAny(first, second) == first, "The second one was faster.");
+    });
+
+    /// <summary>The sum can change while one of the methods waits for the file.</summary>
+    public static void AddsUpTheLengthsOfFiles() => WithFile(async path =>
+    {
+        await File.WriteAllTextAsync(path, "content");
+        var sum = 0;
+        async Task Add()
+        {
+            var before = sum;
+            sum = before + (await File.ReadAllTextAsync(path)).Length;
+        }
+        await Task.WhenAll(Add(), Add());
+        Expect(sum == 14, "A file is missing.");
+    });
+
+    /// <param name="start">What it returns decides where the code goes on.</param>
+    public static void CountsAfterAwaiting(Func<Awaitable> start)
+    {
+        var count = 0;
+        async Task Count()
+        {
+            await start();
+            count++;
+        }
+        var counts = new[] { Count(), Count() };
+        Expect(counts.All(task => task.IsCompleted) == (count == 2), "The code goes on elsewhere.");
+        Task.WaitAll(counts);
+        Expect(count == 2, "Both have waited.");
+    }
+
+    /// <param name="cancel">Returns once the token is canceled.</param>
+    public static void WaitsUntilItIsCanceled(CancellationToken token, Action cancel)
+    {
+        var waiting = Task.Run(() => token.WaitHandle.WaitOne());
+        Thread.Sleep(1000);
+        cancel();
+        waiting.Wait();
+    }
+
+    private sealed class One : IValueTaskSource<int>
+    {
+        public int GetResult(short token) => 1;
+
+        public ValueTaskSourceStatus GetStatus(short token) => ValueTaskSourceStatus.Succeeded;
+
+        public void OnCompleted(Action<object?> continuation, object? state, short token,
+            ValueTaskSourceOnCompletedFlags flags) => throw new NotSupportedException();
+    }
+
+    /// <param name="answer">Always returns 1, sooner or later.</param>
+    public static void AddsUpAnswers(Func<ValueTask<int>> answer)
+    {
+        // .NET uses the same task for the same result, here and in a library.
+        var sum = new ValueTask<int>(new One(), 0).AsTask().Result - 1;
+        async Task Add()
+        {
+            var before = sum;
+            sum = before + await answer();
+        }
+        Task.WaitAll(Task.Run(Add), Task.Run(Add));
+        Expect(sum == 2, "An answer is missing.");
+    }
+
+    /// <summary>Nothing depends on what the server does.</summary>
+    public static void SleepsWhileAServerWaits()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var client = listener.AcceptTcpClientAsync();
+        for (var i = 0; i < 5; i++)
+        {
+            Thread.Sleep(10);
+        }
+        Expect(!client.IsCompleted, "Nobody has connected.");
+        listener.Stop();
+        Expect(Throws<AggregateException>(client.Wait).InnerException is SocketException or ObjectDisposedException or OperationCanceledException,
+            "Nobody will connect anymore.");
+    }
+
+    public static void NobodyConnects()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        try
+        {
+            listener.AcceptTcpClientAsync().Wait();
+        }
+        finally
+        {
+            listener.Stop();
+        }
+    }
+}

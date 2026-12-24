@@ -3,6 +3,7 @@ using Fray.Core;
 using Fray.Core.Observers;
 using Fray.Core.Randomness;
 using Fray.Core.Scheduling;
+using Fray.Interception;
 
 namespace Fray;
 
@@ -166,6 +167,7 @@ public static class FrayTestRunner
         var abortedIterations = 0;
         // Shared by all iterations, because a thread may take a while to start.
         var uncontrolled = new UncontrolledCode(config.AllowUncontrolledThreads);
+        var patience = new Patience();
 
         for (var iteration = 0; iteration < iterations; iteration++)
         {
@@ -194,7 +196,7 @@ public static class FrayTestRunner
                 observers.Add(coverage);
             }
 
-            var context = new RunContext(config, scheduler, randomness, observers);
+            var context = new RunContext(config, scheduler, randomness, observers, patience);
             Exception? harnessError = null;
             var iterationThread = new Thread(() =>
             {

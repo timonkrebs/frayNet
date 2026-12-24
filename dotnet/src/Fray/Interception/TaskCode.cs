@@ -10,6 +10,7 @@ internal sealed class TaskCode
 {
     private readonly bool _runsOnCarrier;
     private readonly bool _isUncontrolled;
+    private readonly bool _mustNotRunInline;
     private bool _hidesScheduler;
     private Task? _task;
 
@@ -28,8 +29,11 @@ internal sealed class TaskCode
         _isUncontrolled = !_runsOnCarrier && scheduler != null && !IsControlled(scheduler);
         if (antecedent != null)
         {
-            ControlledTask.BeforeContinuation(antecedent, callsScheduler: !_runsOnCarrier);
-            _isUncontrolled |= !antecedent.IsCompleted && !ControlledTask.IsPending(antecedent);
+            var controlled = ControlledTask.Controlled(antecedent);
+            ControlledTask.BeforeContinuation(controlled, callsScheduler: !_runsOnCarrier);
+            // The stand-in for a task does not have its options.
+            _mustNotRunInline = !controlled.IsCompleted &&
+                antecedent.CreationOptions.HasFlag(TaskCreationOptions.RunContinuationsAsynchronously);
         }
     }
 
@@ -53,6 +57,10 @@ internal sealed class TaskCode
     /// <inheritdoc cref="Adapt(TaskCreationOptions)"/>
     public TaskContinuationOptions Adapt(TaskContinuationOptions options)
     {
+        if (_mustNotRunInline)
+        {
+            options &= ~TaskContinuationOptions.ExecuteSynchronously;
+        }
         _hidesScheduler = _runsOnCarrier && !options.HasFlag(TaskContinuationOptions.HideScheduler);
         return _hidesScheduler ? options | TaskContinuationOptions.HideScheduler : options;
     }

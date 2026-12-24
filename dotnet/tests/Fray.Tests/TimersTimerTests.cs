@@ -68,16 +68,17 @@ public class TimersTimerTests : IClassFixture<RewrittenAssemblyFixture>
     [Fact]
     public void TheReportNamesWhatFrayHasRejected()
     {
-        var uncontrolled = new TaskCompletionSource().Task;
+        static async Task WaitForever() => await new TaskCompletionSource().Task;
+        var uncontrolled = WaitForever();
         var use = Target<Action<Task>>("WaitsInAHandler");
         var result = Explore(() => use(uncontrolled));
         Assert.IsType<DeadlockException>(result.BugFound);
         Assert.StartsWith("This may be a false alarm. This exception was thrown, but somebody has caught it: " +
-            "Fray: cannot wait for a Task that was not created through a controlled API", result.ErrorReport);
+            "Fray: cannot wait for TimersTimerTests.TheReportNamesWhatFrayHasRejected, because", result.ErrorReport);
 
         // Otherwise, the report names it anyway.
         result = Explore(() => ControlledTask.Wait(uncontrolled));
-        Assert.StartsWith("Error: NotSupportedException: Fray: cannot wait for a Task", result.ErrorReport);
+        Assert.StartsWith("Error: NotSupportedException: Fray: cannot wait for TimersTimerTests.", result.ErrorReport);
         // Nothing has gone wrong, for example because the test has a plan for that.
         Assert.Null(Explore(() => Assert.Throws<NotSupportedException>(() => ControlledTask.Wait(uncontrolled))).BugFound);
     }

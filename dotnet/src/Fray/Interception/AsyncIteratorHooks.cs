@@ -13,7 +13,15 @@ public static class AsyncIteratorHooks
     /// <summary>Those whose caller already has the value task and may look at it.</summary>
     private static readonly ConditionalWeakTable<object, object> Suspended = new();
 
-    internal static void OnSuspension(object iterator) => Suspended.TryAdd(iterator, iterator);
+    internal static void OnSuspension(RunContext runContext, object iterator)
+    {
+        if (Suspended.TryAdd(iterator, iterator))
+        {
+            runContext.ForeignTasks.AddOwn(iterator);
+        }
+    }
+
+    internal static bool IsSuspended(object iterator) => Suspended.TryGetValue(iterator, out _);
 
     public static void SetResult(ref ManualResetValueTaskSourceCore<bool> promise, bool result, object iterator)
     {

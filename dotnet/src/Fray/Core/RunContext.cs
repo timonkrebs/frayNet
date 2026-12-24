@@ -79,6 +79,14 @@ public sealed class RunContext
 
     public IReadOnlyList<ThreadContext> RegisteredThreads => _registeredThreads;
 
+    internal ForeignTasks ForeignTasks { get; }
+
+    /// <inheritdoc cref="Clock.Now"/>
+    internal long Now => _clock.Now;
+
+    /// <inheritdoc cref="Clock.ToleranceMs"/>
+    internal int ToleranceMs => _clock.ToleranceMs;
+
     /// <summary>A copy of those that have not ended yet.</summary>
     internal List<ThreadContext> RunningThreads => Snapshot.Of(_runningThreads);
 
@@ -99,12 +107,20 @@ public sealed class RunContext
     }
 
     public RunContext(FrayConfiguration config, IScheduler scheduler, IRandomness randomness, IReadOnlyList<IScheduleObserver> observers)
+        : this(config, scheduler, randomness, observers, new Patience())
+    {
+    }
+
+    /// <param name="patience">Shared by all executions of a run.</param>
+    internal RunContext(FrayConfiguration config, IScheduler scheduler, IRandomness randomness,
+        IReadOnlyList<IScheduleObserver> observers, Patience patience)
     {
         Config = config;
         Scheduler = scheduler;
         Randomness = randomness;
         Observers = observers;
-        _clock = new Clock(config, randomness);
+        ForeignTasks = new ForeignTasks(this, patience);
+        _clock = new Clock(config, randomness, ForeignTasks);
     }
 
     private static ThreadContext CurrentThread() =>
@@ -178,6 +194,11 @@ public sealed class RunContext
             {
                 report.Append("Fray does not notice signals from elsewhere, such as a callback of the operating " +
                               "system. If one of these threads waits for one, this is a false alarm.\n");
+            }
+            if (ForeignTasks.FindOverdue() is { Count: > 0 } overdue)
+            {
+                report.Append($"Fray does not control {string.Join(", ", overdue)}, but the test waits for it. If this " +
+                              $"only takes longer than {ForeignTasks.LongWaitMs / 1000} seconds, it is a false alarm.\n");
             }
             if (_clock.IgnoresTicks)
             {
@@ -427,13 +448,7 @@ public sealed class RunContext
             return true;
         }
         var context = CurrentThread();
-        var registration = cancellationToken.UnsafeRegister(_ =>
-        {
-            if (FrayRuntime.ControlledContext() == this)
-            {
-                Wake(context);
-            }
-        }, null);
+        var registration = CancellationCallbacks.React(this, cancellationToken, () => Wake(context));
         try
         {
             do
@@ -973,6 +988,7 @@ public sealed class RunContext
         // At the end, threads do not have to wait anymore: they are unwound.
         if (!IsWindingDown)
         {
+            ForeignTasks.Look(Step);
             _clock.Advance(_runningThreads);
         }
         _enabledBuffer.Clear();
@@ -1125,7 +1141,7 @@ public sealed class RunContext
     private LivenessException CutOff()
     {
         var reason = new LivenessException(Config.MaxScheduledSteps);
-        var timeoutPending = _clock.TimerCount > 0 || _runningThreads.Any(t =>
+        var timeoutPending = _clock.TimerCount > 0 || ForeignTasks.HasPending || _runningThreads.Any(t =>
             t.State == FrayThreadState.Blocked && t.PendingOperation is BlockedOperation { IsTimed: true });
         if (Config.ReportLivelocks && !timeoutPending)
         {

@@ -40,4 +40,24 @@ internal static class TypeNames
         var container = type.DeclaringType!;
         return $"{Of(outer > 0 ? container.MakeGenericType(arguments[..outer]) : container)}.{name}";
     }
+
+    /// <summary>
+    /// The name of the method that the compiler has turned into <paramref name="stateMachine"/>:
+    /// <c>Class.Method</c> for <c>Class.&lt;Method&gt;d__1</c>, and the same for a lambda or a local
+    /// function in there, such as <c>Class.&lt;&gt;c.&lt;&lt;Method&gt;b__0&gt;d</c>. Null if it is not such a type.
+    /// </summary>
+    public static string? OfMethod(Type stateMachine)
+    {
+        var name = stateMachine.Name.TrimStart('<');
+        var type = stateMachine.DeclaringType;
+        if (type == null || name.Length == stateMachine.Name.Length || name.IndexOf('>') is not (> 0 and var end))
+        {
+            return null;
+        }
+        while (type.Name.StartsWith('<') && type.DeclaringType is { } outer)
+        {
+            type = outer;
+        }
+        return $"{Of(type)}.{name[..end]}";
+    }
 }

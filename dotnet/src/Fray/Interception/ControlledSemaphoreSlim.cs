@@ -206,13 +206,7 @@ public static class ControlledSemaphoreSlim
         {
             timer = runContext.StartTimer(runContext.DeadlineFor(milliseconds), () => wait.End?.Invoke());
         }
-        cancellation = cancellationToken.UnsafeRegister(_ =>
-        {
-            if (FrayRuntime.ControlledContext() == runContext)
-            {
-                wait.End?.Invoke();
-            }
-        }, null);
+        cancellation = CancellationCallbacks.React(runContext, cancellationToken, () => wait.End?.Invoke());
         return task;
     }
 
@@ -250,7 +244,7 @@ public static class ControlledSemaphoreSlim
             var wait = model.AsyncWaits[0];
             model.AsyncWaits.RemoveAt(0);
             model.Count--;
-            wait.Permit.SetResult(true);
+            ControlledTask.Complete(wait.Permit.Task, () => wait.Permit.TrySetResult(true));
             wait.End?.Invoke();
         }
         return previousCount;

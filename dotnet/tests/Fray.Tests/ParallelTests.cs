@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Fray.Core;
 using Fray.Interception;
 using Xunit;
@@ -82,13 +83,22 @@ public class ParallelTests : IClassFixture<RewrittenAssemblyFixture>
         Assert.DoesNotContain(24, first);
     }
 
+    /// <summary>This assembly is not rewritten, just like a library.</summary>
     [Fact]
-    public void AsyncLoopsDoNotWaitForUncontrolledTasks()
+    public void AsyncLoopsWaitForTasksOfLibraries()
     {
-        // This code is not rewritten.
-        var result = FrayTestRunner.Run(() => ControlledTask.Wait(ControlledParallel.ForAsync(0, 1,
-            (_, _) => new ValueTask(new TaskCompletionSource().Task))), new FrayConfiguration { Iterations = 1 });
-        Assert.Contains("cannot wait for a Task that was not created through a controlled API", result.BugFound?.Message);
+        var result = FrayTestRunner.Run(() =>
+        {
+            var tasks = new ConcurrentBag<Task>();
+            ControlledTask.Wait(ControlledParallel.ForAsync(0, 5, (_, _) =>
+            {
+                var task = Task.Delay(1);
+                tasks.Add(task);
+                return new ValueTask(task);
+            }));
+            Assert.Equal(5, tasks.Count(task => task.IsCompleted));
+        }, new FrayConfiguration { Iterations = 20, Seed = 42 });
+        Assert.True(result.BugFound == null, result.ErrorReport);
     }
 
     [Theory]

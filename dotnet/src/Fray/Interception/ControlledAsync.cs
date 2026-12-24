@@ -250,7 +250,7 @@ public static class ControlledAsync
     {
         if (FrayRuntime.ControlledContext() is { } runContext)
         {
-            AsyncIteratorHooks.OnSuspension(stateMachine);
+            AsyncIteratorHooks.OnSuspension(runContext, stateMachine);
             Suspend(runContext, ref awaiter, stateMachine);
         }
         else
@@ -266,7 +266,7 @@ public static class ControlledAsync
     {
         if (FrayRuntime.ControlledContext() is { } runContext)
         {
-            AsyncIteratorHooks.OnSuspension(stateMachine);
+            AsyncIteratorHooks.OnSuspension(runContext, stateMachine);
             Suspend(runContext, ref awaiter, stateMachine);
         }
         else
@@ -294,17 +294,9 @@ public static class ControlledAsync
     internal static void ContinueAfter<TAwaiter>(RunContext runContext, ref TAwaiter awaiter, Action continuation,
         bool flowsLocals = true)
     {
-        if (CallbackHooks.IsRewritten(typeof(TAwaiter).Assembly))
+        if (!TryFindAwaited(ref awaiter, out var awaited))
         {
             LeaveTo(runContext, ref awaiter, continuation);
-            return;
-        }
-        var awaited = FindAwaited(ref awaiter);
-        if (awaited is not (null or Task or IPendingValueTask))
-        {
-            var unknown = ValueTaskSources.NotControlled(awaited);
-            ExceptionDispatchInfo.SetCurrentStackTrace(unknown);
-            runContext.ReportUnhandled(unknown);
             return;
         }
         var type = ResourceType.Task;
@@ -353,10 +345,15 @@ public static class ControlledAsync
         }
     }
 
-    /// <summary>For an awaiter of the test: it decides itself when and where the code goes on.</summary>
+    /// <summary>For an awaiter that is not part of .NET: it decides itself when and where the code goes on.</summary>
     private static void LeaveTo<TAwaiter>(RunContext runContext, ref TAwaiter awaiter, Action continuation)
     {
         continuation = WithCurrentLocals(continuation);
+        if (!CallbackHooks.IsRewritten(typeof(TAwaiter).Assembly))
+        {
+            UncontrolledCode.RequireLibrary(typeof(TAwaiter));
+            continuation = ForeignTasks.Defer(continuation);
+        }
         try
         {
             if (awaiter is ICriticalNotifyCompletion critical)
@@ -431,22 +428,29 @@ public static class ControlledAsync
     private static readonly ConcurrentDictionary<Type, FieldInfo?> ValueTaskBackingFields = new();
 
     /// <summary>The task whose completion an awaiter is waiting for, if there is one.</summary>
-    internal static Task? GetAwaitedTask<TAwaiter>(ref TAwaiter awaiter) => FindAwaited(ref awaiter) as Task;
+    internal static Task? GetAwaitedTask<TAwaiter>(ref TAwaiter awaiter) =>
+        TryFindAwaited(ref awaiter, out var awaited) ? awaited as Task : null;
 
-    /// <summary>
-    /// Returns what has to complete first: a <see cref="Task"/> or an <see cref="IPendingValueTask"/>.
-    /// Null means that the result is already there, as with <see cref="Task.Yield"/>, and anything
-    /// else that Fray does not control it.
-    /// </summary>
-    private static object? FindAwaited<TAwaiter>(ref TAwaiter awaiter)
+    /// <summary>Whether it is an awaiter of .NET, so that Fray knows what it waits for.</summary>
+    /// <param name="awaited">
+    /// What has to complete first: a <see cref="Task"/> or an <see cref="IPendingValueTask"/>. Null
+    /// means that the result is already there, as with <see cref="Task.Yield"/>.
+    /// </param>
+    private static bool TryFindAwaited<TAwaiter>(ref TAwaiter awaiter, out object? awaited)
     {
+        awaited = null;
+        if (typeof(TAwaiter).Assembly != typeof(TaskAwaiter).Assembly)
+        {
+            return false;
+        }
         if (typeof(TAwaiter) == typeof(YieldAwaitable.YieldAwaiter))
         {
-            return null;
+            return true;
         }
-        if (ExtractAwaitedTask(ref awaiter) is { } task)
+        awaited = ExtractAwaitedTask(ref awaiter);
+        if (awaited != null)
         {
-            return task;
+            return true;
         }
         // (Configured)ValueTaskAwaiter: unwrap the ValueTask's backing object.
         var valueTaskField = AwaitedValueTaskFields.GetOrAdd(typeof(TAwaiter), type =>
@@ -456,12 +460,13 @@ public static class ControlledAsync
                                       f.FieldType.GetGenericTypeDefinition() == typeof(ValueTask<>))));
         if (valueTaskField == null)
         {
-            return typeof(TAwaiter);
+            return false;
         }
         object boxedAwaiter = awaiter!;
         var boxedValueTask = valueTaskField.GetValue(boxedAwaiter)!;
         var backing = GetValueTaskBacking(boxedValueTask);
-        return backing is null or Task ? backing : ValueTaskSources.Find(boxedValueTask, backing) ?? backing;
+        awaited = backing is null or Task ? backing : ValueTaskSources.Find(boxedValueTask, backing);
+        return true;
     }
 
     /// <summary>The <c>_obj</c> of a boxed ValueTask: null, a Task, or an IValueTaskSource.</summary>

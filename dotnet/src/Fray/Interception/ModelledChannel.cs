@@ -127,20 +127,16 @@ internal sealed class ModelledChannel<T> : Channel<T>
     private TOperation Wait<TOperation, TResult>(List<TOperation> queue, TOperation operation, CancellationToken cancellationToken)
         where TOperation : Operation<TResult>
     {
-        var runContext = FrayRuntime.ControlledContext();
         queue.Add(operation);
-        operation.Cancellation = cancellationToken.UnsafeRegister(_ =>
+        operation.Cancellation = CancellationCallbacks.React(FrayRuntime.ControlledContext()!, cancellationToken, () =>
         {
-            if (FrayRuntime.ControlledContext() == runContext)
+            // Another thread may complete it at the same time.
+            BeforeOperation();
+            if (queue.Remove(operation))
             {
-                // Another thread may complete it at the same time.
-                BeforeOperation();
-                if (queue.Remove(operation))
-                {
-                    operation.Fail(new OperationCanceledException(cancellationToken));
-                }
+                operation.Fail(new OperationCanceledException(cancellationToken));
             }
-        }, null);
+        });
         return operation;
     }
 

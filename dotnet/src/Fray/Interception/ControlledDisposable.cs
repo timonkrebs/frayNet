@@ -45,7 +45,7 @@ public static class ControlledAsyncDisposable
         Timer timer => ControlledTimer.DisposeAsync(timer),
         CancellationTokenRegistration registration =>
             ControlledCancellationTokenRegistration.DisposeAsync(ref registration),
-        _ => disposable.DisposeAsync(),
+        _ => TaskHooks.OnValueTask(disposable.DisposeAsync()),
     };
 }
 
@@ -56,9 +56,11 @@ public static class ControlledAsyncDisposable
 [Replaces(typeof(ConfiguredAsyncDisposable))]
 public static class ControlledConfiguredAsyncDisposable
 {
-    public static ConfiguredValueTaskAwaitable DisposeAsync(ref ConfiguredAsyncDisposable disposable) =>
-        ControlledAsyncDisposable.DisposeAsync(Source(ref disposable))
-            .ConfigureAwait(ContinueOnCapturedContext(ref disposable));
+    public static ConfiguredValueTaskAwaitable DisposeAsync(ref ConfiguredAsyncDisposable disposable)
+    {
+        var end = ControlledAsyncDisposable.DisposeAsync(Source(ref disposable));
+        return ControlledValueTask.ConfigureAwait(ref end, ContinueOnCapturedContext(ref disposable));
+    }
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_source")]
     private static extern ref IAsyncDisposable Source(ref ConfiguredAsyncDisposable disposable);

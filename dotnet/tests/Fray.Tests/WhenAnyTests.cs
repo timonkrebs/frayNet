@@ -56,17 +56,25 @@ public class WhenAnyTests : IClassFixture<RewrittenAssemblyFixture>
 
     /// <summary>This assembly is not rewritten, just like a library.</summary>
     [Fact]
-    public void DoesNotWaitForTasksOfLibraries()
+    public void WaitsForTasksOfLibraries()
     {
         var pending = new TaskCompletionSource<int>().Task;
         foreach (var target in new Action[]
         {
             () => Target<Action<Task>>("FindsTheFirstOf")(pending),
             () => Target<Action<Task>>("WaitsForAnyOf")(pending),
-            () => Target<Action<Task<int>>>("GetsAllResultsOf")(pending),
+            () => Target<Action<Task<int>>>("GetsAllResultsOf")(ThreadPoolTask()),
         })
         {
-            Assert.IsType<NotSupportedException>(Explore(target).BugFound);
+            var result = Explore(target);
+            Assert.True(result.BugFound == null, result.ErrorReport);
+        }
+
+        static Task<int> ThreadPoolTask()
+        {
+            var source = new TaskCompletionSource<int>();
+            ThreadPool.UnsafeQueueUserWorkItem(_ => source.SetResult(1), null);
+            return source.Task;
         }
     }
 }

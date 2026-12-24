@@ -14,6 +14,9 @@ internal interface IPendingValueTask
 
     /// <summary>Returns what completes at the same time. Throws if somebody else awaits it already.</summary>
     Task StartAwaiting();
+
+    /// <summary>What code that was not rewritten will do as soon as it is complete, if it awaits this.</summary>
+    object? Awaiting => null;
 }
 
 /// <inheritdoc cref="IPendingValueTask"/>
@@ -21,6 +24,7 @@ internal interface IPendingValueTask
 internal sealed class PendingValueTask<TResult> : IPendingValueTask, IValueTaskSource<TResult>, IValueTaskSource
 {
     private readonly Task _task;
+    private readonly Task? _foreignTask;
     private bool _isAwaited;
     private bool _isUsed;
 
@@ -31,10 +35,20 @@ internal sealed class PendingValueTask<TResult> : IPendingValueTask, IValueTaskS
         Type = type;
     }
 
+    /// <param name="foreignTask">Its original is what .NET would return to somebody who wants a task instead.</param>
+    public PendingValueTask(ForeignTasks.ForeignTask foreignTask) : this(foreignTask.StandIn, ResourceType.Task) =>
+        _foreignTask = foreignTask.Original;
+
     public ResourceType Type { get; }
+
+    public object? Awaiting { get; private set; }
+
+    /// <summary>Has to be called before the test looks at the value task or awaits it.</summary>
+    public void OnUse() => ControlledTask.Controlled(_foreignTask);
 
     public Task StartAwaiting()
     {
+        OnUse();
         ThrowIfUsed();
         if (_isAwaited)
         {
@@ -42,6 +56,17 @@ internal sealed class PendingValueTask<TResult> : IPendingValueTask, IValueTaskS
         }
         _isAwaited = true;
         return _task;
+    }
+
+    /// <summary>Null if .NET has to create a task that completes later than this.</summary>
+    public Task? AsTask()
+    {
+        if (_foreignTask != null)
+        {
+            StartAwaiting();
+            _isUsed = true;
+        }
+        return _foreignTask;
     }
 
     private void ThrowIfUsed()
@@ -89,8 +114,10 @@ internal sealed class PendingValueTask<TResult> : IPendingValueTask, IValueTaskS
         var resume = flags.HasFlag(ValueTaskSourceOnCompletedFlags.UseSchedulingContext)
             ? ControlledAsync.CaptureContext(Resume)
             : null;
-        StartAwaiting().ContinueWith(_ => (resume ?? Resume)(), CancellationToken.None,
+        Awaiting = state;
+        var end = StartAwaiting().ContinueWith((_, _) => (resume ?? Resume)(), this, CancellationToken.None,
             TaskContinuationOptions.HideScheduler, CarrierScheduler.ForContinuations);
+        FrayRuntime.ControlledContext()?.ForeignTasks.AddOwn(end);
     }
 }
 
@@ -105,28 +132,31 @@ internal static class PendingValueTask
 
     /// <summary>What to await instead of the argument.</summary>
     public static ValueTask Await(Task task) =>
-        FrayRuntime.ControlledContext() == null || task.IsCompleted
+        FrayRuntime.ControlledContext() == null || ControlledTask.Controlled(task) is not { IsCompleted: false } controlled
             ? new ValueTask(task)
-            : new ValueTask(new PendingValueTask<bool>(ControlledTask.RequireControl(task), ResourceType.Task), 0);
+            : new ValueTask(new PendingValueTask<bool>(controlled, ResourceType.Task), 0);
 
     /// <inheritdoc cref="Await(Task)"/>
-    public static ValueTask Await(ValueTask valueTask) =>
-        FrayRuntime.ControlledContext() == null || valueTask.IsCompleted || IsPending(valueTask)
-            ? valueTask
-            : Await(ControlledValueTask.AsTask(ref valueTask));
-
-    /// <inheritdoc cref="Await(Task)"/>
-    public static ValueTask<TResult> Await<TResult>(ValueTask<TResult> valueTask) =>
-        FrayRuntime.ControlledContext() == null || valueTask.IsCompleted || IsPending(valueTask)
-            ? valueTask
-            : new ValueTask<TResult>(new PendingValueTask<TResult>(
-                ControlledTask.RequireControl(ControlledValueTask.AsTask(ref valueTask)), ResourceType.Task), 0);
-
-    /// <summary>Whether the value task can be awaited as it is.</summary>
-    private static bool IsPending(object valueTask) => ControlledAsync.GetValueTaskBacking(valueTask) switch
+    /// <param name="valueTask">What code of the test, or of a library, has just returned.</param>
+    public static ValueTask Await(ValueTask valueTask)
     {
-        IPendingValueTask => true,
-        { } source and not Task when !ValueTaskSources.IsControlled(source) => throw ValueTaskSources.NotControlled(source),
-        _ => false,
-    };
+        valueTask = TaskHooks.OnValueTask(valueTask);
+        ControlledValueTask.TakeControl(ref valueTask);
+        return FrayRuntime.ControlledContext() == null || valueTask.IsCompleted ||
+            ControlledAsync.GetValueTaskBacking(valueTask) is IPendingValueTask
+                ? valueTask
+                : Await(ControlledValueTask.AsTask(ref valueTask));
+    }
+
+    /// <inheritdoc cref="Await(ValueTask)"/>
+    public static ValueTask<TResult> Await<TResult>(ValueTask<TResult> valueTask)
+    {
+        valueTask = TaskHooks.OnValueTaskWithResult(valueTask);
+        ControlledValueTask.TakeControl(ref valueTask);
+        return FrayRuntime.ControlledContext() == null || valueTask.IsCompleted ||
+            ControlledAsync.GetValueTaskBacking(valueTask) is IPendingValueTask
+                ? valueTask
+                : new ValueTask<TResult>(new PendingValueTask<TResult>(
+                    ControlledValueTask.AsTask(ref valueTask), ResourceType.Task), 0);
+    }
 }

@@ -4,17 +4,23 @@ namespace Fray.Interception;
 
 /// <summary>
 /// Replacements for the members of <see cref="TaskCompletionSource"/>, used by
-/// the IL rewriter. The real source completes its task. Fray only adds the
-/// scheduling points.
+/// the IL rewriter. The real source completes its task. Fray adds the scheduling
+/// points, and the threads on which libraries go on.
 /// </summary>
 [Replaces(typeof(TaskCompletionSource), typeof(TaskCompletionSource<>))]
 public static class ControlledTaskCompletionSource
 {
-    private static TSource BeforeCompletion<TSource>(TSource source, Task task)
+    private static void Complete(Task task, Action complete) => TryComplete(task, () =>
+    {
+        complete();
+        return true;
+    });
+
+    private static bool TryComplete(Task task, Func<bool> tryComplete)
     {
         // Another thread may complete it, too.
         FrayRuntime.ControlledContext()?.BeforeObjectOperation(task, MemoryOpType.MemoryWrite);
-        return source;
+        return ControlledTask.Complete(task, tryComplete);
     }
 
     public static Task GetTask(TaskCompletionSource source)
@@ -36,79 +42,79 @@ public static class ControlledTaskCompletionSource
     }
 
     public static void SetResult(TaskCompletionSource source) =>
-        BeforeCompletion(source, source.Task).SetResult();
+        Complete(source.Task, () => source.SetResult());
 
     public static bool TrySetResult(TaskCompletionSource source) =>
-        BeforeCompletion(source, source.Task).TrySetResult();
+        TryComplete(source.Task, () => source.TrySetResult());
 
     public static void SetResult<TResult>(TaskCompletionSource<TResult> source, TResult result) =>
-        BeforeCompletion(source, source.Task).SetResult(result);
+        Complete(source.Task, () => source.SetResult(result));
 
     public static bool TrySetResult<TResult>(TaskCompletionSource<TResult> source, TResult result) =>
-        BeforeCompletion(source, source.Task).TrySetResult(result);
+        TryComplete(source.Task, () => source.TrySetResult(result));
 
     public static void SetException(TaskCompletionSource source, Exception exception) =>
-        BeforeCompletion(source, source.Task).SetException(exception);
+        Complete(source.Task, () => source.SetException(exception));
 
     public static void SetException(TaskCompletionSource source, IEnumerable<Exception> exceptions) =>
-        BeforeCompletion(source, source.Task).SetException(exceptions);
+        Complete(source.Task, () => source.SetException(exceptions));
 
     public static bool TrySetException(TaskCompletionSource source, Exception exception) =>
-        BeforeCompletion(source, source.Task).TrySetException(exception);
+        TryComplete(source.Task, () => source.TrySetException(exception));
 
     public static bool TrySetException(TaskCompletionSource source, IEnumerable<Exception> exceptions) =>
-        BeforeCompletion(source, source.Task).TrySetException(exceptions);
+        TryComplete(source.Task, () => source.TrySetException(exceptions));
 
     public static void SetException<TResult>(TaskCompletionSource<TResult> source, Exception exception) =>
-        BeforeCompletion(source, source.Task).SetException(exception);
+        Complete(source.Task, () => source.SetException(exception));
 
     public static void SetException<TResult>(TaskCompletionSource<TResult> source, IEnumerable<Exception> exceptions) =>
-        BeforeCompletion(source, source.Task).SetException(exceptions);
+        Complete(source.Task, () => source.SetException(exceptions));
 
     public static bool TrySetException<TResult>(TaskCompletionSource<TResult> source, Exception exception) =>
-        BeforeCompletion(source, source.Task).TrySetException(exception);
+        TryComplete(source.Task, () => source.TrySetException(exception));
 
     public static bool TrySetException<TResult>(TaskCompletionSource<TResult> source,
         IEnumerable<Exception> exceptions) =>
-        BeforeCompletion(source, source.Task).TrySetException(exceptions);
+        TryComplete(source.Task, () => source.TrySetException(exceptions));
 
     public static void SetCanceled(TaskCompletionSource source) =>
-        BeforeCompletion(source, source.Task).SetCanceled();
+        Complete(source.Task, () => source.SetCanceled());
 
     public static void SetCanceled(TaskCompletionSource source, CancellationToken cancellationToken) =>
-        BeforeCompletion(source, source.Task).SetCanceled(cancellationToken);
+        Complete(source.Task, () => source.SetCanceled(cancellationToken));
 
     public static bool TrySetCanceled(TaskCompletionSource source) =>
-        BeforeCompletion(source, source.Task).TrySetCanceled();
+        TryComplete(source.Task, () => source.TrySetCanceled());
 
     public static bool TrySetCanceled(TaskCompletionSource source, CancellationToken cancellationToken) =>
-        BeforeCompletion(source, source.Task).TrySetCanceled(cancellationToken);
+        TryComplete(source.Task, () => source.TrySetCanceled(cancellationToken));
 
     public static void SetCanceled<TResult>(TaskCompletionSource<TResult> source) =>
-        BeforeCompletion(source, source.Task).SetCanceled();
+        Complete(source.Task, () => source.SetCanceled());
 
     public static void SetCanceled<TResult>(TaskCompletionSource<TResult> source,
         CancellationToken cancellationToken) =>
-        BeforeCompletion(source, source.Task).SetCanceled(cancellationToken);
+        Complete(source.Task, () => source.SetCanceled(cancellationToken));
 
     public static bool TrySetCanceled<TResult>(TaskCompletionSource<TResult> source) =>
-        BeforeCompletion(source, source.Task).TrySetCanceled();
+        TryComplete(source.Task, () => source.TrySetCanceled());
 
     public static bool TrySetCanceled<TResult>(TaskCompletionSource<TResult> source,
         CancellationToken cancellationToken) =>
-        BeforeCompletion(source, source.Task).TrySetCanceled(cancellationToken);
+        TryComplete(source.Task, () => source.TrySetCanceled(cancellationToken));
 
 #if NET9_0_OR_GREATER
     public static void SetFromTask(TaskCompletionSource source, Task completedTask) =>
-        BeforeCompletion(source, source.Task).SetFromTask(completedTask);
+        Complete(source.Task, () => source.SetFromTask(ControlledTask.Controlled(completedTask)));
 
     public static bool TrySetFromTask(TaskCompletionSource source, Task completedTask) =>
-        BeforeCompletion(source, source.Task).TrySetFromTask(completedTask);
+        TryComplete(source.Task, () => source.TrySetFromTask(ControlledTask.Controlled(completedTask)));
 
     public static void SetFromTask<TResult>(TaskCompletionSource<TResult> source, Task<TResult> completedTask) =>
-        BeforeCompletion(source, source.Task).SetFromTask(completedTask);
+        Complete(source.Task, () => source.SetFromTask(ControlledTask.Controlled(completedTask)));
 
     public static bool TrySetFromTask<TResult>(TaskCompletionSource<TResult> source, Task<TResult> completedTask) =>
-        BeforeCompletion(source, source.Task).TrySetFromTask(completedTask);
+        TryComplete(source.Task, () => source.TrySetFromTask(ControlledTask.Controlled(completedTask)));
 #endif
 }

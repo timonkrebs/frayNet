@@ -1,5 +1,6 @@
 using Fray.Core.Operations;
 using Fray.Core.Randomness;
+using Fray.Interception;
 
 namespace Fray.Core;
 
@@ -20,7 +21,7 @@ internal sealed class Clock
     /// sleeping, and still keeps a long timeout from elapsing only because
     /// another thread sleeps for a moment.
     /// </summary>
-    private const int ToleranceMs = 500;
+    private const int DefaultToleranceMs = 500;
 
     /// <summary>
     /// A timer that ticks again and again would keep an execution going in which all
@@ -30,19 +31,23 @@ internal sealed class Clock
     private const int MaxTicksInVain = 1000;
 
     private readonly IRandomness _randomness;
+    private readonly ForeignTasks _foreignTasks;
     private readonly bool _isReal;
-    private readonly int _toleranceMs;
     private readonly List<ModelTimer> _timers = new();
     private long _now;
     private int _ticksInVain;
     private int _round;
 
-    public Clock(FrayConfiguration config, IRandomness randomness)
+    public Clock(FrayConfiguration config, IRandomness randomness, ForeignTasks foreignTasks)
     {
         _randomness = randomness;
+        _foreignTasks = foreignTasks;
         _isReal = !config.IgnoreTimedBlock && !config.VirtualClock;
-        _toleranceMs = config.IgnoreTimedBlock ? ToleranceMs : 0;
+        ToleranceMs = config.IgnoreTimedBlock ? DefaultToleranceMs : 0;
     }
+
+    /// <summary>Deadlines that are no further apart than this can be reached in any order.</summary>
+    public int ToleranceMs { get; }
 
     /// <summary>In milliseconds.</summary>
     public long Now => _isReal ? Environment.TickCount64 : _now;
@@ -77,22 +82,30 @@ internal sealed class Clock
     {
         if (AllPoll(threads))
         {
-            _now++;
+            if (!_foreignTasks.WaitUntil(Now + 1))
+            {
+                MoveTo(_now + 1);
+            }
             foreach (var thread in threads)
             {
                 thread.HasPolled = false;
             }
         }
         Elapse(threads, Now);
-        while (NextDeadline(threads) is { } next)
+        while (HasToWait(threads))
         {
+            var deadline = NextDeadline(threads);
+            if (_foreignTasks.WaitUntil(deadline) || deadline is not { } next)
+            {
+                return;
+            }
             MoveTo(next);
             // The real clock is coarse and may lag behind the sleep.
             while (_isReal && Now < next)
             {
                 Thread.Sleep((int)Math.Clamp(next - Now, 1, int.MaxValue));
             }
-            Elapse(threads, Now + _toleranceMs);
+            Elapse(threads, Now + ToleranceMs);
         }
     }
 
@@ -113,24 +126,30 @@ internal sealed class Clock
         return anyPolls;
     }
 
-    /// <summary>Null if there is none, if a thread can run, or if no thread waits for anything.</summary>
-    private long? NextDeadline(IReadOnlyList<ThreadContext> threads)
+    /// <summary>Whether no thread can run, although not all of them have ended.</summary>
+    private static bool HasToWait(IReadOnlyList<ThreadContext> threads)
     {
         var anyWaits = false;
-        long? next = null;
         foreach (var thread in threads)
         {
             if (thread.State == FrayThreadState.Runnable)
             {
-                return null;
+                return false;
             }
-            if (thread.State == FrayThreadState.Blocked)
+            anyWaits |= thread.State == FrayThreadState.Blocked;
+        }
+        return anyWaits;
+    }
+
+    /// <summary>Null if there is none.</summary>
+    private long? NextDeadline(IReadOnlyList<ThreadContext> threads)
+    {
+        long? next = null;
+        foreach (var thread in threads)
+        {
+            if (thread is { State: FrayThreadState.Blocked, PendingOperation: BlockedOperation { IsTimed: true } operation })
             {
-                anyWaits = true;
-                if (thread.PendingOperation is BlockedOperation { IsTimed: true } operation)
-                {
-                    next = Math.Min(next ?? long.MaxValue, operation.BlockedUntil);
-                }
+                next = Math.Min(next ?? long.MaxValue, operation.BlockedUntil);
             }
         }
         foreach (var timer in _timers)
@@ -140,7 +159,7 @@ internal sealed class Clock
                 next = Math.Min(next ?? long.MaxValue, timer.Deadline);
             }
         }
-        return anyWaits ? next : null;
+        return next;
     }
 
     private void Elapse(IReadOnlyList<ThreadContext> threads, long until)
@@ -165,11 +184,11 @@ internal sealed class Clock
         while (_timers.Where(timer => timer.Deadline <= until && timer.Round != _round).ToList() is { Count: > 0 } due)
         {
             foreach (var timer in due.OrderBy(timer =>
-                _toleranceMs > 0 && due.Count > 1 ? _randomness.NextInt() : timer.Deadline))
+                ToleranceMs > 0 && due.Count > 1 ? _randomness.NextInt() : timer.Deadline))
             {
                 timer.Round = _round;
                 // The threads that were woken run in any order, and so do they with regard to timers.
-                var isLate = _toleranceMs > 0 && threads.Any(thread => thread.State == FrayThreadState.Runnable) &&
+                var isLate = ToleranceMs > 0 && threads.Any(thread => thread.State == FrayThreadState.Runnable) &&
                     _randomness.NextInt() % 2 == 0;
                 if (!isLate && _timers.Remove(timer))
                 {

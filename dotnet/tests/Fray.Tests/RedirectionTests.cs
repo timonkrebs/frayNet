@@ -218,6 +218,27 @@ public sealed class RedirectionTests : IDisposable
         Assert.DoesNotContain(assembly.MainModule.AssemblyReferences, reference => reference.Version.Major > version);
     }
 
+    /// <summary>
+    /// Such a call takes the place of the method, as in F#. Afterwards, Fray looks at the task that
+    /// it has returned.
+    /// </summary>
+    [Fact]
+    public void LooksAtWhatTheLastCallReturns()
+    {
+        var result = Rewrite((module, il) =>
+        {
+            il.Body.Method.ReturnType = module.ImportReference(typeof(Task));
+            il.Emit(OpCodes.Ldnull);
+            il.Emit(OpCodes.Tail);
+            il.Emit(OpCodes.Callvirt, module.ImportReference(typeof(Stream).GetMethod("FlushAsync", Type.EmptyTypes)));
+        });
+
+        using var assembly = AssemblyDefinition.ReadAssembly(result);
+        var body = assembly.MainModule.GetType("Type").Methods.Single().Body;
+        Assert.DoesNotContain(body.Instructions, instruction => instruction.OpCode.Code == Code.Tail);
+        Assert.Equal(new[] { "FlushAsync", "OnTask" }, CallsOf(result).Select(call => call.Name));
+    }
+
     /// <summary>Creates an assembly with a single method and rewrites it.</summary>
     private string Rewrite(Action<ModuleDefinition, ILProcessor> writeBody)
     {

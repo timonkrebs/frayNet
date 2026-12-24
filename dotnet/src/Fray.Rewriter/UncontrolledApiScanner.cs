@@ -1,5 +1,4 @@
 using System.Text.RegularExpressions;
-using Fray.Interception;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
 
@@ -109,15 +108,6 @@ internal sealed class UncontrolledApiScanner
         "System.Collections.Concurrent.BlockingCollection",
     };
 
-    /// <summary>What Fray can resume an async method from.</summary>
-    private static readonly HashSet<string> KnownAwaiters = new()
-    {
-        CompilerServices + "TaskAwaiter", CompilerServices + "ConfiguredTaskAwaitable/ConfiguredTaskAwaiter",
-        CompilerServices + "ValueTaskAwaiter",
-        CompilerServices + "ConfiguredValueTaskAwaitable/ConfiguredValueTaskAwaiter",
-        CompilerServices + "YieldAwaitable/YieldAwaiter",
-    };
-
     private sealed record Use(UncontrolledApiKind Kind, string Name, string Member, MethodDefinition Method,
         Instruction? Instruction);
 
@@ -178,11 +168,6 @@ internal sealed class UncontrolledApiScanner
             return;
         }
         var type = WithoutArity(target.DeclaringType.GetElementType().FullName);
-        if (type == typeof(ControlledAsync).FullName || type == typeof(ControlledValueTask).FullName)
-        {
-            InspectAwait(method, instruction, target);
-            return;
-        }
         if (IsAwaiter(type))
         {
             InspectAwaiter(method, instruction, type, target.Name);
@@ -251,39 +236,6 @@ internal sealed class UncontrolledApiScanner
                 Threading + "ManualResetEvent" or Threading + "Semaphore" => true,
             _ => false,
         };
-    }
-
-    /// <summary>The suspension of an async method, already redirected to Fray.</summary>
-    private void InspectAwait(MethodDefinition method, Instruction instruction, MethodReference target)
-    {
-        if (target is not GenericInstanceMethod { Name: "AwaitOnCompleted" or "AwaitUnsafeOnCompleted" } suspension)
-        {
-            return;
-        }
-        var awaiter = suspension.GenericArguments[^2].GetElementType();
-        var awaited = WithoutArity(awaiter.FullName);
-        if (!KnownAwaiters.Contains(awaited) && !IsOwn(awaiter, method.Module))
-        {
-            Report(UncontrolledApiKind.Unsupported, awaited, "await", method, instruction);
-        }
-    }
-
-    /// <summary>Whether the type comes from an assembly that should be rewritten as well.</summary>
-    private static bool IsOwn(TypeReference type, ModuleDefinition module)
-    {
-        if (type.Scope == module)
-        {
-            return true;
-        }
-        try
-        {
-            return type.Resolve() is { Module.FileName: { Length: > 0 } file } &&
-                OwnAssemblies.In(Path.GetDirectoryName(Path.GetFullPath(file))!).Contains(Path.GetFullPath(file));
-        }
-        catch (AssemblyResolutionException)
-        {
-            return false;
-        }
     }
 
     private static bool IsAwaiter(string type) =>

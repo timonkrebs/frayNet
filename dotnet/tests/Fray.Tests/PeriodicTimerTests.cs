@@ -86,7 +86,7 @@ public class PeriodicTimerTests : IClassFixture<RewrittenAssemblyFixture>
         for (var i = 0; i < 20; i++)
         {
             var timer = create();
-            Assert.True(Target<Func<PeriodicTimer, bool>>("WaitsFor")(timer));
+            WithoutFray.Run(() => Assert.True(Target<Func<PeriodicTimer, bool>>("WaitsFor")(timer)));
             var result = Explore(() => use(timer), iterations: 1);
             Assert.True(result.BugFound == null, result.ErrorReport);
         }
@@ -116,13 +116,12 @@ public class PeriodicTimerTests : IClassFixture<RewrittenAssemblyFixture>
         }
     }
 
-    /// <summary>This assembly is not rewritten, just like a library.</summary>
+    /// <summary>This assembly is not rewritten, just like a library. Its timers tick in real time.</summary>
     [Fact]
-    public void RejectsTimersOfLibraries()
+    public void WaitsForTimersOfLibraries()
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromDays(1));
-        var bug = Explore(() => Target<Func<PeriodicTimer, bool>>("WaitsFor")(timer)).BugFound;
-        Assert.Contains("cannot wait for a System.Threading.PeriodicTimer+State",
-            Assert.IsType<NotSupportedException>(bug).Message);
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(1));
+        var result = Explore(() => Assert.True(Target<Func<PeriodicTimer, bool>>("WaitsFor")(timer)));
+        Assert.True(result.BugFound == null, result.ErrorReport);
     }
 }

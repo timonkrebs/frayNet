@@ -90,9 +90,7 @@ public class TaskStartTests : IClassFixture<RewrittenAssemblyFixture>
     /// <summary>Like that of a library which runs its tasks a moment later, on threads that Fray does not know.</summary>
     private sealed class LibraryScheduler : TaskScheduler
     {
-        protected override void QueueTask(Task task)
-        {
-        }
+        protected override void QueueTask(Task task) => new Thread(() => TryExecuteTask(task)).UnsafeStart();
 
         protected override bool TryExecuteTaskInline(Task task, bool taskWasPreviouslyQueued) => false;
 
@@ -105,20 +103,28 @@ public class TaskStartTests : IClassFixture<RewrittenAssemblyFixture>
 
     // This assembly is not rewritten, just like a library.
 
-    [Fact]
-    public void DoesNotWaitForSchedulersOfLibraries()
+    /// <summary>But their threads run code of the test.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WaitsForSchedulersOfLibraries(bool allowsUncontrolledThreads)
     {
         var target = Target<TaskScheduler>("WaitsForATaskOn");
-        var result = Explore(() => target(new LibraryScheduler()));
-        Assert.IsType<NotSupportedException>(result.BugFound);
+        var result = FrayTestRunner.Run(() => target(new LibraryScheduler()), new FrayConfiguration
+        {
+            Iterations = 20,
+            Seed = 42,
+            AllowUncontrolledThreads = allowsUncontrolledThreads,
+        });
+        Assert.Equal(allowsUncontrolledThreads ? null : typeof(UncontrolledThreadException), result.BugFound?.GetType());
     }
 
     [Fact]
-    public void DoesNotWaitForContinuationsOfTheirTasks()
+    public void WaitsForContinuationsOfTheirTasks()
     {
         var target = Target<Task>("WaitsForAContinuationOf");
-        var result = Explore(() => target(new TaskCompletionSource().Task));
-        Assert.IsType<NotSupportedException>(result.BugFound);
+        var result = Explore(() => target(Task.Delay(1)));
+        Assert.True(result.BugFound == null, result.ErrorReport);
     }
 
     /// <summary>Otherwise, a library would start its own tasks on Fray's scheduler.</summary>

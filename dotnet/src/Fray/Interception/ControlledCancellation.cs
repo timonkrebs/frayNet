@@ -129,7 +129,7 @@ public static class ControlledCancellationTokenSource
     }
 
     /// <summary>For what .NET cancels by itself. It does not matter anymore if the source is disposed.</summary>
-    private static void CancelUnlessDisposed(CancellationTokenSource source)
+    internal static void CancelUnlessDisposed(CancellationTokenSource source)
     {
         try
         {
@@ -443,13 +443,34 @@ internal static class CancellationCallbacks
         return callback.Registration;
     }
 
+    /// <summary>For Fray itself: calls <paramref name="reaction"/> on the thread that cancels the token.</summary>
+    public static CancellationTokenRegistration React(RunContext runContext, CancellationToken token, Action reaction)
+    {
+        if (!token.CanBeCanceled)
+        {
+            return default;
+        }
+        var watcher = UncontrolledCode.Current;
+        return token.UnsafeRegister(_ =>
+        {
+            if (FrayRuntime.ContextOfCallback() == runContext)
+            {
+                reaction();
+            }
+            else
+            {
+                watcher?.OnForeignCancellation();
+            }
+        }, null);
+    }
+
     /// <summary>Those that are running at the moment.</summary>
     private static List<Callback> Running(RunContext runContext) =>
         runContext.StateOf(typeof(CancellationCallbacks), () => new List<Callback>());
 
     private static void Run(Callback callback, Action body)
     {
-        if (FrayRuntime.ControlledContext() is not { } runContext)
+        if (FrayRuntime.ContextOfCallback() is not { } runContext)
         {
             body();
             return;
@@ -466,7 +487,10 @@ internal static class CancellationCallbacks
             runContext.BeforeObjectOperation(callback, MemoryOpType.MemoryWrite);
             Running(runContext).Remove(callback);
             runContext.Wake(callback);
-            callback.End?.SetResult();
+            if (callback.End is { } end)
+            {
+                ControlledTask.Complete(end.Task, end.TrySetResult);
+            }
         }
     }
 
@@ -501,12 +525,18 @@ internal static class CancellationCallbacks
         var source = SourceOf(token);
         if (ControlledWaitHandle.RegisterEventOf(source, waitHandle, () => token.IsCancellationRequested))
         {
-            // For a source that other code cancels, such as a linked one.
+            // For a source that other code cancels, such as a linked one. Another
+            // execution can still use the event.
+            var watcher = UncontrolledCode.Current;
             token.UnsafeRegister(_ =>
             {
-                if (FrayRuntime.ControlledContext() is { } runContext)
+                if (FrayRuntime.ContextOfCallback() is { } runContext)
                 {
                     SignalWaitHandle(runContext, source);
+                }
+                else
+                {
+                    watcher?.OnForeignCancellation();
                 }
             }, null);
         }

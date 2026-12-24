@@ -276,9 +276,10 @@ public static class ControlledTimer
         }
         if (model.LastCallback == null)
         {
-            model.LastCallback = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            ControlledTask.Track(model.LastCallback.Task);
-            model.AfterLastCallback = model.LastCallback.SetResult;
+            var end = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            ControlledTask.Track(end.Task);
+            model.LastCallback = end;
+            model.AfterLastCallback = () => ControlledTask.Complete(end.Task, end.TrySetResult);
         }
         return new ValueTask(model.LastCallback.Task);
     }

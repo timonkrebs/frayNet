@@ -30,9 +30,26 @@ public sealed class ControlledRandom : IRandomness
     [JsonIgnore] private readonly Random _random;
     [JsonIgnore] private int _integerIndex;
     [JsonIgnore] private int _doubleIndex;
+    [JsonIgnore] private int _observationIndex;
 
     public List<int> Integers { get; init; } = new();
     public List<double> Doubles { get; init; } = new();
+
+    /// <summary>
+    /// Whether something had already happened that takes real time, whenever that mattered. Nobody
+    /// can choose it, but a replay can wait for the same.
+    /// </summary>
+    public List<bool> Observations { get; init; } = new();
+
+    /// <summary>Null if there is no recorded one, so that it takes a look at what happens now.</summary>
+    internal bool? NextObservation() =>
+        _observationIndex < Observations.Count ? Observations[_observationIndex++] : null;
+
+    internal void Observe(bool observation)
+    {
+        Observations.Add(observation);
+        _observationIndex++;
+    }
 
     public ControlledRandom() : this(new Random()) { }
 
@@ -81,6 +98,7 @@ public sealed class ControlledRandom : IRandomness
     {
         Integers = new List<int>(Integers),
         Doubles = new List<double>(Doubles),
+        Observations = new List<bool>(Observations),
     };
 
     public string ToJson() => JsonSerializer.Serialize(this, JsonOptions);

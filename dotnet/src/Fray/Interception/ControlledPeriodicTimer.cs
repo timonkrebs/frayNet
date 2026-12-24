@@ -125,7 +125,7 @@ public static class ControlledPeriodicTimer
     {
         if (!BeforeOperation(timer, MemoryOpType.MemoryWrite, out var runContext, out var time))
         {
-            return timer.WaitForNextTickAsync(cancellationToken);
+            return TaskHooks.OnValueTaskWithResult(timer.WaitForNextTickAsync(cancellationToken));
         }
         if (time.Timer != null)
         {

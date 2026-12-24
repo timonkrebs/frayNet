@@ -42,7 +42,7 @@ public static class UncontrolledTargets
 
     public static void DoesNotWait() => Task.Yield().GetAwaiter().GetResult();
 
-    /// <summary>Controlled if the library is rewritten as well, which its symbols suggest.</summary>
+    /// <summary>Controlled: the code goes on under Fray's control, wherever the library calls it.</summary>
     public static void AwaitsSomethingElse()
     {
         static async Task Wait() => await new Awaitable();

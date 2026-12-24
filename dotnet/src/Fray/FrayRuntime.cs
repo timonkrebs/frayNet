@@ -35,6 +35,19 @@ public static class FrayRuntime
     /// </summary>
     internal static RunContext? ControlledContext()
     {
+        if (_currentThreadContext == null && _activeContext != null)
+        {
+            UncontrolledCode.OnRewrittenCode();
+        }
+        return ContextOfCallback();
+    }
+
+    /// <summary>
+    /// The same for callbacks of Fray itself. They may run on any thread, and it is
+    /// no sign that Fray does not control the test if it does not control that one.
+    /// </summary>
+    internal static RunContext? ContextOfCallback()
+    {
         var active = _activeContext;
         var threadContext = _currentThreadContext;
         if (active == null || threadContext == null || _engineDepth > 0)

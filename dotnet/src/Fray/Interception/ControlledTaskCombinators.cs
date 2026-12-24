@@ -21,7 +21,7 @@ public static class ControlledTaskCombinators
     public static Task WhenAll(IEnumerable<Task> tasks) => WhenAll(tasks?.ToArray()!);
 
     public static Task WhenAll(params Task[] tasks) =>
-        FrayRuntime.ControlledContext() == null || !ControlledTask.HasToWait(tasks)
+        FrayRuntime.ControlledContext() == null || !ControlledTask.HasToWait(ControlledTask.ControlledAll(tasks))
             ? Task.WhenAll(tasks)
             : ControlledTask.Track(Task.WhenAll(Array.ConvertAll(tasks, ControlledTask.KeepOffThreadPool)));
 
@@ -31,7 +31,7 @@ public static class ControlledTaskCombinators
     public static Task<TResult[]> WhenAll<TResult>(IEnumerable<Task<TResult>> tasks) => WhenAll(tasks?.ToArray()!);
 
     public static Task<TResult[]> WhenAll<TResult>(params Task<TResult>[] tasks) =>
-        FrayRuntime.ControlledContext() == null || !ControlledTask.HasToWait(tasks)
+        FrayRuntime.ControlledContext() == null || !ControlledTask.HasToWait(ControlledTask.ControlledAll(tasks))
             ? Task.WhenAll(tasks)
             : ControlledTask.Track(Task.WhenAll(Array.ConvertAll(tasks, ControlledTask.KeepOffThreadPool)));
 
@@ -80,22 +80,26 @@ public static class ControlledTaskCombinators
         }
     }
 
-    /// <summary>Null if .NET can tell at once which one it is, or rejects the tasks.</summary>
+    /// <summary>Null if .NET rejects the tasks.</summary>
     internal static Task<TTask>? FirstOf<TTask>(TTask[]? tasks) where TTask : Task
     {
-        if (FrayRuntime.ControlledContext() is not { } runContext || tasks is not { Length: > 0 } ||
-            !tasks.All(task => task is { IsCompleted: false }))
+        if (FrayRuntime.ControlledContext() is not { } runContext || tasks is not { Length: > 0 } || tasks.Contains(null))
         {
             return null;
         }
         // The test can change its array in the meantime.
         tasks = tasks.ToArray();
+        var hasToWait = ControlledTask.ControlledAll(tasks)!.All(task => !task.IsCompleted);
         foreach (var task in tasks)
         {
-            // Like .NET, look at one after the other: one that completes late can be
-            // found before one that has completed after its turn.
-            runContext.BeforeObjectOperation(task, MemoryOpType.MemoryRead);
-            if (task.IsCompleted)
+            var controlled = ControlledTask.Controlled(task);
+            if (hasToWait)
+            {
+                // Like .NET, look at one after the other: one that completes late can be
+                // found before one that has completed after its turn.
+                runContext.BeforeObjectOperation(controlled, MemoryOpType.MemoryRead);
+            }
+            if (controlled.IsCompleted)
             {
                 return Task.FromResult(task);
             }
