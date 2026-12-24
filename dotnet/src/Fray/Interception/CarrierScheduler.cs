@@ -1,3 +1,5 @@
+using Fray.Core.Operations;
+
 namespace Fray.Interception;
 
 /// <summary>
@@ -27,8 +29,9 @@ internal sealed class CarrierScheduler : TaskScheduler
         }
         else if (FrayRuntime.ControlledContext() is { } runContext)
         {
-            ControlledCarrier.Start(runContext, () => TryExecuteTask(task), _threadName,
+            var thread = ControlledCarrier.Start(runContext, () => TryExecuteTask(task), _threadName,
                 isPoolThread: !task.CreationOptions.HasFlag(TaskCreationOptions.LongRunning));
+            ((ThreadStartOperation)thread.PendingOperation).StartsTask = true;
         }
         else if (FrayRuntime.CurrentThreadContext == null)
         {

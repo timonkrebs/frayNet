@@ -86,6 +86,12 @@ public sealed class ThreadStartOperation : NonRacingOperation
 {
     public int ParentIndex { get; }
 
+    /// <summary>
+    /// Whether the thread starts with a task. This matters to others, in contrast
+    /// to the start of a thread: they can cancel the task until then.
+    /// </summary>
+    public bool StartsTask { get; internal set; }
+
     public ThreadStartOperation(int parentIndex) => ParentIndex = parentIndex;
 }
 

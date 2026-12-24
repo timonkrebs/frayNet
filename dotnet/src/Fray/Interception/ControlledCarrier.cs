@@ -10,7 +10,7 @@ namespace Fray.Interception;
 internal static class ControlledCarrier
 {
     /// <param name="isPoolThread">Whether it stands for one of the thread pool.</param>
-    internal static void Start(RunContext runContext, Action body, string name, bool isPoolThread = true) =>
+    internal static ThreadContext Start(RunContext runContext, Action body, string name, bool isPoolThread = true) =>
         Start(runContext, parent: null, waitForItsTurn =>
         {
             waitForItsTurn();

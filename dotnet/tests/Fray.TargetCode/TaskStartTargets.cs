@@ -167,6 +167,17 @@ public static class TaskStartTargets
         Expect(synchronous.Exception?.InnerException is ArgumentException, "The exception is lost.");
     }
 
+    /// <summary>A bug: it can also be canceled before it has started.</summary>
+    public static void AssumesThatTheTaskHasStarted()
+    {
+        using var source = new CancellationTokenSource();
+        var hasRun = false;
+        var task = Task.Run(() => hasRun = true, source.Token);
+        source.Cancel();
+        Task.WhenAny(task).Wait();
+        Expect(hasRun, "It was canceled.");
+    }
+
     /// <summary>One of the threads starts the task, the other one fails.</summary>
     public static void ATaskIsStartedOnce()
     {

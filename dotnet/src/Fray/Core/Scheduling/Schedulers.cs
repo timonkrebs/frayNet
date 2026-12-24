@@ -184,7 +184,7 @@ public sealed class PosScheduler : IScheduler
             {
                 _threadPriority[thread] = Rand.NextDouble(0.0, 1.0);
             }
-            if (thread.PendingOperation is NonRacingOperation)
+            if (thread.PendingOperation is NonRacingOperation and not ThreadStartOperation { StartsTask: true })
             {
                 nonRacing.Add(thread);
             }

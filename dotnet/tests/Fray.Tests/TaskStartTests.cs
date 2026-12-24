@@ -15,8 +15,8 @@ public class TaskStartTests : IClassFixture<RewrittenAssemblyFixture>
             _fixture.Assembly.GetType("Fray.TargetCode.ContinuationTargets")!.GetMethod(method)!)
         .CreateDelegate<Action>();
 
-    private static FrayResult Explore(Action target) =>
-        FrayTestRunner.Run(target, new FrayConfiguration { Iterations = 300, Seed = 42 });
+    private static FrayResult Explore(Action target, SchedulerKind scheduler = SchedulerKind.Random) =>
+        FrayTestRunner.Run(target, new FrayConfiguration { Iterations = 300, Seed = 42, Scheduler = scheduler });
 
     [Theory]
     [InlineData("EveryWayToStartANewTask")]
@@ -72,6 +72,14 @@ public class TaskStartTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("AssumesThatItRunsElsewhere", "It ran here.")]
     public void FindsBugs(string method, string message) =>
         Assert.Contains(message, Explore(Target(method)).BugFound?.Message);
+
+    [Theory]
+    [InlineData(SchedulerKind.Random)]
+    [InlineData(SchedulerKind.Pct)]
+    [InlineData(SchedulerKind.Pos)]
+    [InlineData(SchedulerKind.Surw)]
+    public void EverySchedulerLetsTasksWait(SchedulerKind scheduler) =>
+        Assert.Contains("It was canceled.", Explore(Target("AssumesThatTheTaskHasStarted"), scheduler).BugFound?.Message);
 
     [Theory]
     [InlineData("WaitsForAnEventOfTheSameScheduler")]
