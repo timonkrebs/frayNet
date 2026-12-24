@@ -152,8 +152,8 @@ They appear as warnings of the build:
 
 | Warning | Meaning |
 | ------- | ------- |
-| `FRAY001` | Blocks for real or runs code on other threads, such as `PeriodicTimer`, `AsParallel` or an `async void` method. Tests that use it can hang, fail for no reason or miss bugs. |
-| `FRAY002` | Works, but Fray does not switch threads there, such as `Task.Status`. Bugs around it can be missed, and a loop that waits for a change can hang. |
+| `FRAY001` | Blocks for real or runs code on other threads, such as `AsParallel`, `BackgroundWorker` or `RegisterWaitForSingleObject`. Tests that use it can hang, fail for no reason or miss bugs. |
+| `FRAY002` | Works, but Fray does not switch threads there, such as `SpinWait`. Bugs around it can be missed, and a loop that waits for a change can hang. |
 | `FRAY003` | One of your assemblies is used but has not been rewritten. This only happens if you name single assemblies instead of a directory. |
 
 To turn one off, add it to `NoWarn` in the test project. To let it fail the build,
@@ -180,6 +180,10 @@ other threads that need it block for real. Rewriting the library as well helps:
 <Exec Command="dotnet fray-rewrite --in-place . Microsoft.Extensions.DependencyInjection.dll" WorkingDirectory="$(OutDir)" />
 ```
 
+A test can also wait for the tasks of a library that is rewritten. For
+`await Assert.ThrowsAsync(...)`, for example, add `xunit.assert.dll`, and `xunit.core.dll`
+for `await Record.ExceptionAsync(...)`.
+
 One mistake stays unnoticed: if the test only starts `FrayThread`s and
 `fray-rewrite` never runs, Fray cannot tell that the tested library uses plain
 locks. It then treats every call into the library as a single step, and the test
@@ -190,14 +194,14 @@ passes although the library may contain bugs.
 The rewriter redirects calls into the `Fray.Interception` shims and inserts
 scheduling points around memory accesses:
 
-- `Monitor.Enter/Exit/TryEnter/Wait/Pulse/PulseAll` — including the
+- `Monitor.Enter/Exit/TryEnter/IsEntered/Wait/Pulse/PulseAll` — including the
   `Monitor.Enter(object, ref bool)` pattern emitted by the C# `lock`
   statement — become `ControlledMonitor` calls
 - `System.Threading.Lock` becomes `ControlledLock`, on .NET 10 and later: the
   `lock` statement, `EnterScope`, `Enter`, `TryEnter`, `Exit` and
   `IsHeldByCurrentThread`
-- `new Thread(...)`, `Start`, `Join`, `Interrupt`, `Sleep`, `Yield` become
-  `ControlledThread` calls (the real `Thread` object is kept; its body is
+- `new Thread(...)`, `Start`, `Join`, `Interrupt`, `Sleep`, `Yield`, `IsAlive`,
+  `ThreadState` become `ControlledThread` calls (the real `Thread` object is kept; its body is
   wrapped with the Fray lifecycle protocol)
 - tasks stay real: .NET decides when they run, how they end, and what happens
   then. Instead of the thread pool, Fray runs each of them on a controlled thread of
@@ -205,22 +209,26 @@ scheduling points around memory accesses:
   `new Task(...)`, `Start`, `RunSynchronously` and `ContinueWith`, with children that
   are attached to their parents, and `ThreadPool.QueueUserWorkItem`.
   `Wait`, `WaitAsync`, `Result`, `GetAwaiter().GetResult()`, `WaitAll`, `WaitAny`,
-  `WhenAll`, `WhenAny`, `Unwrap`, `IsCompleted` (a yield point, so spin loops make
-  progress), `Task.Delay` and `TaskCompletionSource` become model operations
+  `WhenAll`, `WhenAny`, `WhenEach`, `Unwrap`, `Task.Delay` and `TaskCompletionSource`
+  become model operations, and so do `IsCompleted`, `Status` and the like, so that a loop
+  can wait for a change
 - a `TaskScheduler` or `SynchronizationContext` that you implement yourself works
   like in .NET once its code is rewritten: async code that was started there also
-  continues there. `ConcurrentExclusiveSchedulerPair` works as well, except for
-  `Complete` and `Completion`
+  continues there. `SynchronizationContext.Post` itself, which uses the thread pool, runs
+  its callback on a controlled thread. `ConcurrentExclusiveSchedulerPair` works as well,
+  except for `Complete` and `Completion`
 - `CancellationTokenSource`, `CancellationToken` and `CancellationTokenRegistration`
   stay real: canceling a source runs the callbacks right there. Fray adds the
   scheduling points, lets `CancelAfter` elapse in its own [time](#time), runs the
   callbacks of `CancelAsync` on a controlled thread, and makes whoever disposes a
   registration wait for a callback that is just running. A canceled token ends the
   waits above, and those for the events and semaphores below
-- `Timer` ticks in Fray's own [time](#time), and every callback runs on a controlled
-  thread of its own. As in .NET, a callback can overlap with the next one, start
-  after `Change` has stopped the timer, and still be running after `Dispose`. That
-  covers every way to dispose a timer, and the timers of a `TimeProvider` as well
+- `Timer`, `System.Timers.Timer` and `PeriodicTimer` tick in Fray's own
+  [time](#time), and every callback runs on a controlled thread of its own. As in .NET,
+  a callback can overlap with the next one, start after somebody has stopped the timer,
+  and still be running after `Dispose`. That covers every way to dispose a timer, and the
+  timers of a `TimeProvider` as well. .NET swallows whatever an `Elapsed` handler throws,
+  unless the handler is `async void`
 - **`async`/`await` is controlled**: calls into the compiler-generated
   machinery (`AsyncTaskMethodBuilder` / `AsyncTaskMethodBuilder<T>` /
   `TaskAwaiter`) are redirected to `ControlledAsync`. The real builder and
@@ -229,7 +237,9 @@ scheduling points around memory accesses:
   exactly as in real .NET; at `AwaitUnsafeOnCompleted` the continuation
   becomes a controlled carrier thread that model-joins the awaited task and
   resumes the state machine, making every async method a schedulable unit of
-  the exploration (`Task.Yield` resumptions included)
+  the exploration (`Task.Yield` resumptions included). Exceptions of an `async void`
+  method go to the `SynchronizationContext` of its caller or fail the test, because they
+  end the process in reality
 - **`async ValueTask` / `ValueTask<T>` are controlled** via
   `ControlledValueTask`: under control the value-task builder is forced onto
   its Task-backed slow path (materialized in place through the `ref`), after
@@ -238,12 +248,19 @@ scheduling points around memory accesses:
   Task → model join), and `ValueTask<T>.Result` becomes a model join with
   ValueTask exception semantics. Uncontrolled code keeps the allocation-free
   fast path
+- async streams work like async methods: async iterators, `await foreach` with
+  `WithCancellation` and `ConfigureAwait`, `await using` and `ToBlockingEnumerable`. The
+  methods of `System.Linq.AsyncEnumerable`, and of the older package `System.Linq.Async`
+  except for `ToEnumerable`, do not have to be rewritten, because they never use a thread
+  of their own
+- an `IValueTaskSource` or an awaiter that you implement yourself decides, as in .NET,
+  when and where the code goes on. If it uses `ManualResetValueTaskSourceCore`, that
+  starts a controlled thread instead of one of the thread pool
 - `Interlocked` becomes `ControlledInterlocked`, with every overload of .NET 8 and 10,
   such as those for `bool` and enums. That includes subscriptions to an event, which
   the compiler implements with `CompareExchange`
 - `SemaphoreSlim` (`Wait`/`WaitAsync`/`Release`/`CurrentCount`) and
-  `ManualResetEventSlim` (`Wait`/`Set`/`Reset`/`IsSet`) become model operations; an
-  `async void` suspension is rejected loudly instead of escaping to the thread pool
+  `ManualResetEventSlim` (`Wait`/`Set`/`Reset`/`IsSet`) become model operations
 - `Mutex`, `AutoResetEvent`, `ManualResetEvent`, `EventWaitHandle` and `Semaphore`
   become model operations as well, together with `WaitAny`, `WaitAll` and
   `SignalAndWait`. A mutex with a name is shared within the test, but not with
@@ -277,6 +294,9 @@ scheduling points around memory accesses:
   that needs the type while one runs: Fray does not switch threads in there unless
   the thread has to wait itself. The same goes for methods like `Equals` and
   `ToString` if whoever calls them may hold a lock
+- a `catch` block for all exceptions does not get the one that Fray ends a thread with,
+  for example because the test is over. Otherwise, a background loop that logs every
+  exception and goes on would never end
 
 Methods that are passed on as delegates, such as `new Thread(resetEvent.Set)`, are
 redirected as well.
@@ -289,13 +309,13 @@ code with no Fray reference), then verifies Fray finds its lost update and
 its lock-inversion deadlock — and that its correct code passes and replays
 deterministically.
 
-Waiting for a task that Fray does not control, or resuming through one, fails
-with a `NotSupportedException` instead of stalling the exploration. That concerns
-`async void`, custom awaiters, a ValueTask with an `IValueTaskSource`, `await foreach`
-over anything but a channel, and tasks on the `TaskScheduler` of a library that was not
-rewritten, for example.
-The same goes for `WaitAny` and `WaitAll` with a handle that Fray does not control,
-such as `SemaphoreSlim.AvailableWaitHandle`, next to one that it does.
+Waiting for something that a library completes which was not rewritten, or resuming
+through it, fails with a `NotSupportedException` instead of stalling the exploration.
+That concerns its tasks, value tasks, async streams, awaiters and `TaskScheduler`s, for
+example, and rewriting the library as well [can help](#what-fray-does-not-control). The
+same goes for `WaitAny` and `WaitAll` with a handle that Fray does not control, such as
+`SemaphoreSlim.AvailableWaitHandle`, next to one that it does. If the test catches the
+exception, or .NET does, as in a `System.Timers.Timer`, the report of a bug still names it.
 
 ### Memory accesses
 
@@ -393,8 +413,7 @@ Use the same version of all three.
 Intentionally not ported: `StampedLock` and `LockSupport.park/unpark` (JVM
 idioms with no BCL counterpart — .NET code uses reader-writer locks and
 events, which are covered), NIO/selector support, and the RMI/MCP/IDE
-integrations. `async void`, custom awaiters, async iterators, and
-`IValueTaskSource` backings are rejected loudly under control.
+integrations.
 
 ## Building and testing
 
@@ -446,8 +465,9 @@ still, and then it jumps to the next one.
   `task.IsCompleted`, `resetEvent.IsSet` or `Monitor.TryEnter(gate)`, has nothing
   else to do, and neither has a loop that calls `Thread.Yield()`. If that goes for
   all the threads that do not wait, a millisecond passes with every round.
-- A `Timer` with a period never stops, but it does not hide a deadlock: if no other
-  thread continues for 1,000 ticks, Fray assumes that none of them waits for a tick.
+- A timer with a period never stops, but it does not hide a deadlock: if no other
+  thread continues for 1,000 ticks, Fray assumes that none of them waits for a tick. The
+  same goes for a loop that does nothing but wait for a `PeriodicTimer`.
 
 With `IgnoreTimedBlock = false`, timeouts always elapse in their order. This takes
 as long as in reality, unless `VirtualClock = true`.
