@@ -16,6 +16,7 @@ public class StepTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("OfReaderWriterLocks")]
     [InlineData("OfBlockingCollections")]
     [InlineData("OfChannels")]
+    [InlineData("OfStreams")]
     [InlineData("OfLoops")]
     public void OthersCanRunBeforeEachOperation(string method)
     {

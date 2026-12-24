@@ -21,7 +21,8 @@ namespace Fray.Interception;
 /// the exploration. Builder tasks are promise entries completed by
 /// <c>SetResult</c>/<c>SetException</c>.
 /// </summary>
-[Replaces(typeof(AsyncTaskMethodBuilder), typeof(AsyncTaskMethodBuilder<>), typeof(AsyncVoidMethodBuilder))]
+[Replaces(typeof(AsyncTaskMethodBuilder), typeof(AsyncTaskMethodBuilder<>), typeof(AsyncVoidMethodBuilder),
+    typeof(AsyncIteratorMethodBuilder))]
 public static class ControlledAsync
 {
     // -----------------------------------------------------------------
@@ -245,60 +246,139 @@ public static class ControlledAsync
     private static extern ref SynchronizationContext? ContextOf(ref AsyncVoidMethodBuilder builder);
 
     // -----------------------------------------------------------------
+    // AsyncIteratorMethodBuilder (async iterators, see also AsyncIteratorHooks)
+    // -----------------------------------------------------------------
+
+    public static void AwaitUnsafeOnCompleted<TAwaiter, TStateMachine>(
+        ref AsyncIteratorMethodBuilder builder, ref TAwaiter awaiter, ref TStateMachine stateMachine)
+        where TAwaiter : ICriticalNotifyCompletion
+        where TStateMachine : IAsyncStateMachine
+    {
+        if (FrayRuntime.ControlledContext() is { } runContext)
+        {
+            AsyncIteratorHooks.OnSuspension(stateMachine);
+            Suspend(runContext, ref awaiter, stateMachine);
+        }
+        else
+        {
+            builder.AwaitUnsafeOnCompleted(ref awaiter, ref stateMachine);
+        }
+    }
+
+    public static void AwaitOnCompleted<TAwaiter, TStateMachine>(
+        ref AsyncIteratorMethodBuilder builder, ref TAwaiter awaiter, ref TStateMachine stateMachine)
+        where TAwaiter : INotifyCompletion
+        where TStateMachine : IAsyncStateMachine
+    {
+        if (FrayRuntime.ControlledContext() is { } runContext)
+        {
+            AsyncIteratorHooks.OnSuspension(stateMachine);
+            Suspend(runContext, ref awaiter, stateMachine);
+        }
+        else
+        {
+            builder.AwaitOnCompleted(ref awaiter, ref stateMachine);
+        }
+    }
+
+    // -----------------------------------------------------------------
     // Suspension: continuation carriers
     // -----------------------------------------------------------------
 
+    /// <param name="stateMachine">
+    /// Passed by value (structs in release builds): the abandoned original returned right
+    /// after storing its state, so the copy carries everything needed to resume, the same
+    /// effect as the real builder boxing it once.
+    /// </param>
     internal static void Suspend<TAwaiter, TStateMachine>(RunContext runContext, ref TAwaiter awaiter,
         TStateMachine stateMachine)
-        where TStateMachine : IAsyncStateMachine
+        where TStateMachine : IAsyncStateMachine =>
+        ContinueAfter(runContext, ref awaiter, () => stateMachine.MoveNext());
+
+    /// <summary>Calls <paramref name="continuation"/> once that has completed which the awaiter stands for.</summary>
+    /// <param name="flowsLocals">Whether the continuation sees the same <see cref="AsyncLocal{T}"/>s.</param>
+    internal static void ContinueAfter<TAwaiter>(RunContext runContext, ref TAwaiter awaiter, Action continuation,
+        bool flowsLocals = true)
     {
-        var (awaited, immediate) = ResolveAwait(ref awaiter);
-        var task = awaited as Task;
+        if (CallbackHooks.IsRewritten(typeof(TAwaiter).Assembly))
+        {
+            LeaveTo(runContext, ref awaiter, continuation);
+            return;
+        }
+        var awaited = FindAwaited(ref awaiter);
+        if (awaited is not (null or Task or IPendingValueTask))
+        {
+            var unknown = ValueTaskSources.NotControlled(awaited);
+            ExceptionDispatchInfo.SetCurrentStackTrace(unknown);
+            runContext.ReportUnhandled(unknown);
+            return;
+        }
+        var type = ResourceType.Task;
         if (awaited is IPendingValueTask pending)
         {
+            type = pending.Type;
             try
             {
-                task = pending.StartAwaiting();
+                awaited = pending.StartAwaiting();
             }
-            catch (InvalidOperationException e)
+            catch (Exception e) when (e is not TargetTerminateException)
             {
                 // In .NET this ends the process: the method cannot go on.
                 ControlledThreadLifecycle.ReportUnhandled(runContext, e);
                 return;
             }
         }
-        // The state machine is captured by value (structs in release builds):
-        // the abandoned original returned right after storing its state, so
-        // the copy carries everything needed to resume — the same effect as
-        // the real builder boxing it once.
-        var continuation = stateMachine;
-        void Resume() => continuation.MoveNext();
-        var resume = CaptureContext(Resume);
+        var resume = CaptureContext(continuation);
         if (resume != null && IgnoresContext(ref awaiter))
         {
             resume = null;
         }
-        if (immediate && resume != null)
+        if (awaited == null && resume != null)
         {
             // As in .NET, this keeps its place among whatever the test does next.
             resume();
             return;
         }
-        ControlledCarrier.Start(runContext, () =>
+        void Resume()
         {
-            if (task != null)
+            if (awaited is Task task)
             {
                 // Faults are not surfaced here: the resumed state machine
                 // observes them through the awaiter's GetResult.
-                ControlledTask.Await(runContext, task, (awaited as IPendingValueTask)?.Type ?? ResourceType.Task);
+                ControlledTask.Await(runContext, task, type);
             }
-            else if (!immediate)
+            (resume ?? continuation)();
+        }
+        const string name = "async-continuation";
+        if (flowsLocals)
+        {
+            ControlledCarrier.Start(runContext, Resume, name);
+        }
+        else
+        {
+            ControlledCarrier.UnsafeStart(runContext, Resume, name);
+        }
+    }
+
+    /// <summary>For an awaiter of the test: it decides itself when and where the code goes on.</summary>
+    private static void LeaveTo<TAwaiter>(RunContext runContext, ref TAwaiter awaiter, Action continuation)
+    {
+        continuation = WithCurrentLocals(continuation);
+        try
+        {
+            if (awaiter is ICriticalNotifyCompletion critical)
             {
-                throw new NotSupportedException(
-                    $"Fray: await on an unrecognized awaiter type {typeof(TAwaiter).Name} is not controlled.");
+                critical.UnsafeOnCompleted(continuation);
             }
-            (resume ?? Resume)();
-        }, "async-continuation");
+            else
+            {
+                ((INotifyCompletion)awaiter!).OnCompleted(continuation);
+            }
+        }
+        catch (Exception e) when (e is not TargetTerminateException)
+        {
+            ControlledThreadLifecycle.ReportUnhandled(runContext, e);
+        }
     }
 
     /// <summary>
@@ -308,22 +388,12 @@ public static class ControlledAsync
     /// </summary>
     internal static Action? CaptureContext(Action resume)
     {
-        if (SynchronizationContext.Current is { } context && context.GetType() != typeof(SynchronizationContext))
+        if (CurrentContext is { } context)
         {
             return () =>
             {
-                var executionContext = ExecutionContext.Capture();
-                ControlledSynchronizationContext.Post(context, _ =>
-                {
-                    if (executionContext == null)
-                    {
-                        resume();
-                    }
-                    else
-                    {
-                        ExecutionContext.Run(executionContext, _ => resume(), null);
-                    }
-                }, null);
+                var continuation = WithCurrentLocals(resume);
+                ControlledSynchronizationContext.Post(context, _ => continuation(), null);
             };
         }
         var scheduler = TaskScheduler.Current;
@@ -331,6 +401,22 @@ public static class ControlledAsync
             ? null
             : () => Task.Factory.StartNew(resume, CancellationToken.None, TaskCreationOptions.None, scheduler);
     }
+
+    /// <summary>
+    /// Returns what runs the action with the values that every <see cref="AsyncLocal{T}"/>
+    /// has at the moment.
+    /// </summary>
+    internal static Action WithCurrentLocals(Action action) => ExecutionContext.Capture() is { } context
+        ? () => ExecutionContext.Run(context, _ => action(), null)
+        : action;
+
+    /// <summary>Whether <see cref="CaptureContext"/> returns something.</summary>
+    internal static bool HasContext => CurrentContext != null || TaskScheduler.Current != TaskScheduler.Default;
+
+    private static SynchronizationContext? CurrentContext =>
+        SynchronizationContext.Current is { } context && context.GetType() != typeof(SynchronizationContext)
+            ? context
+            : null;
 
     /// <summary>Whether this is about <c>ConfigureAwait(false)</c>.</summary>
     private static bool IgnoresContext<TAwaiter>(ref TAwaiter awaiter)
@@ -352,23 +438,22 @@ public static class ControlledAsync
     private static readonly ConcurrentDictionary<Type, FieldInfo?> ValueTaskBackingFields = new();
 
     /// <summary>The task whose completion an awaiter is waiting for, if there is one.</summary>
-    internal static Task? GetAwaitedTask<TAwaiter>(ref TAwaiter awaiter) => ResolveAwait(ref awaiter).Awaited as Task;
+    internal static Task? GetAwaitedTask<TAwaiter>(ref TAwaiter awaiter) => FindAwaited(ref awaiter) as Task;
 
     /// <summary>
-    /// Resolves what an awaiter is waiting for: a joinable <see cref="Task"/>, an
-    /// <see cref="IPendingValueTask"/>, an already-available result (yield,
-    /// completed ValueTask), or something Fray cannot control.
+    /// Returns what has to complete first: a <see cref="Task"/> or an <see cref="IPendingValueTask"/>.
+    /// Null means that the result is already there, as with <see cref="Task.Yield"/>, and anything
+    /// else that Fray does not control it.
     /// </summary>
-    private static (object? Awaited, bool Immediate) ResolveAwait<TAwaiter>(ref TAwaiter awaiter)
+    private static object? FindAwaited<TAwaiter>(ref TAwaiter awaiter)
     {
         if (typeof(TAwaiter) == typeof(YieldAwaitable.YieldAwaiter))
         {
-            return (null, true);
+            return null;
         }
-        var task = ExtractAwaitedTask(ref awaiter);
-        if (task != null)
+        if (ExtractAwaitedTask(ref awaiter) is { } task)
         {
-            return (task, false);
+            return task;
         }
         // (Configured)ValueTaskAwaiter: unwrap the ValueTask's backing object.
         var valueTaskField = AwaitedValueTaskFields.GetOrAdd(typeof(TAwaiter), type =>
@@ -376,22 +461,14 @@ public static class ControlledAsync
                 .FirstOrDefault(f => f.FieldType == typeof(ValueTask) ||
                                      (f.FieldType.IsGenericType &&
                                       f.FieldType.GetGenericTypeDefinition() == typeof(ValueTask<>))));
-        if (valueTaskField != null)
+        if (valueTaskField == null)
         {
-            object boxedAwaiter = awaiter!;
-            var boxedValueTask = valueTaskField.GetValue(boxedAwaiter)!;
-            var backing = GetValueTaskBacking(boxedValueTask);
-            if (backing == null)
-            {
-                return (null, true); // Result already available.
-            }
-            if (backing is Task or IPendingValueTask)
-            {
-                return (backing, false);
-            }
-            // Another IValueTaskSource: not controlled.
+            return typeof(TAwaiter);
         }
-        return (null, false);
+        object boxedAwaiter = awaiter!;
+        var boxedValueTask = valueTaskField.GetValue(boxedAwaiter)!;
+        var backing = GetValueTaskBacking(boxedValueTask);
+        return backing is null or Task ? backing : ValueTaskSources.Find(boxedValueTask, backing) ?? backing;
     }
 
     /// <summary>The <c>_obj</c> of a boxed ValueTask: null, a Task, or an IValueTaskSource.</summary>

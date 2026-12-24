@@ -279,6 +279,24 @@ public sealed class RewriterFileTests : IDisposable
             "Fray (AsyncWaitHandle; 1 place, first in UncontrolledTargets.BlocksForReal).", RunCommand(path).Output);
     }
 
+    /// <summary>Only packages have no symbols. Nobody rewrites them, unless they are listed as well.</summary>
+    [Fact]
+    public void WarnsAboutAwaitersOfPackages()
+    {
+        var target = CopyTarget();
+        string[] Awaiters() => Rewrite(target, Path.Combine(_directory, "out", "a.dll")).UncontrolledApis
+            .Where(api => api.Members.Contains("await")).Select(api => api.Name).ToArray();
+        foreach (var extension in new[] { ".dll", ".pdb" })
+        {
+            var file = "Fray.TargetLibrary" + extension;
+            File.Copy(Path.Combine(AppContext.BaseDirectory, file), Path.Combine(_directory, file));
+        }
+        Assert.Empty(Awaiters());
+
+        File.Delete(Path.Combine(_directory, "Fray.TargetLibrary.pdb"));
+        Assert.Equal(new[] { "Fray.TargetLibrary.Awaitable" }, Awaiters());
+    }
+
     [Fact]
     public void CommandWarnsAboutForgottenReferences()
     {

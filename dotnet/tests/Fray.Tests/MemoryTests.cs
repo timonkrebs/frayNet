@@ -251,10 +251,14 @@ public class MemoryTests : IClassFixture<RewrittenAssemblyFixture>
         WithoutFray.Run(() => Target<Action<string>>("UsesPrivateData")(kind));
     }
 
-    [Fact]
-    public void VariablesOfAnAsyncMethodNeedNoSchedulingPoints()
+    [Theory]
+    [InlineData("method")]
+    [InlineData("local function")]
+    [InlineData("lambda")]
+    [InlineData("lambda that captures a variable")]
+    public void VariablesOfAnAsyncMethodNeedNoSchedulingPoints(string kind)
     {
-        int Count(bool update) => Steps.Count(() => Target<Action<bool>>("KeepsAStructDuringAnAwait")(update));
+        int Count(bool update) => Steps.Count(() => Target<Action<string, bool>>("KeepsAStructDuringAnAwait")(kind, update));
         Assert.Equal(Count(update: false), Count(update: true));
     }
 }

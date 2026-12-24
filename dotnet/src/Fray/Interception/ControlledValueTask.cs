@@ -178,11 +178,10 @@ public static class ControlledValueTask
                 // exception (ValueTask semantics, no AggregateException).
                 ControlledTask.JoinSilently(runContext, task);
                 return valueTask.Result;
-            case IPendingValueTask:
-                return valueTask.Result; // Throws.
+            case { } source when !ValueTaskSources.IsControlled(source):
+                throw ValueTaskSources.NotControlled(source);
             default:
-                throw new NotSupportedException(
-                    "Fray: cannot wait for a ValueTask that is not backed by a controlled Task.");
+                return valueTask.Result; // Usually throws.
         }
     }
 
@@ -209,5 +208,7 @@ public static class ControlledValueTask
         IsPending(valueTask) ? new ValueTask<TResult>(AsTask(ref valueTask)) : valueTask.Preserve();
 
     private static bool IsPending(object valueTask) =>
-        FrayRuntime.ControlledContext() != null && ControlledAsync.GetValueTaskBacking(valueTask) is IPendingValueTask;
+        FrayRuntime.ControlledContext() != null &&
+        ControlledAsync.GetValueTaskBacking(valueTask) is { } source and not Task &&
+        ValueTaskSources.IsControlled(source);
 }

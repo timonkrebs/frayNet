@@ -19,17 +19,11 @@ public class UncontrolledApiTests : IClassFixture<RewrittenAssemblyFixture>
     {
         Assert.Equal(new[]
         {
-            "Unsupported Fray.TargetCode.UncontrolledTargets/CustomAwaitable: await",
             "Unsupported GetAwaiter().GetResult(): UncontrolledTargets.ReadsAnAwaiterLater",
-            "Unsupported System.Collections.Generic.IAsyncEnumerator: MoveNextAsync",
             "Unsupported System.IAsyncResult: AsyncWaitHandle",
-#if NET10_0_OR_GREATER
-            "Unsupported System.Linq.AsyncEnumerable: CountAsync",
-#endif
 #if NET11_0_OR_GREATER
             "Unsupported System.Runtime.CompilerServices.AsyncHelpers: Await",
 #endif
-            "Unsupported System.Runtime.CompilerServices.ConfiguredCancelableAsyncEnumerable/Enumerator: MoveNextAsync",
             "Unsupported System.Threading.EventWaitHandle: constructor(bool, EventResetMode, string)",
             "Unsupported System.Threading.Monitor: Wait(object, int, bool)",
             "Unsupported System.Threading.PeriodicTimer: WaitForNextTickAsync",
@@ -40,7 +34,6 @@ public class UncontrolledApiTests : IClassFixture<RewrittenAssemblyFixture>
             "Unsupported System.Threading.ThreadPool: RegisterWaitForSingleObject, UnsafeRegisterWaitForSingleObject",
             "Unsupported System.Threading.WaitHandle: SafeWaitHandle, WaitOne()",
             "Unsupported [MethodImpl(MethodImplOptions.Synchronized)]: UncontrolledTargets.LocksTheType",
-            "Unsupported await in an async iterator: UncontrolledTargets.Iterator",
             "Unsupported class derived from System.Threading.EventWaitHandle: CountingEvent",
             "NoSchedulingPoint System.Threading.CancellationToken: ThrowIfCancellationRequested()",
 #if NET11_0_OR_GREATER
@@ -48,7 +41,7 @@ public class UncontrolledApiTests : IClassFixture<RewrittenAssemblyFixture>
 #endif
             "NoSchedulingPoint System.Threading.Tasks.Task: Exception, IsCanceled, IsCompletedSuccessfully, " +
                 "IsFaulted, Status",
-            "NoSchedulingPoint System.Threading.Tasks.ValueTask: IsCompleted, IsCompletedSuccessfully",
+            "NoSchedulingPoint System.Threading.Tasks.ValueTask: IsCanceled, IsCompleted, IsCompletedSuccessfully",
             "NoSchedulingPoint System.Threading.Thread: SpinWait",
         }, _fixture.Result.UncontrolledApis.Select(Describe));
     }

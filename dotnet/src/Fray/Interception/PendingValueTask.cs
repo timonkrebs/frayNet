@@ -111,26 +111,22 @@ internal static class PendingValueTask
 
     /// <inheritdoc cref="Await(Task)"/>
     public static ValueTask Await(ValueTask valueTask) =>
-        FrayRuntime.ControlledContext() == null || valueTask.IsCompleted
+        FrayRuntime.ControlledContext() == null || valueTask.IsCompleted || IsPending(valueTask)
             ? valueTask
-            : TaskBehind(valueTask) is { } task
-                ? Await(task)
-                : valueTask;
+            : Await(ControlledValueTask.AsTask(ref valueTask));
 
     /// <inheritdoc cref="Await(Task)"/>
     public static ValueTask<TResult> Await<TResult>(ValueTask<TResult> valueTask) =>
-        FrayRuntime.ControlledContext() == null || valueTask.IsCompleted
+        FrayRuntime.ControlledContext() == null || valueTask.IsCompleted || IsPending(valueTask)
             ? valueTask
-            : TaskBehind(valueTask) is { } task
-                ? new ValueTask<TResult>(new PendingValueTask<TResult>(ControlledTask.RequireControl(task), ResourceType.Task), 0)
-                : valueTask;
+            : new ValueTask<TResult>(new PendingValueTask<TResult>(
+                ControlledTask.RequireControl(ControlledValueTask.AsTask(ref valueTask)), ResourceType.Task), 0);
 
-    /// <summary>Null if the value task can be awaited as it is.</summary>
-    private static Task? TaskBehind(object valueTask) => ControlledAsync.GetValueTaskBacking(valueTask) switch
+    /// <summary>Whether the value task can be awaited as it is.</summary>
+    private static bool IsPending(object valueTask) => ControlledAsync.GetValueTaskBacking(valueTask) switch
     {
-        Task task => task,
-        IPendingValueTask => null,
-        var source => throw new NotSupportedException(
-            $"Fray: await on a value task that {source?.GetType().Name} provides is not controlled."),
+        IPendingValueTask => true,
+        { } source and not Task when !ValueTaskSources.IsControlled(source) => throw ValueTaskSources.NotControlled(source),
+        _ => false,
     };
 }

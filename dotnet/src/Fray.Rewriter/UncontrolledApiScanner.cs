@@ -1,5 +1,4 @@
 using System.Text.RegularExpressions;
-using System.Threading.Channels;
 using Fray.Interception;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
@@ -64,12 +63,8 @@ internal sealed class UncontrolledApiScanner
             "AutoReset Interval Elapsed Site SynchronizingObject BeginInit EndInit Close Stop",
         ["System.ComponentModel.BackgroundWorker"] =
             "DoWork ProgressChanged RunWorkerCompleted WorkerReportsProgress WorkerSupportsCancellation",
-        ["System.Collections.Generic.IAsyncEnumerator"] = "Current DisposeAsync",
         [CompilerServices + "PoolingAsyncValueTaskMethodBuilder"] =
             "Create Start SetStateMachine SetResult SetException Task",
-        [CompilerServices + "ConfiguredCancelableAsyncEnumerable"] =
-            "ConfigureAwait WithCancellation GetAsyncEnumerator",
-        [CompilerServices + "ConfiguredCancelableAsyncEnumerable/Enumerator"] = "Current DisposeAsync",
     };
 
     /// <summary>Types without any member that matters.</summary>
@@ -80,14 +75,18 @@ internal sealed class UncontrolledApiScanner
         Threading + "HostExecutionContextManager", Threading + "CompressedStack",
         // Where the test implements one itself, Fray controls what it does.
         Tasks + "TaskScheduler",
-        // Only used together with an API that is reported itself.
-        Tasks + "Sources.ManualResetValueTaskSourceCore",
+        // Fray controls those that the test implements.
+        Tasks + "Sources.IValueTaskSource",
         // Fray implements those of the channels that rewritten code creates.
         Threading + "Channels.ChannelReader", Threading + "Channels.ChannelWriter",
         Tasks + "ParallelLoopResult",
         // Redirected as far as necessary.
         CompilerServices + "AsyncTaskMethodBuilder", CompilerServices + "AsyncValueTaskMethodBuilder",
-        CompilerServices + "AsyncVoidMethodBuilder", CompilerServices + "ConfiguredAsyncDisposable",
+        CompilerServices + "AsyncVoidMethodBuilder", CompilerServices + "AsyncIteratorMethodBuilder",
+        CompilerServices + "ConfiguredAsyncDisposable", Tasks + "Sources.ManualResetValueTaskSourceCore",
+        // Only pass on what the stream does.
+        CompilerServices + "ConfiguredCancelableAsyncEnumerable",
+        CompilerServices + "ConfiguredCancelableAsyncEnumerable/Enumerator",
     };
 
     /// <summary>Members that work but give other threads no turn; "*" stands for all others.</summary>
@@ -110,8 +109,8 @@ internal sealed class UncontrolledApiScanner
     private static readonly HashSet<string> OtherConcurrencyTypes = new()
     {
         "System.Lazy", "System.TimeProvider", "System.Timers.Timer", "System.ComponentModel.BackgroundWorker",
-        "System.Linq.ParallelEnumerable", AsyncLinq, "System.Collections.Generic.IAsyncEnumerator",
-        "System.IAsyncResult", "System.Collections.Concurrent.BlockingCollection",
+        "System.Linq.ParallelEnumerable", AsyncLinq, "System.IAsyncResult",
+        "System.Collections.Concurrent.BlockingCollection",
     };
 
     /// <summary>What Fray can resume an async method from.</summary>
@@ -193,15 +192,6 @@ internal sealed class UncontrolledApiScanner
             InspectAwaiter(method, instruction, type, target.Name);
             return;
         }
-        if (type == CompilerServices + "AsyncIteratorMethodBuilder")
-        {
-            if (target.Name is "AwaitOnCompleted" or "AwaitUnsafeOnCompleted")
-            {
-                Report(UncontrolledApiKind.Unsupported, "await in an async iterator", DisplayName(method), method,
-                    instruction);
-            }
-            return;
-        }
         if (instruction.OpCode.Code == Code.Call && target.Name is ".ctor" or "WaitOne" &&
             type is Threading + "WaitHandle" or Threading + "EventWaitHandle")
         {
@@ -218,10 +208,6 @@ internal sealed class UncontrolledApiScanner
             // Fray switches threads there, like at any other access to a field.
             return;
         }
-        if (target.Name == nameof(IAsyncEnumerator<int>.MoveNextAsync) && EnumeratesChannels(method))
-        {
-            return;
-        }
         var member = MemberName(target);
         if (!IsConcurrencyType(type) || !Matters(type, member, target))
         {
@@ -231,18 +217,6 @@ internal sealed class UncontrolledApiScanner
             ? UncontrolledApiKind.NoSchedulingPoint
             : UncontrolledApiKind.Unsupported;
         Report(kind, type, Signature(member, target), method, instruction);
-    }
-
-    /// <summary>
-    /// Whether all asynchronous streams that the method goes through are the items of
-    /// a channel. Fray provides these itself, unlike all others.
-    /// </summary>
-    private static bool EnumeratesChannels(MethodDefinition method)
-    {
-        int CallsOf(string name) => method.Body.Instructions
-            .Count(instruction => instruction.Operand is MethodReference target && target.Name == name);
-        return CallsOf(nameof(ChannelReader<int>.ReadAllAsync)) is > 0 and var streams &&
-            streams >= CallsOf(nameof(IAsyncEnumerable<int>.GetAsyncEnumerator));
     }
 
     private static bool IsConcurrencyType(string type) =>
@@ -264,8 +238,8 @@ internal sealed class UncontrolledApiScanner
             (member is "Dispose" or "Close" && type != Threading + "CancellationTokenRegistration") ||
             // Delegates run where they are called.
             member is "Invoke" or "GetAwaiter" ||
-            // The others return a stream, and whoever enumerates that is reported.
-            (type == AsyncLinq && !member.EndsWith("Async", StringComparison.Ordinal)) ||
+            // No other method blocks, and this one is only part of a package for older versions of .NET.
+            (type == AsyncLinq && member != "ToEnumerable") ||
             type.EndsWith("Exception") || type.EndsWith("EventArgs") || type.EndsWith("Options"))
         {
             return false;
@@ -290,10 +264,29 @@ internal sealed class UncontrolledApiScanner
         {
             return;
         }
-        var awaited = WithoutArity(suspension.GenericArguments[^2].GetElementType().FullName);
-        if (!KnownAwaiters.Contains(awaited))
+        var awaiter = suspension.GenericArguments[^2].GetElementType();
+        var awaited = WithoutArity(awaiter.FullName);
+        if (!KnownAwaiters.Contains(awaited) && !IsOwn(awaiter, method.Module))
         {
             Report(UncontrolledApiKind.Unsupported, awaited, "await", method, instruction);
+        }
+    }
+
+    /// <summary>Whether the type comes from an assembly that should be rewritten as well.</summary>
+    private static bool IsOwn(TypeReference type, ModuleDefinition module)
+    {
+        if (type.Scope == module)
+        {
+            return true;
+        }
+        try
+        {
+            return type.Resolve() is { Module.FileName: { Length: > 0 } file } &&
+                OwnAssemblies.In(Path.GetDirectoryName(Path.GetFullPath(file))!).Contains(Path.GetFullPath(file));
+        }
+        catch (AssemblyResolutionException)
+        {
+            return false;
         }
     }
 

@@ -4,8 +4,8 @@ using Fray.Core;
 namespace Fray.Interception;
 
 /// <summary>
-/// Replacements for <c>GetResult()</c> of the awaiters of tasks, used by the IL
-/// rewriter. After an <c>await</c> the task has always completed, but
+/// Replacements for the methods of the awaiters of tasks, used by the IL rewriter.
+/// After an <c>await</c> the task has always completed, but
 /// <c>GetAwaiter().GetResult()</c> also waits for it, like
 /// <see cref="Task.Wait()"/> with another exception.
 /// </summary>
@@ -14,7 +14,7 @@ namespace Fray.Interception;
     typeof(ConfiguredTaskAwaitable.ConfiguredTaskAwaiter), typeof(ConfiguredTaskAwaitable<>.ConfiguredTaskAwaiter),
     typeof(ValueTaskAwaiter), typeof(ValueTaskAwaiter<>),
     typeof(ConfiguredValueTaskAwaitable.ConfiguredValueTaskAwaiter),
-    typeof(ConfiguredValueTaskAwaitable<>.ConfiguredValueTaskAwaiter))]
+    typeof(ConfiguredValueTaskAwaitable<>.ConfiguredValueTaskAwaiter), typeof(YieldAwaitable.YieldAwaiter))]
 public static class ControlledAwaiter
 {
     public static void GetResult(ref TaskAwaiter awaiter)
@@ -103,5 +103,164 @@ public static class ControlledAwaiter
         {
             ControlledTask.JoinSilently(runContext, task);
         }
+    }
+
+    // -----------------------------------------------------------------
+    // OnCompleted and UnsafeOnCompleted, which only code without await calls,
+    // such as an awaiter of the test that is based on another one
+    // -----------------------------------------------------------------
+
+    public static void OnCompleted(ref TaskAwaiter awaiter, Action continuation)
+    {
+        if (!TryContinueAfter(ref awaiter, continuation, flowsLocals: true))
+        {
+            awaiter.OnCompleted(continuation);
+        }
+    }
+
+    public static void UnsafeOnCompleted(ref TaskAwaiter awaiter, Action continuation)
+    {
+        if (!TryContinueAfter(ref awaiter, continuation, flowsLocals: false))
+        {
+            awaiter.UnsafeOnCompleted(continuation);
+        }
+    }
+
+    public static void OnCompleted<TResult>(ref TaskAwaiter<TResult> awaiter, Action continuation)
+    {
+        if (!TryContinueAfter(ref awaiter, continuation, flowsLocals: true))
+        {
+            awaiter.OnCompleted(continuation);
+        }
+    }
+
+    public static void UnsafeOnCompleted<TResult>(ref TaskAwaiter<TResult> awaiter, Action continuation)
+    {
+        if (!TryContinueAfter(ref awaiter, continuation, flowsLocals: false))
+        {
+            awaiter.UnsafeOnCompleted(continuation);
+        }
+    }
+
+    public static void OnCompleted(ref ConfiguredTaskAwaitable.ConfiguredTaskAwaiter awaiter, Action continuation)
+    {
+        if (!TryContinueAfter(ref awaiter, continuation, flowsLocals: true))
+        {
+            awaiter.OnCompleted(continuation);
+        }
+    }
+
+    public static void UnsafeOnCompleted(ref ConfiguredTaskAwaitable.ConfiguredTaskAwaiter awaiter, Action continuation)
+    {
+        if (!TryContinueAfter(ref awaiter, continuation, flowsLocals: false))
+        {
+            awaiter.UnsafeOnCompleted(continuation);
+        }
+    }
+
+    public static void OnCompleted<TResult>(ref ConfiguredTaskAwaitable<TResult>.ConfiguredTaskAwaiter awaiter, Action continuation)
+    {
+        if (!TryContinueAfter(ref awaiter, continuation, flowsLocals: true))
+        {
+            awaiter.OnCompleted(continuation);
+        }
+    }
+
+    public static void UnsafeOnCompleted<TResult>(ref ConfiguredTaskAwaitable<TResult>.ConfiguredTaskAwaiter awaiter, Action continuation)
+    {
+        if (!TryContinueAfter(ref awaiter, continuation, flowsLocals: false))
+        {
+            awaiter.UnsafeOnCompleted(continuation);
+        }
+    }
+
+    public static void OnCompleted(ref ValueTaskAwaiter awaiter, Action continuation)
+    {
+        if (!TryContinueAfter(ref awaiter, continuation, flowsLocals: true))
+        {
+            awaiter.OnCompleted(continuation);
+        }
+    }
+
+    public static void UnsafeOnCompleted(ref ValueTaskAwaiter awaiter, Action continuation)
+    {
+        if (!TryContinueAfter(ref awaiter, continuation, flowsLocals: false))
+        {
+            awaiter.UnsafeOnCompleted(continuation);
+        }
+    }
+
+    public static void OnCompleted<TResult>(ref ValueTaskAwaiter<TResult> awaiter, Action continuation)
+    {
+        if (!TryContinueAfter(ref awaiter, continuation, flowsLocals: true))
+        {
+            awaiter.OnCompleted(continuation);
+        }
+    }
+
+    public static void UnsafeOnCompleted<TResult>(ref ValueTaskAwaiter<TResult> awaiter, Action continuation)
+    {
+        if (!TryContinueAfter(ref awaiter, continuation, flowsLocals: false))
+        {
+            awaiter.UnsafeOnCompleted(continuation);
+        }
+    }
+
+    public static void OnCompleted(ref ConfiguredValueTaskAwaitable.ConfiguredValueTaskAwaiter awaiter, Action continuation)
+    {
+        if (!TryContinueAfter(ref awaiter, continuation, flowsLocals: true))
+        {
+            awaiter.OnCompleted(continuation);
+        }
+    }
+
+    public static void UnsafeOnCompleted(ref ConfiguredValueTaskAwaitable.ConfiguredValueTaskAwaiter awaiter, Action continuation)
+    {
+        if (!TryContinueAfter(ref awaiter, continuation, flowsLocals: false))
+        {
+            awaiter.UnsafeOnCompleted(continuation);
+        }
+    }
+
+    public static void OnCompleted<TResult>(ref ConfiguredValueTaskAwaitable<TResult>.ConfiguredValueTaskAwaiter awaiter, Action continuation)
+    {
+        if (!TryContinueAfter(ref awaiter, continuation, flowsLocals: true))
+        {
+            awaiter.OnCompleted(continuation);
+        }
+    }
+
+    public static void UnsafeOnCompleted<TResult>(ref ConfiguredValueTaskAwaitable<TResult>.ConfiguredValueTaskAwaiter awaiter, Action continuation)
+    {
+        if (!TryContinueAfter(ref awaiter, continuation, flowsLocals: false))
+        {
+            awaiter.UnsafeOnCompleted(continuation);
+        }
+    }
+
+    public static void OnCompleted(ref YieldAwaitable.YieldAwaiter awaiter, Action continuation)
+    {
+        if (!TryContinueAfter(ref awaiter, continuation, flowsLocals: true))
+        {
+            awaiter.OnCompleted(continuation);
+        }
+    }
+
+    public static void UnsafeOnCompleted(ref YieldAwaitable.YieldAwaiter awaiter, Action continuation)
+    {
+        if (!TryContinueAfter(ref awaiter, continuation, flowsLocals: false))
+        {
+            awaiter.UnsafeOnCompleted(continuation);
+        }
+    }
+
+    private static bool TryContinueAfter<TAwaiter>(ref TAwaiter awaiter, Action continuation, bool flowsLocals)
+    {
+        if (FrayRuntime.ControlledContext() is not { } runContext || continuation == null)
+        {
+            return false;
+        }
+        ControlledAsync.ContinueAfter(runContext, ref awaiter, continuation, flowsLocals);
+        return true;
     }
 }

@@ -209,6 +209,24 @@ public static class StepTargets
         };
     }
 
+    public static IEnumerable<(string, Action, Action, Action?)> OfStreams()
+    {
+        static async IAsyncEnumerable<int> Count()
+        {
+            for (var i = 1; i < 5; i++)
+            {
+                yield return i;
+            }
+            await Task.CompletedTask;
+        }
+
+        return new[]
+        {
+            Pair("MoveNextAsync, Current", With(() => Count().GetAsyncEnumerator()), e => _ = e.MoveNextAsync(),
+                e => e.Current == 1, isPolled: false),
+        };
+    }
+
     public static IEnumerable<(string, Action, Action, Action?)> OfLoops() => new[]
     {
         Pair<ParallelLoopState>("Stop, IsStopped", InLoop, s => s.Stop(), s => s.IsStopped),

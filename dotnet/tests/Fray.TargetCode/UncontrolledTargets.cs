@@ -1,6 +1,6 @@
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
-using System.Threading.Channels;
+using Fray.TargetLibrary;
 
 namespace Fray.TargetCode;
 
@@ -44,39 +44,21 @@ public static class UncontrolledTargets
 
     public static void DoesNotWait() => Task.Yield().GetAwaiter().GetResult();
 
-    public static async IAsyncEnumerable<int> Iterator()
+    /// <summary>Controlled if the library is rewritten as well, which its symbols suggest.</summary>
+    public static void AwaitsSomethingElse()
     {
-        await Task.Yield();
-        yield return 1;
+        static async Task Wait() => await new Awaitable();
+        Wait().Wait();
     }
-
-    public static async Task GoesThroughAStream()
-    {
-        await foreach (var _ in Iterator())
-        {
-        }
-        await foreach (var _ in Iterator().ConfigureAwait(false))
-        {
-        }
-    }
-
-    /// <summary>Controlled, unlike other streams.</summary>
-    public static async Task GoesThroughAChannel(ChannelReader<int> reader)
-    {
-        await foreach (var _ in reader.ReadAllAsync())
-        {
-        }
-        await foreach (var _ in reader.ReadAllAsync().ConfigureAwait(false))
-        {
-        }
-    }
-
-    public static async Task AwaitsSomethingElse() => await new CustomAwaitable();
 
 #if NET10_0_OR_GREATER
-    /// <summary>Only the last call awaits something, the others describe what.</summary>
-    public static ValueTask<int> LeavesTheAwaitingToLinq(IEnumerable<int> numbers) =>
-        numbers.ToAsyncEnumerable().Where(number => number > 0).CountAsync();
+    /// <summary>Controlled.</summary>
+    public static Func<IAsyncEnumerable<int>, CancellationToken, ValueTask<int>> LeavesTheAwaitingToLinq(
+        IAsyncEnumerable<int> numbers)
+    {
+        numbers.Where(number => number > 0).CountAsync();
+        return AsyncEnumerable.CountAsync;
+    }
 #endif
 
 #if NET11_0_OR_GREATER
@@ -105,12 +87,4 @@ public static class UncontrolledTargets
     public static bool GivesNobodyATurn(ConcurrentDictionary<string, int>.AlternateLookup<ReadOnlySpan<char>> lookup) =>
         lookup.TryAdd("1", 1);
 #endif
-
-    public sealed class CustomAwaitable : INotifyCompletion
-    {
-        public bool IsCompleted => false;
-        public CustomAwaitable GetAwaiter() => this;
-        public void OnCompleted(Action continuation) => continuation();
-        public void GetResult() { }
-    }
 }

@@ -163,7 +163,16 @@ public static class ControlledTask
     }
 
     /// <summary>Whether a thread under Fray's control will complete the task.</summary>
-    internal static bool IsPending(Task task) => !task.IsCompleted && Entries.TryGetValue(task, out _);
+    internal static bool IsPending(Task task) => !task.IsCompleted && TryFind(task, out _);
+
+    private static bool TryFind(Task task, [NotNullWhen(true)] out Entry? entry)
+    {
+        if (!Entries.TryGetValue(task, out entry) && !task.IsCompleted && ValueTaskSources.IsOfAsyncLinq(task))
+        {
+            entry = Entries.GetValue(task, _ => new Entry());
+        }
+        return entry != null;
+    }
 
     /// <summary>Returns the task. Throws if no thread under Fray's control will complete it.</summary>
     internal static Task RequireControl(Task task)
@@ -175,12 +184,13 @@ public static class ControlledTask
     /// <summary>Waiting on an uncontrolled, unfinished task would stall the whole run.</summary>
     private static Entry RequireControlled(Task task)
     {
-        if (!Entries.TryGetValue(task, out var entry) && !task.IsCompleted)
+        if (!TryFind(task, out var entry) && !task.IsCompleted)
         {
             throw new NotSupportedException(
                 "Fray: cannot wait for a Task that was not created through a controlled API " +
                 "(Task.Run/Task.Delay/TaskCompletionSource/async methods in rewritten code). " +
-                "Uncontrolled task continuations are not supported.");
+                "If a library has returned it, it may help to rewrite that library as well, " +
+                "such as xunit.assert.dll for Assert.ThrowsAsync.");
         }
         return entry ?? new Entry();
     }
@@ -560,7 +570,7 @@ public static class ControlledTask
     public static bool GetIsCompleted(Task task)
     {
         var runContext = FrayRuntime.ControlledContext();
-        if (runContext == null || task.IsCompleted || !Entries.TryGetValue(task, out _))
+        if (runContext == null || !IsPending(task))
         {
             return task.IsCompleted;
         }

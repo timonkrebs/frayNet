@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Mono.Cecil;
 
 namespace Fray.Rewriter;
@@ -73,6 +74,15 @@ internal static class CecilExtensions
             return null;
         }
     }
+
+    public static bool IsCompilerGenerated(this TypeDefinition type) =>
+        type.CustomAttributes.Any(a => a.AttributeType.FullName == typeof(CompilerGeneratedAttribute).FullName) ||
+        // Only the outermost type is marked: not that of an async lambda, which is within that of all lambdas.
+        type.DeclaringType?.IsCompilerGenerated() == true;
+
+    /// <summary>Whether it is what the compiler makes out of an async method or iterator.</summary>
+    public static bool IsAsyncMethod(this TypeDefinition type) => type.IsCompilerGenerated() &&
+        type.Interfaces.Any(i => i.InterfaceType.FullName == typeof(IAsyncStateMachine).FullName);
 
     /// <summary>Whether both belong to the same application, unlike the assemblies of .NET.</summary>
     public static bool IsNextTo(this ModuleDefinition module, ModuleDefinition other) =>

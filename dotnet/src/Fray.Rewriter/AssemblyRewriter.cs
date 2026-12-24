@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading.Tasks.Sources;
 using Fray.Interception;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
@@ -245,6 +246,16 @@ public static class AssemblyRewriter
                 }
                 continue;
             }
+            if (code == Code.Call && CompletesAsyncIterator(instruction, target, method.DeclaringType))
+            {
+                // The iterator is an additional argument.
+                instruction.OpCode = OpCodes.Ldarg;
+                instruction.Operand = body.ThisParameter;
+                var hook = redirections.FindHelper(typeof(AsyncIteratorHooks), target.Name, module);
+                il.InsertAfter(instruction, il.Create(OpCodes.Call, hook));
+                redirected++;
+                continue;
+            }
             var isVirtualCall = code is Code.Callvirt or Code.Ldvirtftn;
             if (!isVirtualCall && code != Code.Newobj && target.Name is ".ctor" or nameof(WaitHandle.WaitOne))
             {
@@ -288,6 +299,14 @@ public static class AssemblyRewriter
 
         body.OptimizeMacros();
     }
+
+    /// <summary>Whether this is the last thing that an async iterator does before its caller goes on.</summary>
+    private static bool CompletesAsyncIterator(Instruction call, MethodReference target, TypeDefinition type) =>
+        target.Name is "SetResult" or "SetException" &&
+        target.DeclaringType.GetElementType().FullName == typeof(ManualResetValueTaskSourceCore<>).FullName &&
+        // Unlike one that belongs to the code of the test, which can be in there as well.
+        call.Previous?.Previous is { OpCode.Code: Code.Ldflda, Operand: FieldReference { Name: var name } field } &&
+        name.StartsWith("<>v__", StringComparison.Ordinal) && field.DeclaringType.Resolve() == type;
 
     /// <summary>Returns how many instructions got a hook.</summary>
     private static int InstrumentAccesses(InstrumentedMethod method, MethodBody body, bool instrumentMemory)

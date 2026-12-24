@@ -922,9 +922,51 @@ public static class MemoryTargets
         Expect(count == 2, $"Lost update: {count}");
     }
 
-    public static void KeepsAStructDuringAnAwait(bool update) => UpdateAfterAwait(update).Wait();
+    /// <summary>The compiler turns the variables into fields, so that they survive the <c>await</c>.</summary>
+    public static void KeepsAStructDuringAnAwait(string kind, bool update)
+    {
+        static async Task UpdateInLocalFunction(bool update)
+        {
+            var point = new Point();
+            await Task.Yield();
+            if (update)
+            {
+                point.X++;
+                point.Inner.Value += 2;
+            }
+            Expect(point.X * 2 == point.Inner.Value, "Not updated.");
+        }
 
-    /// <summary>The compiler turns the variable into a field, so that it survives the <c>await</c>.</summary>
+        Func<bool, Task> run = kind switch
+        {
+            "method" => UpdateAfterAwait,
+            "local function" => UpdateInLocalFunction,
+            "lambda" => async update =>
+            {
+                var point = new Point();
+                await Task.Yield();
+                if (update)
+                {
+                    point.X++;
+                    point.Inner.Value += 2;
+                }
+                Expect(point.X * 2 == point.Inner.Value, "Not updated.");
+            },
+            _ => async update =>
+            {
+                var point = new Point();
+                await Task.Yield();
+                if (update)
+                {
+                    point.X++;
+                    point.Inner.Value += 2;
+                }
+                Expect(point.X * 2 == point.Inner.Value, kind);
+            },
+        };
+        run(update).Wait();
+    }
+
     private static async Task UpdateAfterAwait(bool update)
     {
         var number = 0;
@@ -934,9 +976,7 @@ public static class MemoryTargets
         {
             point.X++;
             point.Inner.Value += 2;
-#if !DEBUG // In debug builds, the field belongs to a class and looks like any other.
             number++;
-#endif
         }
         Expect(point.X >= number, "Not updated.");
     }

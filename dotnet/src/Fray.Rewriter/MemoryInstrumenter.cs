@@ -125,7 +125,7 @@ internal sealed class MemoryInstrumenter
     {
         var field = (FieldReference)access.Operand;
         if (field.TryResolve() is not { } definition || IsCompilerCache(definition) || IsConstantOfLibrary(definition) ||
-            (!definition.IsStatic && _privateData.IsNewObject(_operands.OriginOf(access, 0))))
+            IsOfAsyncMethod(field) || (!definition.IsStatic && _privateData.IsNewObject(_operands.OriginOf(access, 0))))
         {
             return false;
         }
@@ -163,18 +163,16 @@ internal sealed class MemoryInstrumenter
     private static bool IsCompilerCache(FieldDefinition field) =>
         field.IsStatic && field.DeclaringType.Name.StartsWith('<') &&
         // Unlike a type of the test that is only visible in its file.
-        IsCompilerGenerated(field.DeclaringType);
+        field.DeclaringType.IsCompilerGenerated();
 
-    /// <summary>Whether it is a variable of an async method, which only one thread at a time continues.</summary>
+    /// <summary>
+    /// Whether it is a variable of an async method or iterator, which only one thread at a
+    /// time continues. Whoever else goes through the same iterator gets a copy.
+    /// </summary>
     private bool IsOfAsyncMethod(FieldReference field) =>
-        field.DeclaringType.GetElementType().Scope == _module &&
-        field.DeclaringType.Resolve() is var type && IsCompilerGenerated(type) &&
-        // An async iterator has more interfaces, and everybody can use it.
-        type.Interfaces is { Count: 1 } interfaces &&
-        interfaces[0].InterfaceType.FullName == typeof(IAsyncStateMachine).FullName;
-
-    private static bool IsCompilerGenerated(TypeDefinition type) =>
-        type.CustomAttributes.Any(a => a.AttributeType.FullName == typeof(CompilerGeneratedAttribute).FullName);
+        field.DeclaringType.GetElementType().Scope == _module && field.DeclaringType.Resolve().IsAsyncMethod() &&
+        // The item that everybody sees who uses the same enumerator.
+        field.Name != "<>2__current";
 
     private static int IdOf(FieldReference field) =>
         MemoryHooks.StableHash($"{field.DeclaringType.GetElementType().FullName}::{field.Name}");
@@ -250,7 +248,10 @@ internal sealed class MemoryInstrumenter
     private bool TryInstrumentArguments(Instruction call, MethodReference method)
     {
         var scope = method.DeclaringType.GetElementType().Scope;
-        if (scope == _module || scope.Name == typeof(MemoryHooks).Assembly.GetName().Name || OnlyFindsAddress(method))
+        if (scope == _module || OnlyFindsAddress(method) ||
+            // Fray's own scheduling points come from the methods that stand in for others, except for this one.
+            (scope.Name == typeof(MemoryHooks).Assembly.GetName().Name &&
+                method.DeclaringType.FullName != typeof(ControlledManualResetValueTaskSourceCore).FullName))
         {
             return false;
         }
