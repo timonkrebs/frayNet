@@ -1,5 +1,4 @@
 using System.Runtime.CompilerServices;
-using System.Runtime.ExceptionServices;
 using System.Threading.Tasks.Sources;
 using Fray.Core;
 
@@ -24,11 +23,6 @@ public static class AsyncIteratorHooks
 
     public static void SetException(ref ManualResetValueTaskSourceCore<bool> promise, Exception exception, object iterator)
     {
-        if (exception is TargetTerminateException)
-        {
-            // Fray is ending this thread, not just the iterator.
-            ExceptionDispatchInfo.Throw(exception);
-        }
         BeforeCompletion(iterator);
         promise.SetException(exception);
     }

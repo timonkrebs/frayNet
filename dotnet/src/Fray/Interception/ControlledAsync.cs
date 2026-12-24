@@ -200,12 +200,6 @@ public static class ControlledAsync
 
     public static void SetException(ref AsyncVoidMethodBuilder builder, Exception exception)
     {
-        if (exception is TargetTerminateException)
-        {
-            // Fray is ending this thread. The caller has to end as well, or it
-            // could go on forever, for example in a loop that raises an event.
-            ExceptionDispatchInfo.Throw(exception);
-        }
         if (FrayRuntime.ControlledContext() is not { } runContext)
         {
             builder.SetException(exception);

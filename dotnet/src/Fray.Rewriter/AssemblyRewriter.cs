@@ -221,6 +221,7 @@ public static class AssemblyRewriter
     {
         var body = method.Body;
         body.SimplifyMacros();
+        LetTerminationThrough(body, module, redirections);
         var il = body.GetILProcessor();
 
         foreach (var instruction in body.Instructions.ToList())
@@ -298,6 +299,45 @@ public static class AssemblyRewriter
         }
 
         body.OptimizeMacros();
+    }
+
+    /// <summary>Inserts calls to <see cref="CatchHooks"/>.</summary>
+    private static void LetTerminationThrough(MethodBody body, ModuleDefinition module, Redirections redirections)
+    {
+        var inserter = new CodeInserter(body);
+        foreach (var handler in body.ExceptionHandlers.Where(CanSwallowEverything))
+        {
+            var hook = redirections.FindHelper(typeof(CatchHooks), nameof(CatchHooks.OnCatch), module);
+            inserter.InsertBefore(handler.HandlerStart,
+                inserter.Il.Create(OpCodes.Dup), inserter.Il.Create(OpCodes.Call, hook));
+        }
+        inserter.Complete();
+    }
+
+    /// <summary>
+    /// Whether the code can go on after the handler, no matter which exception it was. Code
+    /// that only cleans up before the exception goes on is as welcome as a finally block.
+    /// </summary>
+    private static bool CanSwallowEverything(ExceptionHandler handler)
+    {
+        var catchesEverything = handler.HandlerType == ExceptionHandlerType.Filter ||
+            handler.CatchType is GenericParameter or { FullName: "System.Exception" or "System.Object" };
+        if (!catchesEverything)
+        {
+            return false;
+        }
+        var code = new List<Instruction>();
+        for (var instruction = handler.HandlerStart; instruction != handler.HandlerEnd; instruction = instruction.Next)
+        {
+            code.Add(instruction);
+        }
+        var canOnlyRethrow = !code.Exists(instruction => instruction.OpCode.Code == Code.Throw ||
+            (instruction.OpCode.Code == Code.Leave && !code.Contains((Instruction)instruction.Operand)));
+        // An exception cannot leave a finally block with an await right away. The compiler
+        // stores it in a field, and throws it again at the end of the block.
+        var isFinally = code.Select(instruction => instruction.OpCode.Code)
+            .SequenceEqual(new[] { Code.Stloc, Code.Ldarg, Code.Ldloc, Code.Stfld, Code.Leave });
+        return !canOnlyRethrow && !isFinally;
     }
 
     /// <summary>Whether this is the last thing that an async iterator does before its caller goes on.</summary>
