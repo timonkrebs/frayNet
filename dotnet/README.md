@@ -41,7 +41,11 @@ fields has to be [rewritten](#testing-plain-code-with-the-il-rewriter) first, wh
 the build can do, so that Fray gets to see them.
 
 The method has to be synchronous and return `void`; it may start controlled
-async work and wait for it. A found bug fails the test with
+async work and wait for it. When the method returns, Fray cuts off the threads and async
+methods that are still running, so it finds no bugs in the rest of them. With
+`FrayTestRunner.Run`, `AbortThreadsAfterMainExit = false` lets them run to their end.
+
+A found bug fails the test with
 `FrayBugFoundException`, carrying the engine's report, the failing schedule and
 the seed. With `Seed` set to that value, the test fails in the same way again.
 A test also fails if its code runs on threads that Fray does not control, because
@@ -265,18 +269,17 @@ scheduling points around memory accesses:
   `TaskAwaiter`) are redirected to `ControlledAsync`. The real builder and
   awaiter structs are kept — only their calls are intercepted, so all type
   signatures stay intact. `MoveNext` runs inline up to the first suspension
-  exactly as in real .NET; at `AwaitUnsafeOnCompleted` the continuation
-  becomes a controlled carrier thread that model-joins the awaited task and
-  resumes the state machine, making every async method a schedulable unit of
-  the exploration (`Task.Yield` resumptions included). Exceptions of an `async void`
+  exactly as in real .NET, and the rest of the method [goes on where it does in
+  .NET](#where-async-code-goes-on). Where that would be the thread pool, it gets a
+  controlled thread of its own. Exceptions of an `async void`
   method go to the `SynchronizationContext` of its caller or fail the test, because they
   end the process in reality
 - **`async ValueTask` / `ValueTask<T>` are controlled** via
   `ControlledValueTask`: under control the value-task builder is forced onto
   its Task-backed slow path (materialized in place through the `ref`), after
   which the method participates in the same promise machinery; awaiting a
-  ValueTask unwraps its backing object (completed → resume immediately,
-  Task → model join), and `ValueTask<T>.Result` becomes a model join with
+  ValueTask unwraps its backing object (completed → go on immediately,
+  Task → wait for it), and `ValueTask<T>.Result` becomes a model join with
   ValueTask exception semantics. Uncontrolled code keeps the allocation-free
   fast path
 - async streams work like async methods: async iterators, `await foreach` with
@@ -286,7 +289,7 @@ scheduling points around memory accesses:
   of their own
 - an `IValueTaskSource` or an awaiter that you implement yourself decides, as in .NET,
   when and where the code goes on. If it uses `ManualResetValueTaskSourceCore`, that
-  starts a controlled thread instead of one of the thread pool
+  does the same as in .NET, with a controlled thread instead of one of the thread pool
 - `Interlocked` becomes `ControlledInterlocked`, with every overload of .NET 8 and 10,
   such as those for `bool` and enums. That includes subscriptions to an event, which
   the compiler implements with `CompareExchange`
@@ -302,8 +305,7 @@ scheduling points around memory accesses:
 - `BlockingCollection` and channels of every kind: a real one keeps the items, but
   whoever waits for an item, or for room, does so in the model. That includes the
   methods for several collections, like `TakeFromAny`, and loops over
-  `GetConsumingEnumerable` and `ReadAllAsync`. Async code that waits for a channel
-  always continues on another thread, even with `AllowSynchronousContinuations`
+  `GetConsumingEnumerable` and `ReadAllAsync`
 - `Parallel.For`, `ForEach`, `Invoke`, `ForAsync` and `ForEachAsync` run on controlled
   threads and distribute the iterations among them like .NET, also with
   `Partitioner.Create`. In .NET, the number of threads depends on the machine. Fray
@@ -344,6 +346,41 @@ deterministically.
 `SemaphoreSlim.AvailableWaitHandle`, next to one that it does, fail with a
 `NotSupportedException` instead of stalling the exploration. If the test catches the
 exception, or .NET does, as in a `System.Timers.Timer`, the report of a bug still names it.
+
+### Where async code goes on
+
+When a task completes, .NET often runs the code that awaits it right there, before
+`SetResult` returns, for example, or at the end of another async method. Rewritten code
+does the same, so a test finds the bugs that come from that:
+
+```csharp
+lock (_gate)
+{
+    _next.SetResult(item); // The consumer goes on here, while this thread holds the lock.
+}
+```
+
+If the consumer waits for something that another thread only does with the same lock, the
+test fails with a deadlock. `TaskCreationOptions.RunContinuationsAsynchronously` helps:
+then the consumer always goes on elsewhere. Fray also knows the other rules of .NET 8, 10
+and 11:
+
+- If several methods await the same task, only the first one goes on there. The others
+  get threads of their own, and so does a method after `Task.Yield()`, or if the task
+  completes just before the method begins to wait.
+- A method goes back to the `SynchronizationContext` or `TaskScheduler` where it has
+  begun to wait, unless it uses `ConfigureAwait(false)`.
+- A `SemaphoreSlim` never runs the code that waits for it, and neither does whoever
+  cancels a `Task.Delay`. A channel only does so with `AllowSynchronousContinuations`,
+  and then usually only for its readers.
+- For a value task with a source of its own, such as that of an async iterator, it does
+  not matter in which context the source completes.
+
+There are two differences. If more than 500 methods go on within each other, the next
+one gets a thread of its own, whereas .NET waits until the stack is almost full. And if a
+library completes a task in another way than at the end of an async method, for example
+with a `TaskCompletionSource`, the test usually goes on elsewhere, because the library may
+hold a lock that Fray does not know.
 
 ### Memory accesses
 
@@ -535,7 +572,8 @@ With `ReportDirectory` set, the first failing iteration writes:
   engine itself (spurious wakeups, signal choice), and whether the
   [tasks of libraries](#tasks-of-libraries) had completed whenever that mattered
 - `schedule.json` — the scheduler and its state
-- `error.txt` — the failure and the blocked-thread dump
+- `error.txt` — the failure. For a deadlock, it lists the threads that are blocked, and the
+  async methods that wait for something
 
 `FrayConfiguration.Replay(reportPath)` restores the saved scheduler and feeds
 it the recorded random values, so that it takes the same decisions again. Every
