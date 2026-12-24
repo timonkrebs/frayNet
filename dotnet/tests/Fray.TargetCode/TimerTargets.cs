@@ -229,10 +229,12 @@ public static class TimerTargets
 
     public static void ActiveTimersAreCounted()
     {
+        // Without Fray, other tests may have timers as well.
+        var before = Timer.ActiveCount;
         var timers = Enumerable.Range(0, 100).Select(_ => new Timer(_ => { }, null, 60_000, 60_000)).ToList();
         Expect(Timer.ActiveCount >= timers.Count, $"There are only {Timer.ActiveCount} timers.");
         timers.ForEach(timer => timer.Dispose());
-        Expect(Timer.ActiveCount < timers.Count, $"There are still {Timer.ActiveCount} timers.");
+        Expect(Timer.ActiveCount < before + timers.Count, $"There are still {Timer.ActiveCount} timers.");
     }
 
     // -----------------------------------------------------------------

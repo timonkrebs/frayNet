@@ -195,6 +195,38 @@ public static class ReaderWriterLockTargets
         rwLock.ExitReadLock();
     }
 
+    /// <summary>Older versions of .NET leave out a thread that waits for an upgrade.</summary>
+    public static void CountsWaitingWriters()
+    {
+        using var rwLock = new ReaderWriterLockSlim();
+        rwLock.EnterReadLock();
+        var isInside = new ManualResetEventSlim();
+        var upgrade = new Thread(() =>
+        {
+            rwLock.EnterUpgradeableReadLock();
+            isInside.Set();
+            rwLock.EnterWriteLock();
+            rwLock.ExitWriteLock();
+            rwLock.ExitUpgradeableReadLock();
+        });
+        upgrade.Start();
+        isInside.Wait();
+        var writer = new Thread(() =>
+        {
+            rwLock.EnterWriteLock();
+            rwLock.ExitWriteLock();
+        });
+        writer.Start();
+        var expected = Environment.Version.Major < 10 ? 1 : 2;
+        WaitUntil(() => rwLock.WaitingWriteCount == expected);
+        Thread.Sleep(50);
+        Expect(rwLock is { CurrentReadCount: 1, WaitingUpgradeCount: 0 } && rwLock.WaitingWriteCount == expected,
+            $"{rwLock.WaitingWriteCount} of them wait.");
+        rwLock.ExitReadLock();
+        upgrade.Join();
+        writer.Join();
+    }
+
     // -----------------------------------------------------------------
     // Rules
     // -----------------------------------------------------------------
@@ -214,7 +246,6 @@ public static class ReaderWriterLockTargets
                         log.Add($"{policy}, {first.Name} {second.Name} {third.Name}: " +
                             $"{Try(() => first.TryEnter(rwLock))} {Try(() => second.TryEnter(rwLock))} " +
                             $"{Try(() => third.TryEnter(rwLock))}, {Describe(rwLock)}");
-                        log.Add($"  others: {string.Join(" ", Modes.Select(mode => TryElsewhere(rwLock, mode.TryEnter, mode.Exit)))}");
                         foreach (var mode in new[] { first, second, third, first })
                         {
                             log.Add($"  {Try(() => Leave(rwLock, mode.Exit))}: {Describe(rwLock)}");
@@ -248,7 +279,8 @@ public static class ReaderWriterLockTargets
 
     private static string Describe(ReaderWriterLockSlim l) =>
         $"{l.CurrentReadCount} {l.IsReadLockHeld} {l.IsUpgradeableReadLockHeld} {l.IsWriteLockHeld} " +
-        $"{l.RecursiveReadCount} {l.RecursiveUpgradeCount} {l.RecursiveWriteCount}";
+        $"{l.RecursiveReadCount} {l.RecursiveUpgradeCount} {l.RecursiveWriteCount}, " +
+        $"others: {string.Join(" ", Modes.Select(mode => TryElsewhere(l, mode.TryEnter, mode.Exit)))}";
 
     private static string Try(Func<bool> function)
     {
@@ -270,6 +302,8 @@ public static class ReaderWriterLockTargets
         var writer = new Thread(rwLock.EnterWriteLock);
         writer.Start();
         WaitUntil(() => rwLock.WaitingWriteCount == 1);
+        IDisposable disposable = rwLock;
+        Throws<SynchronizationLockException>(() => disposable.Dispose());
         // Not even if this is up to another thread.
         Run(() => Throws<SynchronizationLockException>(rwLock.Dispose));
         rwLock.ExitReadLock();

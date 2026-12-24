@@ -233,6 +233,48 @@ public static class ChannelTargets
 #endif
     }
 
+    /// <summary>Whoever has waited for room does not have to wait until somebody reads the item.</summary>
+    public static void TheNextItemMovesUp()
+    {
+        var channel = Channel.CreateBounded<int>(1);
+        Expect(channel.Writer.TryWrite(1), "It is empty.");
+        var second = channel.Writer.WriteAsync(2);
+        var third = channel.Writer.WriteAsync(3);
+        Expect(!second.IsCompleted && !third.IsCompleted && channel.Reader.Count == 1, "It is full.");
+        Expect(channel.Reader.TryRead(out var item) && item == 1 && channel.Reader.Count == 1 &&
+            second.IsCompletedSuccessfully && !third.IsCompleted, "There is room for another item.");
+        Expect(channel.Reader.ReadAsync().Result == 2 && third.IsCompletedSuccessfully, "There is room for the last one.");
+#if NET10_0_OR_GREATER
+
+        // Without any room, it still waits for its reader.
+        channel = Channel.CreateBounded<int>(0);
+        Expect(!channel.Reader.TryPeek(out _), "There is nothing.");
+        var fourth = channel.Writer.WriteAsync(4);
+        Expect(channel.Reader.TryPeek(out item) && item == 4 && channel.Reader.Count == 0 && !fourth.IsCompleted,
+            "Nobody has read it.");
+        Expect(channel.Reader.TryRead(out item) && item == 4 && fourth.IsCompletedSuccessfully, "Somebody has read it.");
+#endif
+    }
+
+    private static CancellationTokenSource? _lastSource;
+    private static bool _goesOn;
+
+    /// <summary>Only under Fray: what waits at the end of an iteration never goes on.</summary>
+    public static void CancelsAReadOfAnotherIteration()
+    {
+        async Task Read(CancellationToken token)
+        {
+            await Fails<OperationCanceledException, int>(Channel.CreateUnbounded<int>().Reader.ReadAsync(token));
+            _goesOn = true;
+        }
+
+        _lastSource?.Cancel();
+        Thread.Yield();
+        Expect(!_goesOn, "The last iteration goes on.");
+        _lastSource = new CancellationTokenSource();
+        Expect(!Read(_lastSource.Token).IsCompleted, "There is nothing.");
+    }
+
     public static void PassesFailuresOn()
     {
         async Task Test(Exception failure)
@@ -310,6 +352,16 @@ public static class ChannelTargets
         nobody.Writer.Complete();
         Expect(nobody.Writer.TryWrite(3) && item == 3 && !waiting.AsTask().Result, "It does not notice that it is closed.");
 #endif
+    }
+
+    public static void EachChannelHasASingleReader()
+    {
+        Both(() =>
+        {
+            var channel = Channel.CreateUnbounded<int>(new UnboundedChannelOptions { SingleReader = true });
+            channel.Writer.TryWrite(1);
+            Expect(channel.Reader.TryRead(out var item) && item == 1 && !channel.Reader.TryRead(out _), "Wrong items.");
+        });
     }
 
     /// <summary>In contrast to a task, one cannot block until the result is there, and use it only once.</summary>
@@ -423,12 +475,17 @@ public static class ChannelTargets
             var read = channel.Reader.ReadAsync().AsTask();
             Expect(await Task.WhenAny(read, Task.Delay(5)) != read, "There is nothing to read.");
             using var source = new CancellationTokenSource(5);
-            await Fails<OperationCanceledException>(async () =>
+            try
             {
                 await foreach (var _ in channel.Reader.ReadAllAsync(source.Token).WithCancellation(source.Token))
                 {
                 }
-            });
+                throw new InvalidOperationException("There is still nothing to read.");
+            }
+            catch (OperationCanceledException)
+            {
+                // Another type if the time is over before the loop begins.
+            }
             channel.Writer.TryWrite(1);
             Expect(await Task.WhenAny(read, Task.Delay(60_000)) == read && await read == 1, "The item got lost.");
         }
@@ -530,6 +587,22 @@ public static class ChannelTargets
         channel.Writer.TryWrite(1);
         channel.Writer.Complete();
         consumers.GetAwaiter().GetResult();
+    }
+
+    /// <summary>A bug: an item can still be faster than the cancellation of the read.</summary>
+    public static void RereadsAfterTheCancellation()
+    {
+        var channel = Channel.CreateUnbounded<int>();
+        using var source = new CancellationTokenSource();
+        _ = channel.Reader.ReadAsync(source.Token).AsTask();
+        Run(source.Cancel, () =>
+        {
+            if (source.IsCancellationRequested)
+            {
+                channel.Writer.TryWrite(1);
+                Expect(channel.Reader.TryRead(out _), "The canceled read has got the item.");
+            }
+        });
     }
 
     /// <summary>A bug: there are two.</summary>

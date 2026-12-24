@@ -42,6 +42,7 @@ public class RendezvousTests : IClassFixture<RewrittenAssemblyFixture>
     [Theory]
     [InlineData("CountsTheOthersTooLate", "of 2 threads are done")]
     [InlineData("OneThreadTooMany", "exceeded the total number of registered participants")]
+    [InlineData("CountsSomebodyWhoGivesUp", "Somebody has arrived.")]
     public void FindsRaces(string method, string failure) =>
         Assert.Contains(failure, Explore(Target(method)).BugFound?.Message);
 

@@ -30,8 +30,10 @@ public class ChannelTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("KeepsTheOrder")]
     [InlineData("OutlivesTheIteration")]
     [InlineData("EveryKindOfWaitEnds")]
+    [InlineData("TheNextItemMovesUp")]
     [InlineData("PassesFailuresOn")]
     [InlineData("DropsItems")]
+    [InlineData("EachChannelHasASingleReader")]
     [InlineData("ResultsCanBeUsedOnce")]
     [InlineData("TheSecondReadCancelsTheFirst")]
     [InlineData("RejectsWhatDotNetRejects")]
@@ -48,6 +50,13 @@ public class ChannelTests : IClassFixture<RewrittenAssemblyFixture>
     }
 
     [Fact]
+    public void OldReadsDoNotGoOn()
+    {
+        var result = Explore(Target("CancelsAReadOfAnotherIteration"));
+        Assert.True(result.BugFound == null, result.ErrorReport);
+    }
+
+    [Fact]
     public void FindsDeadlocks()
     {
         var result = Explore(Target("NobodyClosesTheChannel"));
@@ -58,6 +67,7 @@ public class ChannelTests : IClassFixture<RewrittenAssemblyFixture>
     [Theory]
     [InlineData("IgnoresThatTheChannelIsFull", "lost")]
     [InlineData("WaitsBeforeReading", "closed")]
+    [InlineData("RereadsAfterTheCancellation", "The canceled read has got the item.")]
     [InlineData("AwaitsAReadTwice", "Another continuation")]
     public void FindsRaces(string method, string message) =>
         Assert.Contains(message, Explore(Target(method)).BugFound?.Message);

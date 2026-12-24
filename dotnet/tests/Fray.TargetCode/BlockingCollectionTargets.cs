@@ -193,6 +193,17 @@ public static class BlockingCollectionTargets
             });
         var failure = Throws<InvalidOperationException>(() => full.Add(2));
         Expect(failure.Message.StartsWith("The collection has been marked as complete"), failure.Message);
+
+        // If the thread has been canceled before, this is what matters.
+        using var other = new BlockingCollection<int>(1) { 1 };
+        using var source = new CancellationTokenSource();
+        Run(
+            () => Throws<OperationCanceledException>(() => other.Add(2, source.Token)),
+            () =>
+            {
+                source.Cancel();
+                other.CompleteAdding();
+            });
     }
 
     public static void TakesWhateverComesFirst()
@@ -223,6 +234,12 @@ public static class BlockingCollectionTargets
         Expect(BlockingCollection<string>.TakeFromAny(both, out last) == 1 && last == "e", "Wrong item.");
         Expect(BlockingCollection<string>.TryTakeFromAny(both, out _, Timeout.Infinite) == -1, "There is nothing left.");
         Throws<ArgumentException>(() => BlockingCollection<string>.TakeFromAny(both, out _));
+
+        // One of them is enough.
+        both[1] = new BlockingCollection<string>();
+        Run(
+            () => Expect(BlockingCollection<string>.TakeFromAny(both, out var item) == 1 && item == "g", "Wrong item."),
+            () => both[1].Add("g"));
     }
 
     /// <summary>Whoever completes a collection waits for threads that are just adding something.</summary>

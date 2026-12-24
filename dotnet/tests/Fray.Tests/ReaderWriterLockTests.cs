@@ -25,6 +25,7 @@ public class ReaderWriterLockTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("EveryKindOfWaitTimesOut")]
     [InlineData("NewReadersWaitBehindAWriter")]
     [InlineData("AWriterThatGivesUpLetsReadersIn")]
+    [InlineData("CountsWaitingWriters")]
     [InlineData("NobodyMayUseADisposedLock")]
     public void BehavesLikeInDotNet(string method)
     {

@@ -274,6 +274,8 @@ public static class RendezvousTargets
             {
                 actionRuns.Wait();
                 Throws<InvalidOperationException>(barrier.SignalAndWait);
+                Throws<ArgumentOutOfRangeException>(() => barrier.AddParticipants(0));
+                Throws<ArgumentOutOfRangeException>(() => barrier.AddParticipants(short.MaxValue));
                 Expect(!hasEnded, "It waits for this thread.");
                 othersAreThere.Signal();
                 Expect(barrier.AddParticipants(2) == 1, "It participates from the next phase on.");
@@ -320,23 +322,42 @@ public static class RendezvousTargets
 
     public static void NobodyWaitsForADisposedBarrier()
     {
-        var barrier = new Barrier(2);
+        foreach (var timeout in new[] { Timeout.Infinite, 60_000 })
+        {
+            var barrier = new Barrier(2);
+            Run(
+                () =>
+                {
+                    var failure = Throws<ObjectDisposedException>(() => barrier.SignalAndWait(timeout));
+                    Expect(failure.ObjectName == typeof(ManualResetEventSlim).FullName, "It did not wait.");
+                },
+                () =>
+                {
+                    while (barrier.ParticipantsRemaining == 2)
+                    {
+                        Thread.Yield();
+                    }
+                    using IDisposable disposable = barrier;
+                });
+            Expect(barrier.ParticipantsRemaining == 1, "Its signal is gone.");
+            barrier.Dispose();
+        }
+
+        // Whoever waits only for a moment does not notice it.
+        var brief = new Barrier(2);
         Run(
             () =>
             {
-                var failure = Throws<ObjectDisposedException>(() => barrier.SignalAndWait());
-                Expect(failure.ObjectName == typeof(ManualResetEventSlim).FullName, "It did not wait.");
-            },
-            () =>
-            {
-                while (barrier.ParticipantsRemaining == 2)
+                try
                 {
-                    Thread.Yield();
+                    Expect(!brief.SignalAndWait(50), "There is nobody else.");
                 }
-                using IDisposable disposable = barrier;
-            });
-        Expect(barrier.ParticipantsRemaining == 1, "Its signal is gone.");
-        barrier.Dispose();
+                catch (ObjectDisposedException e) when (e.ObjectName == typeof(Barrier).FullName)
+                {
+                    // It was too late to begin.
+                }
+            },
+            brief.Dispose);
     }
 
     /// <summary>A bug: there are more threads than participants. They hardly ever get in each other's way.</summary>
@@ -344,6 +365,15 @@ public static class RendezvousTargets
     {
         using var barrier = new Barrier(1);
         Both(barrier.SignalAndWait);
+    }
+
+    /// <summary>A bug: for a moment, somebody who does not wait for the others has arrived, too.</summary>
+    public static void CountsSomebodyWhoGivesUp()
+    {
+        using var barrier = new Barrier(2);
+        Run(
+            () => barrier.SignalAndWait(0),
+            () => Expect(barrier.ParticipantsRemaining == 2, "Somebody has arrived."));
     }
 
     public static void TheActionNeverEnds()
