@@ -263,8 +263,8 @@ public static class ControlledSemaphoreSlim
             return semaphore.CurrentCount;
         }
         runContext.BeforeObjectOperation(semaphore, MemoryOpType.MemoryRead);
-        var count = GetModel(runContext, semaphore).Count;
-        runContext.Polled(count > 0);
-        return count;
+        // A loop may wait for any value.
+        runContext.Polled(false);
+        return GetModel(runContext, semaphore).Count;
     }
 }

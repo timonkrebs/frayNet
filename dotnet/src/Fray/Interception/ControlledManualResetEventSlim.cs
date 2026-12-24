@@ -85,6 +85,8 @@ public static class ControlledManualResetEventSlim
             return resetEvent.IsSet;
         }
         runContext.BeforeObjectOperation(resetEvent, MemoryOpType.MemoryRead);
-        return runContext.Polled(GetModel(runContext, resetEvent).IsSet);
+        // A loop may wait for either answer.
+        runContext.Polled(false);
+        return GetModel(runContext, resetEvent).IsSet;
     }
 }

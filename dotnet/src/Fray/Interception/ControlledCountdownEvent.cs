@@ -87,7 +87,8 @@ public static class ControlledCountdownEvent
         if (FrayRuntime.ControlledContext() is { } runContext)
         {
             runContext.BeforeObjectOperation(countdown, MemoryOpType.MemoryRead);
-            runContext.Polled(countdown.IsSet);
+            // A loop may wait for any value.
+            runContext.Polled(false);
         }
         return countdown.CurrentCount;
     }

@@ -117,9 +117,9 @@ public sealed class FrayCountdownEvent
                 }
             }
             runContext.BeforeObjectOperation(this, MemoryOpType.MemoryRead);
-            var count = GetModel(runContext).Count;
-            runContext.Polled(count == 0);
-            return count;
+            // A loop may wait for any value.
+            runContext.Polled(false);
+            return GetModel(runContext).Count;
         }
     }
 }

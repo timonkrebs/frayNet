@@ -104,9 +104,9 @@ public sealed class FraySemaphore
                 }
             }
             runContext.BeforeObjectOperation(this, MemoryOpType.MemoryRead);
-            var permits = GetModel(runContext).Permits;
-            runContext.Polled(permits > 0);
-            return permits;
+            // A loop may wait for any value.
+            runContext.Polled(false);
+            return GetModel(runContext).Permits;
         }
     }
 }

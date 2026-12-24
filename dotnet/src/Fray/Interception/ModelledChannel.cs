@@ -277,6 +277,8 @@ internal sealed class ModelledChannel<T> : Channel<T>
         public override bool TryPeek([MaybeNullWhen(false)] out T item)
         {
             var model = _channel.BeforeReading(nameof(TryPeek), MemoryOpType.MemoryRead);
+            // A loop may also wait until there is no item anymore.
+            Polled(false);
             if (_items.TryPeek(out item))
             {
                 return true;
@@ -286,7 +288,7 @@ internal sealed class ModelledChannel<T> : Channel<T>
                 item = writer.Item;
                 return true;
             }
-            return Polled(false);
+            return false;
         }
 
         public override bool TryRead([MaybeNullWhen(false)] out T item) =>
