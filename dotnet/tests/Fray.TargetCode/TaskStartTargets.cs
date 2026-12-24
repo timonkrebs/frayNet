@@ -406,7 +406,7 @@ public static class TaskStartTargets
     // -----------------------------------------------------------------
 
     /// <summary>Runs its tasks on the thread pool, but only a few of them at the same time.</summary>
-    private sealed class LimitedScheduler : TaskScheduler
+    internal sealed class LimitedScheduler : TaskScheduler
     {
         [ThreadStatic] private static bool _isWorker;
 

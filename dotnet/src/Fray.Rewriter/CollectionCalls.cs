@@ -212,9 +212,10 @@ internal static class CollectionCalls
         {
             return (null, Lifetime.Unknown);
         }
-        if (type.FullName == typeof(ControlledConcurrentDictionary).FullName)
+        if (type.FullName == typeof(ControlledConcurrentDictionary).FullName ||
+            (type.FullName == typeof(ControlledParallel).FullName && method.Name == nameof(ControlledParallel.ForEach)))
         {
-            return (null, Lifetime.Call); // It has hooks of its own.
+            return (null, Lifetime.Call); // They have hooks of their own.
         }
         if (type.FullName == typeof(CollectionsMarshal).FullName || type.Name == "CollectionExtensions")
         {
@@ -263,7 +264,7 @@ internal static class CollectionCalls
             ? method.Parameters.Any(p => IsCollection(p.ParameterType)) &&
               (type.StartsWith("ReadOnly", StringComparison.Ordinal) || type is "BindingList`1" or "BlockingCollection`1" or "Collection`1")
             // Such as ArrayList.Synchronized
-            : type == "ArrayList" && !method.HasThis);
+            : type is "ArrayList" or nameof(ControlledPartitioner) && !method.HasThis);
 
     /// <summary>Whether the method only returns a view of an array: what that is used for counts instead.</summary>
     private static bool IsPartOfArray(MethodReference method) =>

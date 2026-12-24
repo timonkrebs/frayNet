@@ -375,6 +375,14 @@ public sealed class RunContext
     // Waiting
     // ---------------------------------------------------------------------
 
+    /// <summary>
+    /// For how many processors <see cref="Parallel"/> plans in this execution. That depends on the
+    /// machine in .NET, and with it which iterations of a loop run at the same time.
+    /// </summary>
+    internal int ProcessorCount => _processorCount ??= 2 + (int)((uint)Randomness.NextInt() % 3);
+
+    private int? _processorCount;
+
     /// <summary>What this execution knows about an object. Every iteration starts anew.</summary>
     internal TState StateOf<TState>(object obj, Func<TState> create) where TState : class =>
         (TState)_states.GetValue(obj, _ => create());

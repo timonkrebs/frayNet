@@ -81,10 +81,10 @@ internal sealed class UncontrolledApiScanner
         // Where the test implements one itself, Fray controls what it does.
         Tasks + "TaskScheduler",
         // Only used together with an API that is reported itself.
-        Tasks + "ParallelOptions", Tasks + "ParallelLoopState", Tasks + "ParallelLoopResult",
         Tasks + "Sources.ManualResetValueTaskSourceCore",
         // Fray implements those of the channels that rewritten code creates.
         Threading + "Channels.ChannelReader", Threading + "Channels.ChannelWriter",
+        Tasks + "ParallelLoopResult",
         // Redirected as far as necessary.
         CompilerServices + "AsyncTaskMethodBuilder", CompilerServices + "AsyncValueTaskMethodBuilder",
         CompilerServices + "AsyncVoidMethodBuilder", CompilerServices + "ConfiguredAsyncDisposable",
