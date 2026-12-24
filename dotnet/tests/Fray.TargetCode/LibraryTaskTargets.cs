@@ -158,6 +158,152 @@ public static class LibraryTaskTargets
         Expect(answer.IsCanceled, "The answer is canceled.");
     }
 
+    /// <summary>The client gives up by itself.</summary>
+    public static void AnAnswerTakesTooLong()
+    {
+        var isCanceled = false;
+        using var client = new HttpClient(new Handler(async token =>
+        {
+            try
+            {
+                await Task.Delay(Timeout.Infinite, token);
+            }
+            finally
+            {
+                isCanceled = token.IsCancellationRequested;
+            }
+            return "This never happens.";
+        }));
+        client.Timeout = TimeSpan.FromMilliseconds(20);
+        async Task<Exception?> Ask()
+        {
+            try
+            {
+                await client.GetStringAsync(Address);
+                return null;
+            }
+            catch (TaskCanceledException e)
+            {
+                return e.InnerException;
+            }
+        }
+        Expect(Ask().Result is TimeoutException, "The exception names the reason.");
+        Expect(isCanceled, "The handler knows it as well.");
+
+        using var patient = new HttpClient(new Handler(async token =>
+        {
+            await Task.Delay(20, token);
+            return "yes";
+        }));
+        Expect(patient.GetStringAsync(Address).Result == "yes", "There is enough time.");
+    }
+
+    /// <param name="start">Returns a token that will be canceled after so many milliseconds.</param>
+    public static void SleepsUntilTheTimeIsUp(Func<int, CancellationToken> start)
+    {
+        var token = start(20);
+        // Long enough, even if nobody looks at the token in the meantime.
+        Thread.Sleep(1000);
+        Expect(token.IsCancellationRequested, "The time is not up yet.");
+    }
+
+    /// <param name="start">Does the same, but one only sees the token when one takes it out of the array.</param>
+    public static void EveryWayToNoticeATimeout(Func<int, CancellationToken[]> start)
+    {
+        var channel = Channel.CreateUnbounded<int>();
+        foreach (var wait in new Action<CancellationToken[]>[]
+        {
+            tokens =>
+            {
+                while (!tokens[0].IsCancellationRequested)
+                {
+                    Thread.Sleep(1);
+                }
+            },
+            tokens =>
+            {
+                while (true)
+                {
+                    tokens[0].ThrowIfCancellationRequested();
+                    Thread.Sleep(1);
+                }
+            },
+            tokens => tokens[0].WaitHandle.WaitOne(),
+            tokens =>
+            {
+                var isCanceled = new ManualResetEventSlim();
+                using var registration = tokens[0].Register(isCanceled.Set);
+                isCanceled.Wait();
+            },
+            tokens =>
+            {
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(tokens[0], new CancellationTokenSource().Token);
+                linked.Token.WaitHandle.WaitOne();
+            },
+            tokens => new ManualResetEventSlim().Wait(tokens[0]),
+            tokens => new SemaphoreSlim(0).WaitAsync(tokens[0]).Wait(CancellationToken.None),
+            tokens => Task.Delay(Timeout.Infinite, tokens[0]).Wait(CancellationToken.None),
+            tokens => Task.Delay(TimeSpan.FromDays(1), new ManualTime(), tokens[0]).Wait(CancellationToken.None),
+            tokens => new PeriodicTimer(TimeSpan.FromDays(1)).WaitForNextTickAsync(tokens[0]).AsTask()
+                .Wait(CancellationToken.None),
+            tokens => new TaskCompletionSource().Task.WaitAsync(tokens[0]).Wait(CancellationToken.None),
+            tokens => Task.WaitAll(new[] { new TaskCompletionSource().Task }, tokens[0]),
+            tokens => channel.Reader.ReadAsync(tokens[0]).AsTask().Wait(CancellationToken.None),
+            tokens => Parallel.For(0, 1, new ParallelOptions { CancellationToken = tokens[0] }, _ => tokens[0].WaitHandle.WaitOne()),
+        })
+        {
+            var tokens = start(20);
+            try
+            {
+                wait(tokens);
+            }
+            catch (AggregateException e) when (e.InnerException is TaskCanceledException)
+            {
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            Expect(tokens[0].IsCancellationRequested, "The time is not up yet.");
+        }
+    }
+
+    /// <param name="timeout">Belongs to somebody else, and has 500 milliseconds left.</param>
+    /// <param name="set">Changes that to so many milliseconds.</param>
+    public static void TimeoutsCanChange(CancellationToken timeout, Action<int> set)
+    {
+        set(2000);
+        Thread.Sleep(1000);
+        Expect(!timeout.IsCancellationRequested, "It should take longer than that.");
+        set(Timeout.Infinite);
+        Thread.Sleep(2000);
+        Expect(!timeout.IsCancellationRequested, "There is no timeout anymore.");
+        set(100);
+        // Time also passes for a thread that waits in a loop.
+        var end = Task.Delay(1000);
+        while (!timeout.IsCancellationRequested)
+        {
+            Expect(!end.IsCompleted, "The time is up.");
+            Thread.Yield();
+        }
+    }
+
+    /// <param name="work">Takes longer than the timeout in reality, but no thread of the test has to wait.</param>
+    public static void WorksHard(CancellationToken timeout, Action work)
+    {
+        work();
+        Expect(!timeout.IsCancellationRequested, "The time should not be up yet.");
+    }
+
+    /// <param name="isFinished">Whether the time was not up when the owner of the timeout has asked.</param>
+    public static void FinishesInTime(CancellationToken timeout, Func<bool> isFinished)
+    {
+        Thread.Sleep(100);
+        var isInTime = isFinished();
+        Thread.Sleep(1000);
+        Expect(isInTime != timeout.IsCancellationRequested, "It is either finished or canceled.");
+        Expect(isInTime, "It has taken too long.");
+    }
+
     public static void AReaderWaitsForItsStream()
     {
         static async Task Read(bool continueOnCapturedContext)

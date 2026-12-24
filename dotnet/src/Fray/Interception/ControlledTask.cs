@@ -445,7 +445,7 @@ public static class ControlledTask
     public static Task Delay(TimeSpan delay, TimeProvider timeProvider, CancellationToken cancellationToken) =>
         ControlledTimeProvider.IsSystem(timeProvider)
             ? Delay(delay, cancellationToken)
-            : Track(Task.Delay(delay, timeProvider, cancellationToken));
+            : Track(Task.Delay(delay, timeProvider, CancellationTokenHooks.OnToken(cancellationToken)));
 
     private static Task Delay(RunContext runContext, long milliseconds, CancellationToken cancellationToken)
     {
@@ -677,6 +677,7 @@ public static class ControlledTask
         {
             return false;
         }
+        runContext.ForeignTimeouts.LookAt(cancellationToken);
         runContext.BeforeObjectOperation(task, MemoryOpType.MemoryRead);
         return !task.IsCompleted;
     }

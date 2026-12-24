@@ -37,6 +37,7 @@ public class LibraryTaskTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("EveryWayToWaitForAnAnswer")]
     [InlineData("AnAnswerKeepsItsFailure")]
     [InlineData("AnAnswerCanBeCanceled")]
+    [InlineData("AnAnswerTakesTooLong")]
     [InlineData("AReaderWaitsForItsStream")]
     [InlineData("ItemsArriveOneAfterTheOther")]
     [InlineData("LibrariesGoOnElsewhere")]
@@ -192,15 +193,74 @@ public class LibraryTaskTests : IClassFixture<RewrittenAssemblyFixture>
         WithoutFray.Run(Wait);
     }
 
+    [Fact]
+    public void LibrariesCanCancelAfterSomeTime()
+    {
+        // This code is not rewritten.
+        static CancellationToken Start(int milliseconds) => new CancellationTokenSource(milliseconds).Token;
+        var sleeps = Target<Action<Func<int, CancellationToken>>>("SleepsUntilTheTimeIsUp");
+        BehavesLikeInDotNet(() => sleeps(Start));
+        var notices = Target<Action<Func<int, CancellationToken[]>>>("EveryWayToNoticeATimeout");
+        BehavesLikeInDotNet(() => notices(milliseconds => new[] { Start(milliseconds) }), iterations: 50);
+    }
+
+    [Fact]
+    public void LibrariesCanChangeTheirTimeouts()
+    {
+        var change = Target<Action<CancellationToken, Action<int>>>("TimeoutsCanChange");
+        // .NET has different kinds of linked sources for one, two or more tokens.
+        foreach (var others in new[] { 0, 1, 2 })
+        {
+            var result = Explore(() => Change(others));
+            Assert.True(result.BugFound == null, result.ErrorReport);
+            Assert.Equal(0, result.AbortedIterations);
+        }
+        WithoutFray.Run(() => Change(0));
+
+        void Change(int others)
+        {
+            using var source = new CancellationTokenSource();
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(
+                Enumerable.Range(0, others).Select(_ => new CancellationTokenSource().Token).Append(source.Token).ToArray());
+            // Enough until Fray stops the real timer, even on a busy machine.
+            source.CancelAfter(500);
+            change(linked.Token, source.CancelAfter);
+        }
+    }
+
+    [Fact]
+    public void TimeoutsDoNotDependOnTheSpeedOfTheMachine()
+    {
+        var works = Target<Action<CancellationToken, Action>>("WorksHard");
+        var result = Explore(() =>
+        {
+            using var source = new CancellationTokenSource(500);
+            works(source.Token, () => Thread.Sleep(1000)); // For real.
+        }, iterations: 1);
+        Assert.True(result.BugFound == null, result.ErrorReport);
+    }
+
+    [Fact]
+    public void LibrariesKnowWhetherATimeoutHasElapsed()
+    {
+        var finish = Target<Action<CancellationToken, Func<bool>>>("FinishesInTime");
+        var bug = Explore(() =>
+        {
+            using var source = new CancellationTokenSource(200);
+            finish(source.Token, source.TryReset);
+        }).BugFound;
+        Assert.Equal("It has taken too long.", bug?.Message);
+    }
+
     /// <summary>Otherwise, time could pass for something that Fray does not know about.</summary>
     [Theory]
     [InlineData("New", 1)]
     [InlineData("Known", 0)]
-    public void LearnsOfNewTasksAtOnce(string kind, int hooks)
+    public void LearnsOfNewTasksAndTokensAtOnce(string kind, int hooks)
     {
         static bool IsHook(Instruction instruction) => instruction.Operand is MethodReference
         {
-            DeclaringType.Name: nameof(TaskHooks),
+            DeclaringType.Name: nameof(TaskHooks) or nameof(CancellationTokenHooks),
         };
         using var assembly = AssemblyDefinition.ReadAssembly(_fixture.Assembly.Location);
         var type = assembly.MainModule.GetType("Fray.TargetCode.ReturnedTaskTargets").NestedTypes.Single(t => t.Name == kind);

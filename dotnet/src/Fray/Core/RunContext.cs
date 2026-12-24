@@ -81,6 +81,8 @@ public sealed class RunContext
 
     internal ForeignTasks ForeignTasks { get; }
 
+    internal ForeignTimeouts ForeignTimeouts { get; }
+
     /// <inheritdoc cref="Clock.Now"/>
     internal long Now => _clock.Now;
 
@@ -120,7 +122,8 @@ public sealed class RunContext
         Randomness = randomness;
         Observers = observers;
         ForeignTasks = new ForeignTasks(this, patience);
-        _clock = new Clock(config, randomness, ForeignTasks);
+        ForeignTimeouts = new ForeignTimeouts(this);
+        _clock = new Clock(config, randomness, ForeignTasks, ForeignTimeouts);
     }
 
     private static ThreadContext CurrentThread() =>

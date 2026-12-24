@@ -371,6 +371,14 @@ public static class AssemblyRewriter
             count += isInstrumented ? 1 : 0;
         }
         method.Inserter.Complete();
+        foreach (var token in body.Method.Parameters.Where(p => p.ParameterType.FullName == typeof(CancellationToken).FullName))
+        {
+            // A loop that goes back to the first instruction does not need it again.
+            var first = body.Instructions[0];
+            method.Il.InsertBefore(first, method.Il.Create(OpCodes.Ldarg, token));
+            method.Il.InsertBefore(first, method.CallTo(typeof(CancellationTokenHooks), nameof(CancellationTokenHooks.OnToken)));
+            method.Il.InsertBefore(first, method.Il.Create(OpCodes.Pop));
+        }
         return count;
     }
 

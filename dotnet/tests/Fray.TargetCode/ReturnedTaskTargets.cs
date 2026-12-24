@@ -1,7 +1,7 @@
 namespace Fray.TargetCode;
 
 /// <summary>
-/// Plain code that gets tasks from somewhere. It is never run: the tests look
+/// Plain code that gets tasks and tokens from somewhere. It is never run: the tests look
 /// at which of them the rewriter passes on to Fray right away.
 /// </summary>
 public static class ReturnedTaskTargets
@@ -16,6 +16,8 @@ public static class ReturnedTaskTargets
     public abstract class Source
     {
         public Task? Last { get; set; }
+
+        public CancellationToken Token { get; set; }
 
         public abstract Task GetAsync();
 
@@ -46,6 +48,12 @@ public static class ReturnedTaskTargets
         public static Task OfAnOverride(Source source) => source.GetAsync();
 
         public static void Forgotten(Stream stream) => stream.FlushAsync();
+
+        public static CancellationToken Token(ParallelOptions options) => options.CancellationToken;
+
+        public static bool TokenOfTheCaller(string text, CancellationToken token) => text == "" && token.CanBeCanceled;
+
+        public static CancellationTokenSource TokenSource(Func<CancellationTokenSource> start) => start();
     }
 
     /// <summary>Fray knows them already, or they can be older.</summary>
@@ -67,5 +75,9 @@ public static class ReturnedTaskTargets
         public static Task Controlled() => Task.WhenAny(Task.Run(() => { }), Task.Delay(1));
 
         public static Task<T> OfAFactory<T>(Lazy<Task<T>> lazy) => lazy.Value;
+
+        public static CancellationToken Token(Source source) => source.Token;
+
+        public static CancellationToken OwnToken() => new CancellationTokenSource(100).Token;
     }
 }

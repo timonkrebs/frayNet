@@ -108,6 +108,7 @@ public static class ControlledCancellationTokenSource
     {
         if (!source.IsCancellationRequested && FrayRuntime.ControlledContext() is { } runContext)
         {
+            runContext.ForeignTimeouts.LookAt(source);
             runContext.BeforeObjectOperation(source, MemoryOpType.MemoryRead);
             runContext.Polled(source.IsCancellationRequested);
         }
@@ -295,6 +296,7 @@ public static class ControlledCancellationToken
         // the others go on.
         if (!token.IsCancellationRequested && FrayRuntime.ControlledContext() is { } runContext)
         {
+            runContext.ForeignTimeouts.LookAt(token);
             runContext.BeforeObjectOperation(CancellationCallbacks.SourceOf(token), MemoryOpType.MemoryRead);
             runContext.Polled(token.IsCancellationRequested);
         }
@@ -437,7 +439,11 @@ internal static class CancellationCallbacks
     public static CancellationTokenRegistration Register(CancellationToken token,
         Func<Action<Action>, CancellationTokenRegistration> register)
     {
-        FrayRuntime.ControlledContext()?.BeforeObjectOperation(SourceOf(token), MemoryOpType.MemoryWrite);
+        if (FrayRuntime.ControlledContext() is { } runContext)
+        {
+            runContext.ForeignTimeouts.LookAt(token);
+            runContext.BeforeObjectOperation(SourceOf(token), MemoryOpType.MemoryWrite);
+        }
         var callback = new Callback();
         callback.Registration = register(body => Run(callback, body));
         return callback.Registration;
@@ -450,6 +456,7 @@ internal static class CancellationCallbacks
         {
             return default;
         }
+        runContext.ForeignTimeouts.LookAt(token);
         var watcher = UncontrolledCode.Current;
         return token.UnsafeRegister(_ =>
         {
@@ -525,6 +532,7 @@ internal static class CancellationCallbacks
         var source = SourceOf(token);
         if (ControlledWaitHandle.RegisterEventOf(source, waitHandle, () => token.IsCancellationRequested))
         {
+            FrayRuntime.ControlledContext()?.ForeignTimeouts.LookAt(token);
             // For a source that other code cancels, such as a linked one. Another
             // execution can still use the event.
             var watcher = UncontrolledCode.Current;

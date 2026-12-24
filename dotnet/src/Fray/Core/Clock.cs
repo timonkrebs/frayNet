@@ -32,16 +32,19 @@ internal sealed class Clock
 
     private readonly IRandomness _randomness;
     private readonly ForeignTasks _foreignTasks;
+    private readonly ForeignTimeouts _foreignTimeouts;
     private readonly bool _isReal;
     private readonly List<ModelTimer> _timers = new();
     private long _now;
     private int _ticksInVain;
     private int _round;
 
-    public Clock(FrayConfiguration config, IRandomness randomness, ForeignTasks foreignTasks)
+    public Clock(FrayConfiguration config, IRandomness randomness, ForeignTasks foreignTasks,
+        ForeignTimeouts foreignTimeouts)
     {
         _randomness = randomness;
         _foreignTasks = foreignTasks;
+        _foreignTimeouts = foreignTimeouts;
         _isReal = !config.IgnoreTimedBlock && !config.VirtualClock;
         ToleranceMs = config.IgnoreTimedBlock ? DefaultToleranceMs : 0;
     }
@@ -75,7 +78,14 @@ internal sealed class Clock
     public void Stop(ModelTimer timer) => _timers.Remove(timer);
 
     /// <summary>A thread continues that could not do so before <paramref name="time"/>.</summary>
-    public void MoveTo(long time) => _now = Math.Max(_now, time);
+    public void MoveTo(long time)
+    {
+        if (time > _now)
+        {
+            _foreignTimeouts.Update();
+            _now = time;
+        }
+    }
 
     /// <summary>Wakes the threads whose timeouts have elapsed. Time passes if it has to.</summary>
     public void Advance(IReadOnlyList<ThreadContext> threads)
@@ -94,12 +104,13 @@ internal sealed class Clock
         Elapse(threads, Now);
         while (HasToWait(threads))
         {
+            _foreignTimeouts.Update();
             var deadline = NextDeadline(threads);
             if (_foreignTasks.WaitUntil(deadline) || deadline is not { } next)
             {
                 return;
             }
-            MoveTo(next);
+            _now = Math.Max(_now, next);
             // The real clock is coarse and may lag behind the sleep.
             while (_isReal && Now < next)
             {
