@@ -44,7 +44,7 @@ internal sealed class EnumerablePartitioner<TSource> : OrderablePartitioner<TSou
         private readonly IEnumerator<TSource> _reader;
         private readonly bool _buffersItems;
         private readonly object _lock = new();
-        private int? _partitions;
+        private int _partitions;
         private long _count;
         private bool _isOver;
         private bool _isDisposed;
@@ -55,7 +55,7 @@ internal sealed class EnumerablePartitioner<TSource> : OrderablePartitioner<TSou
             CollectionHooks.OnCall(source, CollectionUse.Read, "." + nameof(IEnumerable.GetEnumerator), isVirtual: true);
             _reader = source.GetEnumerator();
             _buffersItems = buffersItems;
-            _partitions = partitions;
+            _partitions = partitions ?? 0;
         }
 
         public IEnumerator<KeyValuePair<long, TSource>> GetEnumerator()
@@ -93,7 +93,7 @@ internal sealed class EnumerablePartitioner<TSource> : OrderablePartitioner<TSou
 
         public void EndPartition()
         {
-            if (_partitions != null && --_partitions == 0)
+            if (Interlocked.Decrement(ref _partitions) == 0)
             {
                 Dispose();
             }

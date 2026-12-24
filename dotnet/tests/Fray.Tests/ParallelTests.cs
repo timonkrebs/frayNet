@@ -1,4 +1,5 @@
 using Fray.Core;
+using Fray.Interception;
 using Xunit;
 
 namespace Fray.Tests;
@@ -21,12 +22,16 @@ public class ParallelTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("ForEachCallsTheBodyOnceEach")]
     [InlineData("PartitionersCallTheBodyOnceEach")]
     [InlineData("PartitionsShareTheirSource")]
+    [InlineData("AThreadTakesMoreAndMoreItems")]
+    [InlineData("PartitionersCloseTheirSource")]
     [InlineData("OneThreadKeepsTheOrder")]
     [InlineData("ThreadsAreLimited")]
     [InlineData("SeveralThreadsMeet")]
+    [InlineData("ThreadsBeginAtDifferentIterations")]
     [InlineData("LocalValuesAddUp")]
     [InlineData("BreakRunsWhatComesBefore")]
     [InlineData("StopEndsTheLoop")]
+    [InlineData("LoopsCloseTheirSource")]
     [InlineData("StopAndBreakExcludeEachOther")]
     [InlineData("CollectsExceptions")]
     [InlineData("LoopsCanBeCanceled")]
@@ -37,7 +42,9 @@ public class ParallelTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("AsyncLoopsReadChannels")]
     [InlineData("AsyncLoopsCollectExceptions")]
     [InlineData("AsyncLoopsCanBeCanceled")]
+    [InlineData("AsyncLoopsTakeNothingAfterTheEnd")]
     [InlineData("LoopsRunOnTheirScheduler")]
+    [InlineData("LoopsStartTasksUntilTheEnd")]
     [InlineData("LoopsKeepTheContext")]
     [InlineData("LoopsCanBeNested")]
     [InlineData("RejectsWhatDotNetRejects")]
@@ -57,6 +64,33 @@ public class ParallelTests : IClassFixture<RewrittenAssemblyFixture>
     [Fact]
     public void MoreThreadsJoinIfAllOthersWait() => AssertPasses("AllIterationsMeet");
 
+    /// <summary>The second thread begins in the middle, or earlier if there are more than two.</summary>
+    [Fact]
+    public void ThereAreTwoToFourProcessors()
+    {
+        var first = new HashSet<int>();
+        var result = FrayTestRunner.Run(() => ControlledParallel.For(0, 120, () => true, (i, _, isFirst) =>
+        {
+            if (isFirst)
+            {
+                first.Add(i);
+            }
+            return false;
+        }, _ => { }), new FrayConfiguration { Iterations = 50, Seed = 42 });
+        Assert.Null(result.BugFound);
+        Assert.Superset(new HashSet<int> { 0, 60, 40, 30 }, first);
+        Assert.DoesNotContain(24, first);
+    }
+
+    [Fact]
+    public void AsyncLoopsDoNotWaitForUncontrolledTasks()
+    {
+        // This code is not rewritten.
+        var result = FrayTestRunner.Run(() => ControlledTask.Wait(ControlledParallel.ForAsync(0, 1,
+            (_, _) => new ValueTask(new TaskCompletionSource().Task))), new FrayConfiguration { Iterations = 1 });
+        Assert.Contains("cannot wait for a Task that was not created through a controlled API", result.BugFound?.Message);
+    }
+
     [Theory]
     [InlineData("SumsUpWithoutALock", "lost")]
     [InlineData("SumsUpAsyncWithoutALock", "lost")]
@@ -68,6 +102,7 @@ public class ParallelTests : IClassFixture<RewrittenAssemblyFixture>
     [Theory]
     [InlineData("CollectsInAList", "List<int>.Add", "List<int>.Add")]
     [InlineData("ChangesWhatItGoesThrough", "List<int>.Add", "Parallel.ForEach")]
+    [InlineData("ChangesASetItGoesThrough", "HashSet<int>.Add", "HashSet<int>.Enumerator.MoveNext")]
     public void FindsUnsafeCollections(string method, string first, string second)
     {
         var bug = Assert.IsType<CollectionRaceException>(Explore(Target(method)).BugFound);
