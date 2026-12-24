@@ -11,8 +11,10 @@ public class BlockingCollectionTests : IClassFixture<RewrittenAssemblyFixture>
 
     public BlockingCollectionTests(RewrittenAssemblyFixture fixture) => _fixture = fixture;
 
-    private Action Target(string method) => _fixture.Assembly.GetType("Fray.TargetCode.BlockingCollectionTargets")!
-        .GetMethod(method)!.CreateDelegate<Action>();
+    private Action Target(string method) => Target<Action>(method);
+
+    private T Target<T>(string method) where T : Delegate =>
+        _fixture.Assembly.GetType("Fray.TargetCode.BlockingCollectionTargets")!.GetMethod(method)!.CreateDelegate<T>();
 
     private static FrayResult Explore(Action target) =>
         FrayTestRunner.Run(target, new FrayConfiguration { Iterations = 300, Seed = 42 });
@@ -34,6 +36,23 @@ public class BlockingCollectionTests : IClassFixture<RewrittenAssemblyFixture>
         Assert.Equal(0, result.AbortedIterations);
 
         WithoutFray.Run(Target(method));
+    }
+
+    /// <summary>.NET looks for room or for an item first and only then uses it. A lot can happen in between.</summary>
+    [Theory]
+    [InlineData("SomebodyCompletesTheCollection", "ArgumentException", "InvalidOperationException", "added to 0")]
+    [InlineData("SomebodyCompletesACollectionWithoutALimit", "ArgumentException", "InvalidOperationException", "added to 0")]
+    [InlineData("SomebodyUsesOneAndCompletesTheOther", "ArgumentException", "InvalidOperationException", "added to 0", "added to 1")]
+    [InlineData("SomebodyAddsAnItemAndCancels", "canceled", "took 1")]
+    public void FindsEveryResult(string method, params string[] expected)
+    {
+        var target = Target<Func<string>>(method);
+        var results = new SortedSet<string>(StringComparer.Ordinal);
+        var result = Explore(() => results.Add(target()));
+        Assert.True(result.BugFound == null, result.ErrorReport);
+        Assert.Equal(expected, results);
+
+        WithoutFray.Run(() => Assert.Contains(target(), results));
     }
 
     [Fact]

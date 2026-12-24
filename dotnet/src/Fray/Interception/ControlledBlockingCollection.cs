@@ -83,7 +83,8 @@ public static class ControlledBlockingCollection
         var blockedUntil = runContext.DeadlineFor(millisecondsTimeout);
         runContext.BeforeObjectOperation(collection, MemoryOpType.MemoryWrite);
         var waits = false;
-        return TryAddToAny(runContext, new[] { collection }, () =>
+        var collections = new[] { collection };
+        return TryAddToAny(runContext, collections, () =>
         {
             if (waits && !cancellationToken.IsCancellationRequested && collection.IsAddingCompleted)
             {
@@ -91,7 +92,7 @@ public static class ControlledBlockingCollection
                     "CompleteAdding may not be used concurrently with additions to the collection.");
             }
             waits = true;
-            return collection.TryAdd(item, 0, cancellationToken) ? 0 : -1;
+            return Add(runContext, collections, () => collection.TryAdd(item, 0, cancellationToken) ? 0 : -1);
         }, blockedUntil, cancellationToken) == 0;
     }
 
@@ -120,9 +121,42 @@ public static class ControlledBlockingCollection
         }
         var blockedUntil = runContext.DeadlineFor(millisecondsTimeout);
         BeforeOperation(runContext, collections);
-        return TryAddToAny(runContext, collections,
-            () => BlockingCollection<T>.TryAddToAny(collections, item, 0, cancellationToken), blockedUntil,
-            cancellationToken);
+        return TryAddToAny(runContext, collections, () =>
+        {
+            while (FindRoom(collections, cancellationToken) is { } index)
+            {
+                // .NET only adds the item now. Others may already have used the room, or completed the collection.
+                BeforeOperation(runContext, collections);
+                if (Add(runContext, new[] { collections[index] }, () => collections[index].TryAdd(item) ? index : -1) >= 0)
+                {
+                    return index;
+                }
+            }
+            return Add(runContext, collections,
+                () => BlockingCollection<T>.TryAddToAny(collections, item, 0, cancellationToken));
+        }, blockedUntil, cancellationToken);
+    }
+
+    /// <summary>
+    /// Returns the index of the collection that gets the next item. Null if there is no room, or if .NET rejects the item.
+    /// </summary>
+    private static int? FindRoom<T>(BlockingCollection<T>[] collections, CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (cancellationToken.IsCancellationRequested || collections.Any(collection => collection.IsAddingCompleted))
+            {
+                return null;
+            }
+            var index = Array.FindIndex(collections, collection => collection.BoundedCapacity < 0);
+            index = index >= 0 ? index
+                : Array.FindIndex(collections, collection => collection.Count < collection.BoundedCapacity);
+            return index >= 0 ? index : null;
+        }
+        catch (ObjectDisposedException)
+        {
+            return null;
+        }
     }
 
     /// <param name="add">Returns the index of the collection that has got the item, or -1.</param>
@@ -130,8 +164,7 @@ public static class ControlledBlockingCollection
         long blockedUntil, CancellationToken cancellationToken)
     {
         var index = -1;
-        WaitUntil(runContext, collections, () => (index = Add(runContext, collections, add)) >= 0, blockedUntil,
-            cancellationToken);
+        WaitUntil(runContext, collections, () => (index = add()) >= 0, blockedUntil, cancellationToken);
         if (index >= 0)
         {
             WakeWaiting(runContext, collections[index]);
@@ -251,8 +284,15 @@ public static class ControlledBlockingCollection
         }
         var blockedUntil = runContext.DeadlineFor(millisecondsTimeout);
         BeforeOperation(runContext, collections);
+        var waits = false;
         return TryTakeFromAny(runContext, collections, () =>
         {
+            if (waits)
+            {
+                // Now .NET prefers this to an item.
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+            waits = true;
             var index = BlockingCollection<T>.TryTakeFromAny(collections, out var taken, 0, cancellationToken);
             return (index, taken);
         }, out item, blockedUntil, cancellationToken);

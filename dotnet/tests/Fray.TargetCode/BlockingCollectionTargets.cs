@@ -242,37 +242,108 @@ public static class BlockingCollectionTargets
             () => both[1].Add("g"));
     }
 
-    /// <summary>Whoever completes a collection waits for threads that are just adding something.</summary>
-    public static void CompletingWaitsForOwnCode()
+    /// <summary>Returns what happens to an item that one thread wants to add.</summary>
+    private static string AddWhile(ThreadStart somebodyElse, params BlockingCollection<int>[] collections)
     {
-        using var items = new BlockingCollection<int>(new LockedStack());
-        var added = false;
+        var result = "";
         Run(
             () =>
             {
                 try
                 {
-                    items.Add(1);
-                    added = true;
+                    result = $"added to {BlockingCollection<int>.AddToAny(collections, 2)}";
                 }
-                catch (InvalidOperationException)
+                catch (Exception e) when (e is ArgumentException or InvalidOperationException)
                 {
-                    // It was too late.
+                    result = e.GetType().Name;
                 }
             },
+            somebodyElse);
+        return result;
+    }
+
+    public static string SomebodyCompletesTheCollection()
+    {
+        using var items = new BlockingCollection<int>(1) { 1 };
+        return AddWhile(() =>
+        {
+            items.Take();
+            items.CompleteAdding();
+        }, items);
+    }
+
+    public static string SomebodyCompletesACollectionWithoutALimit()
+    {
+        using var items = new BlockingCollection<int>();
+        return AddWhile(items.CompleteAdding, items);
+    }
+
+    public static string SomebodyUsesOneAndCompletesTheOther()
+    {
+        using var used = new BlockingCollection<int>(1);
+        using var completed = new BlockingCollection<int>(1);
+        return AddWhile(() =>
+        {
+            used.TryAdd(1);
+            completed.CompleteAdding();
+        }, used, completed);
+    }
+
+    public static string SomebodyAddsAnItemAndCancels()
+    {
+        using var items = new BlockingCollection<int>();
+        using var source = new CancellationTokenSource();
+        var result = "";
+        Run(
             () =>
             {
                 try
                 {
-                    items.Add(-1);
+                    BlockingCollection<int>.TakeFromAny(new[] { items }, out var item, source.Token);
+                    result = $"took {item}";
                 }
-                catch (Exception e) when (e is ArgumentException or InvalidOperationException)
+                catch (OperationCanceledException)
                 {
-                    // It does not accept this, or it was too late.
+                    result = "canceled";
                 }
             },
-            items.CompleteAdding);
-        Expect(items.Count == (added ? 1 : 0), "The item is lost.");
+            () =>
+            {
+                items.Add(1);
+                source.Cancel();
+            });
+        return result;
+    }
+
+    /// <summary>Whoever completes a collection waits for threads that are just adding something.</summary>
+    public static void CompletingWaitsForOwnCode()
+    {
+        using var items = new BlockingCollection<int>(new LockedStack());
+        var added = 0;
+        ThreadStart Adding(Action add) => () =>
+        {
+            try
+            {
+                add();
+                Interlocked.Increment(ref added);
+            }
+            catch (Exception e) when (e is ArgumentException or InvalidOperationException)
+            {
+                // It was too late, or it does not accept this.
+            }
+        };
+        Run(
+            Adding(() => items.Add(1)),
+            Adding(() => items.Add(-1)),
+            Adding(() => BlockingCollection<int>.AddToAny(new[] { items }, 2)),
+            () =>
+            {
+                items.CompleteAdding();
+                var count = items.Count;
+                Thread.Sleep(10);
+                Expect(items.Count == count, "Somebody was still adding something.");
+            });
+        Expect(items.Count == added, "The item is lost.");
     }
 
     public static void RejectsWhatDotNetRejects()
@@ -285,6 +356,7 @@ public static class BlockingCollectionTargets
         Throws<OperationCanceledException>(() => items.TryTake(out _, 0, Canceled));
         Throws<OperationCanceledException>(() => items.GetConsumingEnumerable(Canceled).Any());
         Throws<ArgumentException>(() => BlockingCollection<int>.AddToAny(others, 1));
+        Throws<OperationCanceledException>(() => BlockingCollection<int>.AddToAny(new[] { items }, 1, Canceled));
         Throws<ArgumentException>(() => BlockingCollection<int>.TakeFromAny(Array.Empty<BlockingCollection<int>>(), out _));
         Throws<ArgumentNullException>(() => BlockingCollection<int>.TryTakeFromAny(null!, out _));
         items.CompleteAdding();
@@ -294,6 +366,8 @@ public static class BlockingCollectionTargets
         items.Dispose();
         Throws<ObjectDisposedException>(() => items.TryTake(out _));
         Throws<ObjectDisposedException>(() => items.CompleteAdding());
+        var failure = Throws<ObjectDisposedException>(() => BlockingCollection<int>.AddToAny(new[] { items }, 1));
+        Expect(failure.ObjectName == "collections", failure.Message);
         Throws<ObjectDisposedException>(() => _ = items.Count);
     }
 
