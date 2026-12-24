@@ -26,7 +26,6 @@ public class UncontrolledApiTests : IClassFixture<RewrittenAssemblyFixture>
 #endif
             "Unsupported System.Threading.EventWaitHandle: constructor(bool, EventResetMode, string)",
             "Unsupported System.Threading.Monitor: Wait(object, int, bool)",
-            "Unsupported System.Threading.PeriodicTimer: WaitForNextTickAsync",
             "Unsupported System.Threading.ReaderWriterLock: AcquireWriterLock, IsWriterLockHeld, ReleaseWriterLock",
             "Unsupported System.Threading.Semaphore: constructor(int, int, string)",
             "Unsupported System.Threading.SemaphoreSlim: AvailableWaitHandle",
@@ -41,7 +40,8 @@ public class UncontrolledApiTests : IClassFixture<RewrittenAssemblyFixture>
 #endif
             "NoSchedulingPoint System.Threading.Tasks.Task: Exception, IsCanceled, IsCompletedSuccessfully, " +
                 "IsFaulted, Status",
-            "NoSchedulingPoint System.Threading.Tasks.ValueTask: IsCanceled, IsCompleted, IsCompletedSuccessfully",
+            "NoSchedulingPoint System.Threading.Tasks.ValueTask: IsCanceled, IsCompleted, IsCompletedSuccessfully, " +
+                "IsFaulted",
             "NoSchedulingPoint System.Threading.Thread: SpinWait",
         }, _fixture.Result.UncontrolledApis.Select(Describe));
     }

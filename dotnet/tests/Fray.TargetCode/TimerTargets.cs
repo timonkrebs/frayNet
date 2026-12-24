@@ -9,19 +9,6 @@ public static class TimerTargets
     private static readonly TimeSpan Forever = Timeout.InfiniteTimeSpan;
     private static readonly TimeSpan Soon = TimeSpan.FromMilliseconds(1);
 
-    /// <summary>Another clock, but the timers of the system.</summary>
-    private sealed class Tomorrow : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => base.GetUtcNow().AddDays(1);
-    }
-
-    /// <summary>Its own timers are those of the system in the end.</summary>
-    private sealed class SlowTime : TimeProvider
-    {
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
-            base.CreateTimer(callback, state, 2 * dueTime, period);
-    }
-
     // -----------------------------------------------------------------
     // Ticks
     // -----------------------------------------------------------------

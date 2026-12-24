@@ -695,45 +695,6 @@ public static class CancellationTargets
     // Own time
     // -----------------------------------------------------------------
 
-    /// <summary>Its timers only elapse when somebody asks for it, on the thread that does so.</summary>
-    private sealed class ManualTime : TimeProvider
-    {
-        private readonly List<Action> _callbacks = new();
-
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
-        {
-            lock (_callbacks)
-            {
-                _callbacks.Add(() => callback(state));
-            }
-            return new ManualTimer();
-        }
-
-        public void Elapse()
-        {
-            Action[] callbacks;
-            lock (_callbacks)
-            {
-                callbacks = _callbacks.ToArray();
-            }
-            foreach (var callback in callbacks)
-            {
-                callback();
-            }
-        }
-
-        private sealed class ManualTimer : ITimer
-        {
-            public bool Change(TimeSpan dueTime, TimeSpan period) => true;
-
-            public void Dispose()
-            {
-            }
-
-            public ValueTask DisposeAsync() => default;
-        }
-    }
-
     public static void TestsCanHaveTheirOwnTime()
     {
         var time = new ManualTime();

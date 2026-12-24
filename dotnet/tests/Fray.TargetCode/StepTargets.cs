@@ -209,6 +209,22 @@ public static class StepTargets
         };
     }
 
+    public static IEnumerable<(string, Action, Action, Action?)> OfTimers()
+    {
+        Runner<System.Threading.Timer> plain = With(() => new System.Threading.Timer(_ => { }));
+        Runner<PeriodicTimer> periodic = With(() => new PeriodicTimer(Timeout.InfiniteTimeSpan));
+        bool IsTaken(PeriodicTimer timer) => Fails<InvalidOperationException>(() => timer.WaitForNextTickAsync());
+        return new[]
+        {
+            Pair("Dispose, Change", plain, t => t.Dispose(), t => !t.Change(1, 1), isPolled: false),
+            Pair("Dispose, WaitForNextTickAsync", periodic, t => t.Dispose(), t => t.WaitForNextTickAsync().IsCompleted,
+                isPolled: false),
+            // Only the first one is allowed to wait.
+            Pair("WaitForNextTickAsync, itself", periodic, t => IsTaken(t), IsTaken, isPolled: false),
+            Pair("Period, itself", periodic, t => t.Period = TimeSpan.FromDays(1), t => t.Period.TotalDays == 1),
+        };
+    }
+
     public static IEnumerable<(string, Action, Action, Action?)> OfStreams()
     {
         static async IAsyncEnumerable<int> Count()

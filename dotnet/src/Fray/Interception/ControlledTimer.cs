@@ -12,10 +12,12 @@ namespace Fray.Interception;
 [Replaces(typeof(Timer))]
 public static class ControlledTimer
 {
-    private sealed record Registration(TimerCallback Callback, object? State, ExecutionContext? Context);
+    /// <param name="Tick">What the callback does before it runs any code of the test.</param>
+    private sealed record Registration(TimerCallback Callback, object? State, ExecutionContext? Context,
+        MemoryOpType Tick = MemoryOpType.MemoryRead);
 
     /// <summary>What an execution knows about a timer.</summary>
-    private sealed class Model
+    internal sealed class Model
     {
         public ModelTimer? NextTick;
         public int RunningCallbacks;
@@ -79,6 +81,10 @@ public static class ControlledTimer
         return timer;
     }
 
+    /// <summary>For a timer that .NET has created itself. Only the first call matters.</summary>
+    internal static void Register(Timer timer, TimerCallback callback, object? state, MemoryOpType tick) =>
+        Registrations.GetValue(timer, _ => new Registration(callback, state, ExecutionContext.Capture(), tick));
+
     private static long ToMilliseconds(uint time) => time == uint.MaxValue ? Timeout.Infinite : time;
 
     // -----------------------------------------------------------------
@@ -99,8 +105,14 @@ public static class ControlledTimer
         {
             return timer.Change(dueTime, period);
         }
-        Disposed.Change(dueTime, period);
         runContext.BeforeObjectOperation(timer, MemoryOpType.MemoryWrite);
+        return Restart(runContext, timer, dueTime, period);
+    }
+
+    /// <summary>The same as <see cref="Change(Timer, long, long)"/>, but without a scheduling point.</summary>
+    internal static bool Restart(RunContext runContext, Timer timer, long dueTime, long period)
+    {
+        Disposed.Change(dueTime, period);
         if (IsDisposed(timer))
         {
             return false;
@@ -119,6 +131,24 @@ public static class ControlledTimer
         return runContext != null && Registrations.TryGetValue(timer, out _);
     }
 
+    /// <summary>
+    /// From now on, a timer that was started before this execution, or in code that Fray
+    /// does not control, belongs to the execution. For all others, nothing changes.
+    /// </summary>
+    internal static void TakeOver(RunContext runContext, Timer timer, long dueTime, long period)
+    {
+        var isKnown = true;
+        runContext.StateOf(timer, () =>
+        {
+            isKnown = false;
+            return new Model();
+        });
+        if (!isKnown)
+        {
+            Restart(runContext, timer, dueTime, period);
+        }
+    }
+
     /// <summary>Also stops a real timer that was started outside of the execution.</summary>
     private static bool IsDisposed(Timer timer) => !timer.Change(Timeout.Infinite, Timeout.Infinite);
 
@@ -131,9 +161,7 @@ public static class ControlledTimer
 
     private static void Start(RunContext runContext, Timer timer, long dueTime, long period)
     {
-        var model = GetModel(runContext, timer);
-        model.NextTick?.Stop();
-        model.NextTick = null;
+        var model = StopTicks(runContext, timer);
         if (dueTime == Timeout.Infinite)
         {
             return;
@@ -157,17 +185,25 @@ public static class ControlledTimer
         }, isTick: true);
     }
 
+    internal static Model StopTicks(RunContext runContext, Timer timer)
+    {
+        var model = GetModel(runContext, timer);
+        model.NextTick?.Stop();
+        model.NextTick = null;
+        return model;
+    }
+
     private static void CallBack(RunContext runContext, Timer timer, Model model)
     {
+        Registrations.TryGetValue(timer, out var registration);
+        var (callback, state, context, tick) = registration!;
         // Somebody may be faster to dispose the timer.
-        runContext.BeforeObjectOperation(timer, MemoryOpType.MemoryRead);
+        runContext.BeforeObjectOperation(timer, tick);
         if (IsDisposed(timer))
         {
             return;
         }
         model.RunningCallbacks++;
-        Registrations.TryGetValue(timer, out var registration);
-        var (callback, state, context) = registration!;
         if (context == null)
         {
             callback(state);
@@ -250,9 +286,7 @@ public static class ControlledTimer
     private static Model BeforeDispose(RunContext runContext, Timer timer)
     {
         runContext.BeforeObjectOperation(timer, MemoryOpType.MemoryWrite);
-        var model = GetModel(runContext, timer);
-        model.NextTick?.Stop();
-        return model;
+        return StopTicks(runContext, timer);
     }
 
     private static void Signal(WaitHandle handle)

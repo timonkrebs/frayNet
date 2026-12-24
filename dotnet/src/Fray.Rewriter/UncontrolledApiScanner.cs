@@ -43,7 +43,6 @@ internal sealed class UncontrolledApiScanner
         [Threading + "ManualResetEventSlim"] = "SpinCount",
         [Threading + "ReaderWriterLockSlim"] = "RecursionPolicy",
         [Threading + "CountdownEvent"] = "InitialCount",
-        [Threading + "PeriodicTimer"] = "Period",
         [Tasks + "Task"] =
             "CompletedTask FromResult FromException FromCanceled Id CurrentId AsyncState CreationOptions Factory " +
             "ConfigureAwait GetAwaiter Yield",

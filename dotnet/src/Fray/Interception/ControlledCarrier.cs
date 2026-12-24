@@ -25,7 +25,7 @@ internal static class ControlledCarrier
         Start(runContext, parent: null, body, name, isPoolThread: true, thread => thread.Start());
 
     /// <summary>Starts a thread that does not inherit any <see cref="AsyncLocal{T}"/>.</summary>
-    internal static void UnsafeStart(RunContext runContext, Action body, string name) =>
+    internal static ThreadContext UnsafeStart(RunContext runContext, Action body, string name) =>
         UnsafeStart(runContext, parent: null, UncontrolledCode.Current, body, name);
 
     private static ThreadContext UnsafeStart(RunContext runContext, ThreadContext? parent, UncontrolledCode? watcher,

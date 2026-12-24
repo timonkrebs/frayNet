@@ -36,8 +36,6 @@ public static class UncontrolledTargets
         ThreadPool.QueueUserWorkItem(_ => { }); // Controlled.
         ThreadPool.RegisterWaitForSingleObject(handle, (_, _) => { }, null, 1, executeOnlyOnce: true);
         ThreadPool.UnsafeRegisterWaitForSingleObject(handle, (_, _) => { }, null, 1, executeOnlyOnce: true);
-        using var timer = new PeriodicTimer(TimeSpan.FromDays(1));
-        timer.WaitForNextTickAsync();
     }
 
     public static Func<int> ReadsAnAwaiterLater() => Task.Run(() => 1).GetAwaiter().GetResult;

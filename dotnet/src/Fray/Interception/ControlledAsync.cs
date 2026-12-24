@@ -350,13 +350,12 @@ public static class ControlledAsync
             (resume ?? continuation)();
         }
         const string name = "async-continuation";
-        if (flowsLocals)
+        var carrier = flowsLocals
+            ? ControlledCarrier.Start(runContext, Resume, name)
+            : ControlledCarrier.UnsafeStart(runContext, Resume, name);
+        if (type == ResourceType.Timer)
         {
-            ControlledCarrier.Start(runContext, Resume, name);
-        }
-        else
-        {
-            ControlledCarrier.UnsafeStart(runContext, Resume, name);
+            carrier.IsTimerWork = true;
         }
     }
 
