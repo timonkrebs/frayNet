@@ -323,13 +323,16 @@ public sealed class RunContext
         }
     }
 
+    /// <summary>Null if Fray does not control the thread.</summary>
+    internal ThreadContext? FindThread(Thread thread) => _registeredThreads.Find(context => context.Thread == thread);
+
     /// <summary>
     /// Wakes the thread, or lets it fail as soon as it has to wait. It may not
     /// even have been started.
     /// </summary>
     internal void Interrupt(Thread thread)
     {
-        if (_registeredThreads.Find(context => context.Thread == thread) is { } target)
+        if (FindThread(thread) is { } target)
         {
             target.InterruptSignaled = true;
             if (target.State != FrayThreadState.Running && target.PendingOperation is BlockedOperation blocked)

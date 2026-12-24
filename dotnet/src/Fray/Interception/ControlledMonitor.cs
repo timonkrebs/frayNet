@@ -79,6 +79,11 @@ public static class ControlledMonitor
     public static void TryEnter(object obj, TimeSpan timeout, ref bool lockTaken) =>
         lockTaken = TryEnter(obj, timeout);
 
+    public static bool IsEntered(object obj) =>
+        (obj != null && FrayRuntime.ControlledContext()?.LockIsHeld(obj) == true) ||
+        // A library that was not rewritten takes the real lock before it calls the code of the user.
+        Monitor.IsEntered(obj!);
+
     public static bool Wait(object obj)
     {
         var runContext = FrayRuntime.ControlledContext();

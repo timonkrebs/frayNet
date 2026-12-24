@@ -127,6 +127,33 @@ public static class ControlledThread
 
     public static bool Join(Thread thread, TimeSpan timeout) => Join(thread, timeout.ToMilliseconds());
 
+    public static bool GetIsAlive(Thread thread) =>
+        (GetThreadState(thread) & (ThreadState.Unstarted | ThreadState.Stopped)) == 0;
+
+    public static ThreadState GetThreadState(Thread thread)
+    {
+        if (thread == null || FrayRuntime.ControlledContext() is not { } runContext)
+        {
+            return thread!.ThreadState;
+        }
+        runContext.BeforeObjectOperation(thread, MemoryOpType.MemoryRead);
+        // A loop can wait until the thread has ended, for example.
+        runContext.Polled(false);
+        if (Entries.TryGetValue(thread, out var entry) && entry.Completed)
+        {
+            // The real thread may need a moment longer.
+            return ThreadState.Stopped;
+        }
+        var state = thread.ThreadState;
+        if (runContext.FindThread(thread) is { } context)
+        {
+            // The real thread also waits until it is its turn.
+            state &= ~ThreadState.WaitSleepJoin;
+            state |= context.State == FrayThreadState.Blocked ? ThreadState.WaitSleepJoin : ThreadState.Running;
+        }
+        return state;
+    }
+
     public static void Interrupt(Thread thread)
     {
         var runContext = FrayRuntime.ControlledContext();
