@@ -41,7 +41,7 @@ public static class CollectionHooks
         }
         foreach (var target in CollectionType.Behind(collection, goesOn))
         {
-            runContext.CollectionOperation(
+            runContext.UnsafeOperation(
                 new CollectionOperation(target, collection, use, key, method, runsOwnCode: isVirtual && type.HasOwnCodeFor(use)));
         }
     }

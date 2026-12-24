@@ -174,7 +174,7 @@ public sealed class RunContext
                 report.Append($"{blocked.Count - MaxReportedThreads} more threads are blocked.\n");
             }
             if (blocked.Any(entry => entry.ResourceInfo?.Type is ResourceType.Event or ResourceType.Semaphore or
-                ResourceType.CountdownLatch or ResourceType.BlockingCollection))
+                ResourceType.CountdownLatch or ResourceType.BlockingCollection or ResourceType.Channel))
             {
                 report.Append("Fray does not notice signals from elsewhere, such as a callback of the operating " +
                               "system. If one of these threads waits for one, this is a false alarm.\n");
@@ -868,18 +868,18 @@ public sealed class RunContext
     // ---------------------------------------------------------------------
 
     /// <summary>
-    /// A scheduling point: the current thread is about to use a collection. If another
-    /// one is as well, nothing keeps them from doing so at the same time.
+    /// A scheduling point: the current thread is about to use a collection, for example. If
+    /// another one is as well, nothing keeps them from doing so at the same time.
     /// </summary>
-    internal void CollectionOperation(CollectionOperation operation)
+    internal void UnsafeOperation<TOperation>(TOperation operation) where TOperation : Operation, IUnsafeOperation
     {
         var context = CurrentThread();
         // A static constructor only runs once, so a replay might not find anything in there.
         if (!Config.AllowCollectionRaces && !IsWindingDown && context.StaticConstructorDepth == 0 &&
-            _runningThreads.Find(thread => thread is { State: FrayThreadState.Runnable, PendingOperation: CollectionOperation other } &&
+            _runningThreads.Find(thread => thread is { State: FrayThreadState.Runnable, PendingOperation: IUnsafeOperation other } &&
                 operation.ConflictsWith(other)) is { } first)
         {
-            ReportError(CreateCollectionRace(operation, (CollectionOperation)first.PendingOperation));
+            ReportError(CreateCollectionRace(operation, (IUnsafeOperation)first.PendingOperation));
             _reportsPlace = first;
             throw Abort(context, new TargetTerminateException());
         }
@@ -904,17 +904,12 @@ public sealed class RunContext
         }
     }
 
-    private static CollectionRaceException CreateCollectionRace(CollectionOperation operation, CollectionOperation earlier)
-    {
-        // The other one can use an enumerator or a LINQ query, for example.
-        var type = (operation.ChangesCollection ? operation : earlier).UsedType;
-        return new CollectionRaceException(
-            $"Two threads use the same {TypeNames.Of(type)} at the same time, although it is not thread-safe: " +
+    private static CollectionRaceException CreateCollectionRace(IUnsafeOperation operation, IUnsafeOperation earlier) =>
+        new($"{operation.DescribeConflictWith(earlier)}: " +
             $"one calls {operation.Method}, and the other one calls {earlier.Method}. " +
             "In reality, elements can get lost, and this call or a later one can fail or never return. " +
             "If this does not matter for the test, set AllowCollectionRaces to true.",
             TestStackTrace.OfCurrentThread());
-    }
 
     // ---------------------------------------------------------------------
     // Scheduling

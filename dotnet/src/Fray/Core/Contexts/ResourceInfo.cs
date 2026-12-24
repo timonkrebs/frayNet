@@ -16,6 +16,7 @@ public enum ResourceType
     Callback,
     Barrier,
     BlockingCollection,
+    Channel,
 }
 
 /// <summary>Identifies the resource a thread is blocked on, for reports.</summary>

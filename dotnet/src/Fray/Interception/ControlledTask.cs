@@ -165,6 +165,13 @@ public static class ControlledTask
     /// <summary>Whether a thread under Fray's control will complete the task.</summary>
     internal static bool IsPending(Task task) => !task.IsCompleted && Entries.TryGetValue(task, out _);
 
+    /// <summary>Returns the task. Throws if no thread under Fray's control will complete it.</summary>
+    internal static Task RequireControl(Task task)
+    {
+        RequireControlled(task);
+        return task;
+    }
+
     /// <summary>Waiting on an uncontrolled, unfinished task would stall the whole run.</summary>
     private static Entry RequireControlled(Task task)
     {

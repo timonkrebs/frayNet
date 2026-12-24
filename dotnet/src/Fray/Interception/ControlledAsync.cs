@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using Fray.Core;
+using Fray.Core.Contexts;
 
 namespace Fray.Interception;
 
@@ -213,6 +214,20 @@ public static class ControlledAsync
         where TStateMachine : IAsyncStateMachine
     {
         var (awaited, immediate) = ResolveAwait(ref awaiter);
+        var task = awaited as Task;
+        if (awaited is IPendingValueTask pending)
+        {
+            try
+            {
+                task = pending.StartAwaiting();
+            }
+            catch (InvalidOperationException e)
+            {
+                // In .NET this ends the process: the method cannot go on.
+                runContext.ReportUnhandled(e);
+                return;
+            }
+        }
         // The state machine is captured by value (structs in release builds):
         // the abandoned original returned right after storing its state, so
         // the copy carries everything needed to resume — the same effect as
@@ -232,11 +247,11 @@ public static class ControlledAsync
         }
         ControlledCarrier.Start(runContext, () =>
         {
-            if (awaited != null)
+            if (task != null)
             {
                 // Faults are not surfaced here: the resumed state machine
                 // observes them through the awaiter's GetResult.
-                ControlledTask.Await(runContext, awaited);
+                ControlledTask.Await(runContext, task, (awaited as IPendingValueTask)?.Type ?? ResourceType.Task);
             }
             else if (!immediate)
             {
@@ -252,7 +267,7 @@ public static class ControlledAsync
     /// its own <see cref="SynchronizationContext"/> or <see cref="TaskScheduler"/>, which is
     /// where the returned delegate runs <paramref name="resume"/>.
     /// </summary>
-    private static Action? CaptureContext(Action resume)
+    internal static Action? CaptureContext(Action resume)
     {
         if (SynchronizationContext.Current is { } context && context.GetType() != typeof(SynchronizationContext))
         {
@@ -298,14 +313,14 @@ public static class ControlledAsync
     private static readonly ConcurrentDictionary<Type, FieldInfo?> ValueTaskBackingFields = new();
 
     /// <summary>The task whose completion an awaiter is waiting for, if there is one.</summary>
-    internal static Task? GetAwaitedTask<TAwaiter>(ref TAwaiter awaiter) => ResolveAwait(ref awaiter).Awaited;
+    internal static Task? GetAwaitedTask<TAwaiter>(ref TAwaiter awaiter) => ResolveAwait(ref awaiter).Awaited as Task;
 
     /// <summary>
-    /// Resolves what an awaiter is waiting for: a joinable <see cref="Task"/>,
-    /// an already-available result (yield, completed ValueTask), or something
-    /// Fray cannot control.
+    /// Resolves what an awaiter is waiting for: a joinable <see cref="Task"/>, an
+    /// <see cref="IPendingValueTask"/>, an already-available result (yield,
+    /// completed ValueTask), or something Fray cannot control.
     /// </summary>
-    private static (Task? Awaited, bool Immediate) ResolveAwait<TAwaiter>(ref TAwaiter awaiter)
+    private static (object? Awaited, bool Immediate) ResolveAwait<TAwaiter>(ref TAwaiter awaiter)
     {
         if (typeof(TAwaiter) == typeof(YieldAwaitable.YieldAwaiter))
         {
@@ -331,11 +346,11 @@ public static class ControlledAsync
             {
                 return (null, true); // Result already available.
             }
-            if (backing is Task backingTask)
+            if (backing is Task or IPendingValueTask)
             {
-                return (backingTask, false);
+                return (backing, false);
             }
-            // IValueTaskSource-backed: not controlled.
+            // Another IValueTaskSource: not controlled.
         }
         return (null, false);
     }

@@ -21,6 +21,7 @@ public class UncontrolledApiTests : IClassFixture<RewrittenAssemblyFixture>
         {
             "Unsupported Fray.TargetCode.UncontrolledTargets/CustomAwaitable: await",
             "Unsupported GetAwaiter().GetResult(): UncontrolledTargets.ReadsAnAwaiterLater",
+            "Unsupported System.Collections.Generic.IAsyncEnumerator: MoveNextAsync",
             "Unsupported System.IAsyncResult: AsyncWaitHandle",
 #if NET10_0_OR_GREATER
             "Unsupported System.Linq.AsyncEnumerable: CountAsync",
@@ -28,6 +29,7 @@ public class UncontrolledApiTests : IClassFixture<RewrittenAssemblyFixture>
 #if NET11_0_OR_GREATER
             "Unsupported System.Runtime.CompilerServices.AsyncHelpers: Await",
 #endif
+            "Unsupported System.Runtime.CompilerServices.ConfiguredCancelableAsyncEnumerable/Enumerator: MoveNextAsync",
             "Unsupported System.Threading.EventWaitHandle: constructor(bool, EventResetMode, string)",
             "Unsupported System.Threading.Monitor: Wait(object, int, bool)",
             "Unsupported System.Threading.PeriodicTimer: WaitForNextTickAsync",
@@ -49,7 +51,7 @@ public class UncontrolledApiTests : IClassFixture<RewrittenAssemblyFixture>
 #endif
             "NoSchedulingPoint System.Threading.Tasks.Task: Exception, IsCanceled, IsCompletedSuccessfully, " +
                 "IsFaulted, Status",
-            "NoSchedulingPoint System.Threading.Tasks.ValueTask: IsCompletedSuccessfully",
+            "NoSchedulingPoint System.Threading.Tasks.ValueTask: IsCompleted, IsCompletedSuccessfully",
             "NoSchedulingPoint System.Threading.Thread: SpinWait",
         }, _fixture.Result.UncontrolledApis.Select(Describe));
     }

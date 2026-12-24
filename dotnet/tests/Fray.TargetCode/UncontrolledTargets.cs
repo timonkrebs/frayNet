@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
+using System.Threading.Channels;
 
 namespace Fray.TargetCode;
 
@@ -54,6 +55,27 @@ public static class UncontrolledTargets
     {
         await Task.Yield();
         yield return 1;
+    }
+
+    public static async Task GoesThroughAStream()
+    {
+        await foreach (var _ in Iterator())
+        {
+        }
+        await foreach (var _ in Iterator().ConfigureAwait(false))
+        {
+        }
+    }
+
+    /// <summary>Controlled, unlike other streams.</summary>
+    public static async Task GoesThroughAChannel(ChannelReader<int> reader)
+    {
+        await foreach (var _ in reader.ReadAllAsync())
+        {
+        }
+        await foreach (var _ in reader.ReadAllAsync().ConfigureAwait(false))
+        {
+        }
     }
 
     public static async Task AwaitsSomethingElse() => await new CustomAwaitable();

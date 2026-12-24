@@ -114,6 +114,19 @@ public sealed class MemoryOperation : RacingOperation
         (Type == MemoryOpType.MemoryWrite || other.Type == MemoryOpType.MemoryWrite);
 }
 
+/// <summary>An operation that .NET does not support at the same time as some others.</summary>
+internal interface IUnsafeOperation
+{
+    /// <summary>For reports.</summary>
+    string Method { get; }
+
+    /// <summary>Whether the result can be one that is not possible in any order.</summary>
+    bool ConflictsWith(IUnsafeOperation other);
+
+    /// <summary>What the two threads do, although they must not.</summary>
+    string DescribeConflictWith(IUnsafeOperation other);
+}
+
 /// <summary>What a method does with a collection.</summary>
 public enum CollectionUse
 {
@@ -129,7 +142,7 @@ public enum CollectionUse
 }
 
 /// <summary>The thread is about to use a collection of .NET.</summary>
-internal sealed class CollectionOperation : RacingOperation
+internal sealed class CollectionOperation : RacingOperation, IUnsafeOperation
 {
     private readonly object _collection;
     private readonly CollectionType _type;
@@ -158,7 +171,7 @@ internal sealed class CollectionOperation : RacingOperation
         _method = method;
     }
 
-    public Type UsedType => _used.GetType();
+    private Type UsedType => _used.GetType();
 
     public string Method
     {
@@ -177,21 +190,17 @@ internal sealed class CollectionOperation : RacingOperation
     }
 
     /// <summary>Whether it also affects other elements, which depends on what the collection contains by now.</summary>
-    public bool ChangesCollection => _use == CollectionUse.Write ||
+    private bool ChangesCollection => _use == CollectionUse.Write ||
         (_use == CollectionUse.SetItem && !_type.IsList && !(_type.IsDictionary && ContainsKey()));
 
     public override bool IsRacing(Operation op) =>
         op is CollectionOperation other && other._collection == _collection &&
         (Type == MemoryOpType.MemoryWrite || other.Type == MemoryOpType.MemoryWrite);
 
-    /// <summary>
-    /// Whether the collection does not support both at the same time: the result can be one
-    /// that is not possible in any order.
-    /// </summary>
-    public bool ConflictsWith(CollectionOperation other)
+    public bool ConflictsWith(IUnsafeOperation operation)
     {
-        if (other._collection != _collection || _isThreadSafe || other._isThreadSafe ||
-            _use == CollectionUse.Peek || other._use == CollectionUse.Peek)
+        if (operation is not CollectionOperation other || other._collection != _collection ||
+            _isThreadSafe || other._isThreadSafe || _use == CollectionUse.Peek || other._use == CollectionUse.Peek)
         {
             return false;
         }
@@ -199,6 +208,13 @@ internal sealed class CollectionOperation : RacingOperation
         return _collection is Hashtable or BitArray
             ? ChangesCollection && other.ChangesCollection
             : ChangesCollection || other.ChangesCollection;
+    }
+
+    public string DescribeConflictWith(IUnsafeOperation operation)
+    {
+        // The other one can use an enumerator or a LINQ query, for example.
+        var type = (ChangesCollection ? this : (CollectionOperation)operation).UsedType;
+        return $"Two threads use the same {TypeNames.Of(type)} at the same time, although it is not thread-safe";
     }
 
     private bool ContainsKey()
@@ -243,7 +259,7 @@ public sealed class ObjectWaitOperation : RacingOperation
 }
 
 /// <summary>The thread is about to look at or to change something else that threads wait for, such as a task.</summary>
-internal sealed class ObjectOperation : RacingOperation
+internal class ObjectOperation : RacingOperation
 {
     public ObjectOperation(object obj, MemoryOpType type) : base(ObjectIds.Of(obj), type) { }
 
@@ -251,6 +267,29 @@ internal sealed class ObjectOperation : RacingOperation
         op is ObjectOperation other &&
         other.Resource == Resource &&
         (Type == MemoryOpType.MemoryWrite || other.Type == MemoryOpType.MemoryWrite);
+}
+
+/// <summary>The thread is about to read from a channel that relies on there being a single reader.</summary>
+internal sealed class SingleReaderOperation : ObjectOperation, IUnsafeOperation
+{
+    private readonly object _channel;
+    private readonly Type _reader;
+    private readonly string _method;
+
+    public SingleReaderOperation(object channel, MemoryOpType type, Type reader, string method) : base(channel, type)
+    {
+        _channel = channel;
+        _reader = reader;
+        _method = method;
+    }
+
+    public string Method => $"{TypeNames.Of(_reader)}.{_method}";
+
+    public bool ConflictsWith(IUnsafeOperation other) =>
+        other is SingleReaderOperation reader && reader._channel == _channel;
+
+    public string DescribeConflictWith(IUnsafeOperation other) =>
+        "Two threads read from the same channel at the same time, although it was created with SingleReader = true";
 }
 
 /// <summary>The thread is about to use wait handles, such as a mutex or an event.</summary>

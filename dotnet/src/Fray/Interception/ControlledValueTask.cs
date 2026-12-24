@@ -15,7 +15,7 @@ namespace Fray.Interception;
 /// <c>async Task</c> methods. Outside a Fray run the allocation-free fast
 /// path is untouched.
 /// </summary>
-[Replaces(typeof(AsyncValueTaskMethodBuilder), typeof(AsyncValueTaskMethodBuilder<>), typeof(ValueTask<>))]
+[Replaces(typeof(AsyncValueTaskMethodBuilder), typeof(AsyncValueTaskMethodBuilder<>), typeof(ValueTask), typeof(ValueTask<>))]
 public static class ControlledValueTask
 {
     // -----------------------------------------------------------------
@@ -161,7 +161,7 @@ public static class ControlledValueTask
         ?? throw new FrayInternalException("Controlled async ValueTask builder is not Task-backed.");
 
     // -----------------------------------------------------------------
-    // ValueTask<TResult> observation
+    // ValueTask, ValueTask<TResult>
     // -----------------------------------------------------------------
 
     public static TResult GetResult<TResult>(ref ValueTask<TResult> valueTask)
@@ -171,14 +171,43 @@ public static class ControlledValueTask
         {
             return valueTask.Result;
         }
-        if (ControlledAsync.GetValueTaskBacking(valueTask) is Task task)
+        switch (ControlledAsync.GetValueTaskBacking(valueTask))
         {
-            // Silent join: the real Result then surfaces the original
-            // exception (ValueTask semantics, no AggregateException).
-            ControlledTask.JoinSilently(runContext, task);
-            return valueTask.Result;
+            case Task task:
+                // Silent join: the real Result then surfaces the original
+                // exception (ValueTask semantics, no AggregateException).
+                ControlledTask.JoinSilently(runContext, task);
+                return valueTask.Result;
+            case IPendingValueTask:
+                return valueTask.Result; // Throws.
+            default:
+                throw new NotSupportedException(
+                    "Fray: cannot wait for a ValueTask that is not backed by a controlled Task.");
         }
-        throw new NotSupportedException(
-            "Fray: cannot wait for a ValueTask that is not backed by a controlled Task.");
     }
+
+    // The tasks that .NET creates for others complete on a thread under Fray's control.
+
+    public static Task AsTask(ref ValueTask valueTask)
+    {
+        var isControlled = IsPending(valueTask);
+        var task = valueTask.AsTask();
+        return isControlled ? ControlledTask.Track(task) : task;
+    }
+
+    public static Task<TResult> AsTask<TResult>(ref ValueTask<TResult> valueTask)
+    {
+        var isControlled = IsPending(valueTask);
+        var task = valueTask.AsTask();
+        return isControlled ? ControlledTask.Track(task) : task;
+    }
+
+    public static ValueTask Preserve(ref ValueTask valueTask) =>
+        IsPending(valueTask) ? new ValueTask(AsTask(ref valueTask)) : valueTask.Preserve();
+
+    public static ValueTask<TResult> Preserve<TResult>(ref ValueTask<TResult> valueTask) =>
+        IsPending(valueTask) ? new ValueTask<TResult>(AsTask(ref valueTask)) : valueTask.Preserve();
+
+    private static bool IsPending(object valueTask) =>
+        FrayRuntime.ControlledContext() != null && ControlledAsync.GetValueTaskBacking(valueTask) is IPendingValueTask;
 }

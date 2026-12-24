@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using System.Threading.Channels;
 using Fray.Interception;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
@@ -53,6 +54,7 @@ internal sealed class UncontrolledApiScanner
         [Tasks + "TaskFactory"] = "CancellationToken ContinuationOptions CreationOptions Scheduler",
         [Tasks + "ConcurrentExclusiveSchedulerPair"] = "ConcurrentScheduler ExclusiveScheduler",
         [Tasks + "TaskAsyncEnumerableExtensions"] = "ConfigureAwait WithCancellation",
+        [Threading + "Channels.Channel"] = "Reader Writer op_Implicit",
         ["System.Collections.Concurrent.BlockingCollection"] = "BoundedCapacity",
         ["System.IAsyncResult"] = "AsyncState CompletedSynchronously",
         ["System.Lazy"] = "ToString Metadata",
@@ -66,7 +68,8 @@ internal sealed class UncontrolledApiScanner
         [CompilerServices + "PoolingAsyncValueTaskMethodBuilder"] =
             "Create Start SetStateMachine SetResult SetException Task",
         [CompilerServices + "ConfiguredCancelableAsyncEnumerable"] =
-            "ConfigureAwait WithCancellation GetAsyncEnumerator Current DisposeAsync",
+            "ConfigureAwait WithCancellation GetAsyncEnumerator",
+        [CompilerServices + "ConfiguredCancelableAsyncEnumerable/Enumerator"] = "Current DisposeAsync",
     };
 
     /// <summary>Types without any member that matters.</summary>
@@ -79,7 +82,9 @@ internal sealed class UncontrolledApiScanner
         Tasks + "TaskScheduler",
         // Only used together with an API that is reported itself.
         Tasks + "ParallelOptions", Tasks + "ParallelLoopState", Tasks + "ParallelLoopResult",
-        Tasks + "Sources.ManualResetValueTaskSourceCore", Threading + "Channels.Channel",
+        Tasks + "Sources.ManualResetValueTaskSourceCore",
+        // Fray implements those of the channels that rewritten code creates.
+        Threading + "Channels.ChannelReader", Threading + "Channels.ChannelWriter",
         // Redirected as far as necessary.
         CompilerServices + "AsyncTaskMethodBuilder", CompilerServices + "AsyncValueTaskMethodBuilder",
         CompilerServices + "AsyncVoidMethodBuilder", CompilerServices + "ConfiguredAsyncDisposable",
@@ -98,8 +103,6 @@ internal sealed class UncontrolledApiScanner
         [Threading + "CancellationTokenRegistration"] = "Unregister",
         [Tasks + "Task"] = "IsCompleted IsCompletedSuccessfully IsFaulted IsCanceled Status Exception",
         [Tasks + "ValueTask"] = "IsCompleted IsCompletedSuccessfully IsFaulted IsCanceled",
-        [Threading + "Channels.ChannelReader"] = "TryRead TryPeek Count CanCount CanPeek",
-        [Threading + "Channels.ChannelWriter"] = "TryWrite Complete TryComplete",
         ["System.IAsyncResult"] = "IsCompleted",
         ["System.ComponentModel.BackgroundWorker"] = "CancellationPending IsBusy CancelAsync",
     };
@@ -222,6 +225,10 @@ internal sealed class UncontrolledApiScanner
             // Fray switches threads there, like at any other access to a field.
             return;
         }
+        if (target.Name == nameof(IAsyncEnumerator<int>.MoveNextAsync) && EnumeratesChannels(method))
+        {
+            return;
+        }
         var member = MemberName(target);
         if (!IsConcurrencyType(type) || !Matters(type, member, target))
         {
@@ -231,6 +238,18 @@ internal sealed class UncontrolledApiScanner
             ? UncontrolledApiKind.NoSchedulingPoint
             : UncontrolledApiKind.Unsupported;
         Report(kind, type, Signature(member, target), method, instruction);
+    }
+
+    /// <summary>
+    /// Whether all asynchronous streams that the method goes through are the items of
+    /// a channel. Fray provides these itself, unlike all others.
+    /// </summary>
+    private static bool EnumeratesChannels(MethodDefinition method)
+    {
+        int CallsOf(string name) => method.Body.Instructions
+            .Count(instruction => instruction.Operand is MethodReference target && target.Name == name);
+        return CallsOf(nameof(ChannelReader<int>.ReadAllAsync)) is > 0 and var streams &&
+            streams >= CallsOf(nameof(IAsyncEnumerable<int>.GetAsyncEnumerator));
     }
 
     private static bool IsConcurrencyType(string type) =>
