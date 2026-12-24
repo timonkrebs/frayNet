@@ -51,7 +51,8 @@ public class FrayFactAttribute : FactAttribute
     /// <summary>
     /// Do not fail when two threads use the same collection at the same time that is
     /// not thread-safe, such as a <c>List&lt;T&gt;</c>, and at least one of them changes
-    /// it.
+    /// it, nor when two threads read from a channel at the same time that was created for
+    /// a single reader.
     /// </summary>
     public bool AllowCollectionRaces { get; set; }
 

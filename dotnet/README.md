@@ -152,8 +152,8 @@ They appear as warnings of the build:
 
 | Warning | Meaning |
 | ------- | ------- |
-| `FRAY001` | Blocks for real or runs code on other threads, such as `Parallel`, `PeriodicTimer` or `BlockingCollection`. Tests that use it can hang, fail for no reason or miss bugs. |
-| `FRAY002` | Works, but Fray does not switch threads there, such as `ChannelReader.TryRead`. Bugs around it can be missed, and a loop that waits for a change can hang. |
+| `FRAY001` | Blocks for real or runs code on other threads, such as `PeriodicTimer`, `AsParallel` or an `async void` method. Tests that use it can hang, fail for no reason or miss bugs. |
+| `FRAY002` | Works, but Fray does not switch threads there, such as `Task.Status`. Bugs around it can be missed, and a loop that waits for a change can hang. |
 | `FRAY003` | One of your assemblies is used but has not been rewritten. This only happens if you name single assemblies instead of a directory. |
 
 To turn one off, add it to `NoWarn` in the test project. To let it fail the build,
@@ -248,6 +248,20 @@ scheduling points around memory accesses:
   become model operations as well, together with `WaitAny`, `WaitAll` and
   `SignalAndWait`. A mutex with a name is shared within the test, but not with
   other processes. Events and semaphores with a name are not supported
+- `CountdownEvent`, `Barrier` and `ReaderWriterLockSlim` become model operations, too.
+  That includes what hardly ever happens in reality: if more threads use a barrier than
+  it has participants, for example, one of them can fail
+- `BlockingCollection` and channels of every kind: a real one keeps the items, but
+  whoever waits for an item, or for room, does so in the model. That includes the
+  methods for several collections, like `TakeFromAny`, and loops over
+  `GetConsumingEnumerable` and `ReadAllAsync`. Async code that waits for a channel
+  always continues on another thread, even with `AllowSynchronousContinuations`
+- `Parallel.For`, `ForEach`, `Invoke`, `ForAsync` and `ForEachAsync` run on controlled
+  threads and distribute the iterations among them like .NET, also with
+  `Partitioner.Create`. In .NET, the number of threads depends on the machine. Fray
+  plans with two to four processors, chosen at random for every iteration of the test,
+  so that a test does the same everywhere. As in .NET, more threads join if the others
+  are waiting, unless `MaxDegreeOfParallelism` forbids it
 - `Lazy` and `LazyInitializer` create their values as in .NET, in every mode. A
   thread that needs a value while another one creates it waits in the model
 - reads and writes of fields, array elements and other shared memory get
@@ -277,8 +291,9 @@ deterministically.
 
 Waiting for a task that Fray does not control, or resuming through one, fails
 with a `NotSupportedException` instead of stalling the exploration. That concerns
-`async void`, custom awaiters, `IValueTaskSource`-backed ValueTasks, and tasks on the
-`TaskScheduler` of a library that was not rewritten, for example.
+`async void`, custom awaiters, a ValueTask with an `IValueTaskSource`, `await foreach`
+over anything but a channel, and tasks on the `TaskScheduler` of a library that was not
+rewritten, for example.
 The same goes for `WaitAny` and `WaitAll` with a handle that Fray does not control,
 such as `SemaphoreSlim.AvailableWaitHandle`, next to one that it does.
 
@@ -314,6 +329,9 @@ both of them are:
 Two threads use the same List<string> at the same time, although it is not thread-safe:
 one calls List<string>.Add, and the other one calls List<string>.GetEnumerator.
 ```
+
+The same goes for a channel that was created with `SingleReader = true`, if two threads
+can read from it at the same time.
 
 Fray does not complain about what works in .NET nevertheless:
 
@@ -375,8 +393,8 @@ Use the same version of all three.
 Intentionally not ported: `StampedLock` and `LockSupport.park/unpark` (JVM
 idioms with no BCL counterpart — .NET code uses reader-writer locks and
 events, which are covered), NIO/selector support, and the RMI/MCP/IDE
-integrations. `async void`, custom awaiters, and `IValueTaskSource`
-backings are rejected loudly under control.
+integrations. `async void`, custom awaiters, async iterators, and
+`IValueTaskSource` backings are rejected loudly under control.
 
 ## Building and testing
 
