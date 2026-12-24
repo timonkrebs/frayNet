@@ -209,6 +209,41 @@ public static class StepTargets
         };
     }
 
+    public static IEnumerable<(string, Action, Action, Action?)> OfTasks()
+    {
+        Runner<TaskCompletionSource<int>> source = With(() => new TaskCompletionSource<int>());
+        ValueTask NoResult(TaskCompletionSource<int> s) => new(s.Task);
+        ValueTask<int> Result(TaskCompletionSource<int> s) => new(s.Task);
+        foreach (var (name, looks) in new (string, Func<TaskCompletionSource<int>, bool>)[]
+        {
+            ("IsCompleted", s => s.Task.IsCompleted), ("Status", s => s.Task.Status == TaskStatus.RanToCompletion),
+            ("IsCompletedSuccessfully", s => s.Task.IsCompletedSuccessfully),
+            ("ValueTask.IsCompleted", s => NoResult(s).IsCompleted),
+            ("ValueTask.IsCompletedSuccessfully", s => NoResult(s).IsCompletedSuccessfully),
+            ("ValueTask<T>.IsCompleted", s => Result(s).IsCompleted),
+            ("ValueTask<T>.IsCompletedSuccessfully", s => Result(s).IsCompletedSuccessfully),
+        })
+        {
+            yield return Pair("SetResult, " + name, source, s => s.SetResult(1), looks);
+        }
+        foreach (var (name, looks) in new (string, Func<TaskCompletionSource<int>, bool>)[]
+        {
+            ("IsFaulted", s => s.Task.IsFaulted), ("Exception", s => s.Task.Exception != null),
+            ("ValueTask.IsFaulted", s => NoResult(s).IsFaulted), ("ValueTask<T>.IsFaulted", s => Result(s).IsFaulted),
+        })
+        {
+            yield return Pair("SetException, " + name, source, s => s.SetException(new TimeoutException()), looks);
+        }
+        foreach (var (name, looks) in new (string, Func<TaskCompletionSource<int>, bool>)[]
+        {
+            ("IsCanceled", s => s.Task.IsCanceled), ("ValueTask.IsCanceled", s => NoResult(s).IsCanceled),
+            ("ValueTask<T>.IsCanceled", s => Result(s).IsCanceled),
+        })
+        {
+            yield return Pair("SetCanceled, " + name, source, s => s.SetCanceled(), looks);
+        }
+    }
+
     public static IEnumerable<(string, Action, Action, Action?)> OfTimers()
     {
         Runner<System.Threading.Timer> plain = With(() => new System.Threading.Timer(_ => { }));
@@ -253,10 +288,13 @@ public static class StepTargets
             await Task.CompletedTask;
         }
 
+        Runner<ValueTaskSourceTargets.Promise> source = With(() => new ValueTaskSourceTargets.Promise(isAsynchronous: false));
         return new[]
         {
             Pair("MoveNextAsync, Current", With(() => Count().GetAsyncEnumerator()), e => _ = e.MoveNextAsync(),
                 e => e.Current == 1, isPolled: false),
+            Pair("SetResult, IsCompleted", source, s => s.Complete(1), s => s.Result.IsCompleted),
+            Pair("SetException, IsCompleted", source, s => s.Fail(new TimeoutException()), s => s.Result.IsCompleted),
 #if NET9_0_OR_GREATER
             // Only the first one gets the tasks.
             Pair("MoveNextAsync of WhenEach, another one", With(() =>

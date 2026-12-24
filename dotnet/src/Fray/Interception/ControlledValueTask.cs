@@ -211,4 +211,85 @@ public static class ControlledValueTask
         FrayRuntime.ControlledContext() != null &&
         ControlledAsync.GetValueTaskBacking(valueTask) is { } source and not Task &&
         ValueTaskSources.IsControlled(source);
+
+    // -----------------------------------------------------------------
+    // Looking at a ValueTask, see ControlledTask
+    // -----------------------------------------------------------------
+
+    public static bool GetIsCompleted(ref ValueTask valueTask)
+    {
+        BeforeLooking(valueTask);
+        return valueTask.IsCompleted;
+    }
+
+    public static bool GetIsCompleted<TResult>(ref ValueTask<TResult> valueTask)
+    {
+        BeforeLooking(valueTask);
+        return valueTask.IsCompleted;
+    }
+
+    public static bool GetIsCompletedSuccessfully(ref ValueTask valueTask)
+    {
+        BeforeLooking(valueTask);
+        return valueTask.IsCompletedSuccessfully;
+    }
+
+    public static bool GetIsCompletedSuccessfully<TResult>(ref ValueTask<TResult> valueTask)
+    {
+        BeforeLooking(valueTask);
+        return valueTask.IsCompletedSuccessfully;
+    }
+
+    public static bool GetIsFaulted(ref ValueTask valueTask)
+    {
+        BeforeLooking(valueTask);
+        return valueTask.IsFaulted;
+    }
+
+    public static bool GetIsFaulted<TResult>(ref ValueTask<TResult> valueTask)
+    {
+        BeforeLooking(valueTask);
+        return valueTask.IsFaulted;
+    }
+
+    public static bool GetIsCanceled(ref ValueTask valueTask)
+    {
+        BeforeLooking(valueTask);
+        return valueTask.IsCanceled;
+    }
+
+    public static bool GetIsCanceled<TResult>(ref ValueTask<TResult> valueTask)
+    {
+        BeforeLooking(valueTask);
+        return valueTask.IsCanceled;
+    }
+
+    private static void BeforeLooking(ValueTask valueTask)
+    {
+        if (!valueTask.IsCompleted)
+        {
+            BeforeLooking(valueTask, static valueTask => ((ValueTask)valueTask).IsCompleted);
+        }
+    }
+
+    private static void BeforeLooking<TResult>(ValueTask<TResult> valueTask)
+    {
+        if (!valueTask.IsCompleted)
+        {
+            BeforeLooking(valueTask, static valueTask => ((ValueTask<TResult>)valueTask).IsCompleted);
+        }
+    }
+
+    private static void BeforeLooking(object valueTask, Func<object, bool> isCompleted)
+    {
+        if (ControlledAsync.GetValueTaskBacking(valueTask) is Task task)
+        {
+            ControlledTask.BeforeLooking(task);
+        }
+        else if (IsPending(valueTask) && FrayRuntime.ControlledContext() is { } runContext)
+        {
+            runContext.BeforeObjectOperation(ControlledAsync.GetValueTaskBacking(valueTask)!, MemoryOpType.MemoryRead);
+            runContext.Polled(isCompleted(valueTask));
+        }
+    }
 }

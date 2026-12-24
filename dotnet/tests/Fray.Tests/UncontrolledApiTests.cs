@@ -38,10 +38,6 @@ public class UncontrolledApiTests : IClassFixture<RewrittenAssemblyFixture>
 #if NET11_0_OR_GREATER
             "NoSchedulingPoint System.Threading.Interlocked: Or(ref T, T)",
 #endif
-            "NoSchedulingPoint System.Threading.Tasks.Task: Exception, IsCanceled, IsCompletedSuccessfully, " +
-                "IsFaulted, Status",
-            "NoSchedulingPoint System.Threading.Tasks.ValueTask: IsCanceled, IsCompleted, IsCompletedSuccessfully, " +
-                "IsFaulted",
             "NoSchedulingPoint System.Threading.Thread: SpinWait",
         }, _fixture.Result.UncontrolledApis.Select(Describe));
     }

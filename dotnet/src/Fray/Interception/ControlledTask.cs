@@ -581,14 +581,53 @@ public static class ControlledTask
         }
     }
 
+    // -----------------------------------------------------------------
+    // Looking at a task
+    // -----------------------------------------------------------------
+
     public static bool GetIsCompleted(Task task)
     {
-        var runContext = FrayRuntime.ControlledContext();
-        if (runContext == null || !IsPending(task))
+        BeforeLooking(task);
+        return task.IsCompleted;
+    }
+
+    public static bool GetIsCompletedSuccessfully(Task task)
+    {
+        BeforeLooking(task);
+        return task.IsCompletedSuccessfully;
+    }
+
+    public static bool GetIsFaulted(Task task)
+    {
+        BeforeLooking(task);
+        return task.IsFaulted;
+    }
+
+    public static bool GetIsCanceled(Task task)
+    {
+        BeforeLooking(task);
+        return task.IsCanceled;
+    }
+
+    public static TaskStatus GetStatus(Task task)
+    {
+        BeforeLooking(task);
+        return task.Status;
+    }
+
+    public static AggregateException? GetException(Task task)
+    {
+        BeforeLooking(task);
+        return task.Exception;
+    }
+
+    /// <summary>A scheduling point unless the task has completed. Until then, a loop can look again and again.</summary>
+    internal static void BeforeLooking(Task task)
+    {
+        if (IsPending(task) && FrayRuntime.ControlledContext() is { } runContext)
         {
-            return task.IsCompleted;
+            runContext.BeforeObjectOperation(task, MemoryOpType.MemoryRead);
+            runContext.Polled(task.IsCompleted);
         }
-        runContext.BeforeObjectOperation(task, MemoryOpType.MemoryRead);
-        return runContext.Polled(task.IsCompleted);
     }
 }

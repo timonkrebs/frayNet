@@ -98,8 +98,6 @@ internal sealed class UncontrolledApiScanner
         [Threading + "CancellationToken"] =
             "IsCancellationRequested ThrowIfCancellationRequested Register UnsafeRegister",
         [Threading + "CancellationTokenRegistration"] = "Unregister",
-        [Tasks + "Task"] = "IsCompleted IsCompletedSuccessfully IsFaulted IsCanceled Status Exception",
-        [Tasks + "ValueTask"] = "IsCompleted IsCompletedSuccessfully IsFaulted IsCanceled",
         ["System.IAsyncResult"] = "IsCompleted",
         ["System.ComponentModel.BackgroundWorker"] = "CancellationPending IsBusy CancelAsync",
     };
