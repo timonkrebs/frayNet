@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Runtime.CompilerServices;
 
 namespace Fray.Interception;
@@ -24,6 +25,9 @@ public static class ControlledDisposable
                 break;
             case ReaderWriterLockSlim rwLock:
                 ControlledReaderWriterLockSlim.Dispose(rwLock);
+                break;
+            case Component component:
+                ControlledComponent.Dispose(component);
                 break;
             default:
                 disposable.Dispose();

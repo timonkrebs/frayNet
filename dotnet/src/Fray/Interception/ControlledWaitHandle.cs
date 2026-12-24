@@ -93,7 +93,7 @@ public static class ControlledWaitHandle
         }
         if (models.Length < waitHandles.Length)
         {
-            throw new NotSupportedException(
+            throw UncontrolledCode.Reject(
                 "Fray: cannot wait for handles that rewritten code has created together with others, " +
                 "such as SemaphoreSlim.AvailableWaitHandle.");
         }

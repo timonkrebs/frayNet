@@ -213,6 +213,7 @@ public static class StepTargets
     {
         Runner<System.Threading.Timer> plain = With(() => new System.Threading.Timer(_ => { }));
         Runner<PeriodicTimer> periodic = With(() => new PeriodicTimer(Timeout.InfiniteTimeSpan));
+        Runner<System.Timers.Timer> events = With(() => new System.Timers.Timer(60_000));
         bool IsTaken(PeriodicTimer timer) => Fails<InvalidOperationException>(() => timer.WaitForNextTickAsync());
         return new[]
         {
@@ -222,6 +223,22 @@ public static class StepTargets
             // Only the first one is allowed to wait.
             Pair("WaitForNextTickAsync, itself", periodic, t => IsTaken(t), IsTaken, isPolled: false),
             Pair("Period, itself", periodic, t => t.Period = TimeSpan.FromDays(1), t => t.Period.TotalDays == 1),
+            Pair("Start, Enabled", events, t => t.Start(), t => t.Enabled),
+            Pair("Enabled, itself", events, t => t.Enabled = true, t => t.Enabled),
+            Pair("Stop, Enabled", events, t => t.Stop(), t => !t.Enabled, prepare: t => t.Start()),
+            Pair("Close, Enabled", events, t => t.Close(), t => !t.Enabled, prepare: t => t.Start()),
+            Pair("BeginInit, Enabled", events, t => t.BeginInit(), t => !t.Enabled, prepare: t => t.Start()),
+            Pair("EndInit, Enabled", events, t => t.EndInit(), t => t.Enabled, prepare: t =>
+            {
+                t.BeginInit();
+                t.Start();
+            }),
+            Pair("Interval, itself", events, t => t.Interval = 70_000, t => t.Interval == 70_000),
+            Pair("AutoReset, itself", events, t => t.AutoReset = false, t => !t.AutoReset),
+            Pair("Dispose, Start", events, t => t.Dispose(), t => Fails<ObjectDisposedException>(() => t.Start()),
+                isPolled: false),
+            Pair("the end of using, Start", events, t => ((IDisposable)t).Dispose(),
+                t => Fails<ObjectDisposedException>(() => t.Start()), isPolled: false),
         };
     }
 

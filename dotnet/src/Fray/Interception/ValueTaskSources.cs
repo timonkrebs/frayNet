@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Threading.Tasks.Sources;
+using Fray.Core;
 using Fray.Core.Contexts;
 
 namespace Fray.Interception;
@@ -43,7 +44,7 @@ internal static class ValueTaskSources
     public static NotSupportedException NotControlled(object awaited)
     {
         var type = awaited as Type ?? awaited.GetType();
-        return new NotSupportedException(
+        return UncontrolledCode.Reject(
             $"Fray: cannot wait for a {type}. Threads that Fray does not control may complete it, " +
             $"because the assembly {type.Assembly.GetName().Name} was not rewritten.");
     }

@@ -186,7 +186,7 @@ public static class ControlledTask
     {
         if (!TryFind(task, out var entry) && !task.IsCompleted)
         {
-            throw new NotSupportedException(
+            throw UncontrolledCode.Reject(
                 "Fray: cannot wait for a Task that was not created through a controlled API " +
                 "(Task.Run/Task.Delay/TaskCompletionSource/async methods in rewritten code). " +
                 "If a library has returned it, it may help to rewrite that library as well, " +

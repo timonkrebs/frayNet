@@ -58,8 +58,7 @@ internal sealed class UncontrolledApiScanner
         ["System.Lazy"] = "ToString Metadata",
         ["System.TimeProvider"] =
             "System GetUtcNow GetLocalNow GetTimestamp TimestampFrequency LocalTimeZone GetElapsedTime",
-        ["System.Timers.Timer"] =
-            "AutoReset Interval Elapsed Site SynchronizingObject BeginInit EndInit Close Stop",
+        ["System.Timers.Timer"] = "Site SynchronizingObject",
         ["System.ComponentModel.BackgroundWorker"] =
             "DoWork ProgressChanged RunWorkerCompleted WorkerReportsProgress WorkerSupportsCancellation",
         [CompilerServices + "PoolingAsyncValueTaskMethodBuilder"] =

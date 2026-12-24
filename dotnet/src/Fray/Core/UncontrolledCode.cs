@@ -18,6 +18,7 @@ internal sealed class UncontrolledCode
     private readonly bool _allowThreads;
     private readonly ConcurrentDictionary<Thread, string> _threads = new();
     private readonly ConcurrentDictionary<string, bool> _apis = new();
+    private volatile string? _rejection;
 
     /// <param name="allowThreads">Whether it does not matter what other threads do.</param>
     public UncontrolledCode(bool allowThreads) => _allowThreads = allowThreads;
@@ -35,6 +36,20 @@ internal sealed class UncontrolledCode
 
     /// <summary>The test is about to use an API that Fray does not support.</summary>
     public static void OnUse(string api) => Watcher.Value?._apis.TryAdd(api, true);
+
+    /// <summary>
+    /// Returns the exception to throw if the test asks for something that Fray cannot do. In
+    /// case somebody swallows it, as .NET does in a <see cref="System.Timers.Timer"/>, it is
+    /// noted down for the report.
+    /// </summary>
+    public static NotSupportedException Reject(string message)
+    {
+        if (Watcher.Value is { } watcher)
+        {
+            watcher._rejection ??= message;
+        }
+        return new NotSupportedException(message);
+    }
 
     /// <summary>
     /// Runs <paramref name="signal"/>, which wakes other threads for real. The
@@ -65,6 +80,12 @@ internal sealed class UncontrolledCode
                 thread.IsThreadPoolThread ? "thread pool" : thread.Name == null ? "unnamed" : $"'{thread.Name}'");
         }
     }
+
+    /// <summary>What may have led to the problem in the report. Empty if there was nothing.</summary>
+    public string Explain(string? report) =>
+        (_rejection is { } rejection && report?.Contains(rejection) != true
+            ? $"This exception was thrown, but somebody has caught it: {rejection}\n"
+            : "") + this;
 
     /// <summary>Empty if there was nothing.</summary>
     public override string ToString()

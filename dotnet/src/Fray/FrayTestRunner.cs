@@ -241,7 +241,7 @@ public static class FrayTestRunner
                 var hang = new FrayInternalException(
                     $"Iteration {iteration} did not finish within {config.IterationTimeoutMs}ms. " +
                     "This usually means a controlled thread blocked outside of Fray's primitives.\n" +
-                    uncontrolled + (uncontrolled.HasThreads ? "" : UncontrolledCode.RewritingHint()));
+                    uncontrolled.Explain(null) + (uncontrolled.HasThreads ? "" : UncontrolledCode.RewritingHint()));
                 // Prefer a bug the engine already found over the watchdog error.
                 bugFound = context.BugFound ?? hang;
                 errorReport = (context.ErrorReport ?? "") + hang.Message + DumpThreads(context);
@@ -267,7 +267,7 @@ public static class FrayTestRunner
                 {
                     bugFound = context.BugFound;
                     errorReport = context.ErrorReport;
-                    if (uncontrolled.ToString() is { Length: > 0 } explanation)
+                    if (uncontrolled.Explain(errorReport) is { Length: > 0 } explanation)
                     {
                         errorReport = $"This may be a false alarm. {explanation}{errorReport}";
                     }
