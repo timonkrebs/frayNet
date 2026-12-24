@@ -257,6 +257,14 @@ public static class StepTargets
         {
             Pair("MoveNextAsync, Current", With(() => Count().GetAsyncEnumerator()), e => _ = e.MoveNextAsync(),
                 e => e.Current == 1, isPolled: false),
+#if NET9_0_OR_GREATER
+            // Only the first one gets the tasks.
+            Pair("MoveNextAsync of WhenEach, another one", With(() =>
+            {
+                var tasks = Task.WhenEach(Task.CompletedTask);
+                return (First: tasks.GetAsyncEnumerator(), Second: tasks.GetAsyncEnumerator());
+            }), s => _ = s.First.MoveNextAsync(), s => !s.Second.MoveNextAsync().Result, isPolled: false),
+#endif
         };
     }
 

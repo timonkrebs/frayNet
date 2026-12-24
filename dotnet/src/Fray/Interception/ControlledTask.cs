@@ -150,12 +150,26 @@ public static class ControlledTask
 
     /// <summary>
     /// For what .NET itself does when a task has completed. The thread that completes
-    /// it does so, unless the task does not want that.
+    /// it does so, unless the task does not want that. Until then, others can already see
+    /// that the task has completed.
     /// </summary>
-    internal static void OnCompletion(Task task, Action reaction)
+    /// <param name="changed">What the reaction changes.</param>
+    internal static void OnCompletion(Task task, object changed, Action reaction)
     {
         RequireControlled(task);
-        task.ContinueWith(_ => reaction(), CancellationToken.None,
+        void React()
+        {
+            try
+            {
+                FrayRuntime.ControlledContext()?.BeforeObjectOperation(changed, MemoryOpType.MemoryWrite);
+            }
+            catch (TargetTerminateException)
+            {
+                return; // The thread notices it again after the completion.
+            }
+            reaction();
+        }
+        task.ContinueWith(_ => React(), CancellationToken.None,
             TaskContinuationOptions.ExecuteSynchronously | TaskContinuationOptions.HideScheduler,
             task.CreationOptions.HasFlag(TaskCreationOptions.RunContinuationsAsynchronously)
                 ? CarrierScheduler.ForContinuations

@@ -5,8 +5,8 @@ using Fray.Core.Operations;
 namespace Fray.Interception;
 
 /// <summary>
-/// Replacements for the methods of <see cref="Task"/> that make one task out of many,
-/// used by the IL rewriter.
+/// Replacements for the methods of <see cref="Task"/> that wait for many tasks, used by
+/// the IL rewriter.
 /// </summary>
 [Replaces(typeof(Task))]
 public static class ControlledTaskCombinators
@@ -103,8 +103,34 @@ public static class ControlledTaskCombinators
         var first = new TaskCompletionSource<TTask>();
         foreach (var task in tasks)
         {
-            ControlledTask.OnCompletion(task, () => first.TrySetResult(task));
+            ControlledTask.OnCompletion(task, first.Task, () => first.TrySetResult(task));
         }
         return ControlledTask.Track(first.Task);
     }
+
+#if NET9_0_OR_GREATER
+    // -----------------------------------------------------------------
+    // WhenEach
+    // -----------------------------------------------------------------
+
+    public static IAsyncEnumerable<Task> WhenEach(params Task[] tasks) => InOrder(tasks) ?? Task.WhenEach(tasks);
+
+    public static IAsyncEnumerable<Task> WhenEach(ReadOnlySpan<Task> tasks) => WhenEach(tasks.ToArray());
+
+    public static IAsyncEnumerable<Task> WhenEach(IEnumerable<Task> tasks) => InOrder(tasks) ?? Task.WhenEach(tasks);
+
+    public static IAsyncEnumerable<Task<TResult>> WhenEach<TResult>(params Task<TResult>[] tasks) =>
+        InOrder(tasks) ?? Task.WhenEach(tasks);
+
+    public static IAsyncEnumerable<Task<TResult>> WhenEach<TResult>(ReadOnlySpan<Task<TResult>> tasks) =>
+        WhenEach(tasks.ToArray());
+
+    public static IAsyncEnumerable<Task<TResult>> WhenEach<TResult>(IEnumerable<Task<TResult>> tasks) =>
+        InOrder(tasks) ?? Task.WhenEach(tasks);
+
+    private static TasksInOrder<TTask>? InOrder<TTask>(IEnumerable<TTask> tasks) where TTask : Task =>
+        FrayRuntime.ControlledContext() is { } runContext && tasks != null
+            ? new TasksInOrder<TTask>(runContext, tasks)
+            : null;
+#endif
 }
