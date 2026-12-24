@@ -38,7 +38,7 @@ internal sealed class UncontrolledApiScanner
         [Threading + "CancellationTokenSource"] = "Token",
         [Threading + "CancellationTokenRegistration"] = "Token Equals GetHashCode op_Equality op_Inequality",
         [Threading + "SynchronizationContext"] =
-            "Current SetSynchronizationContext CreateCopy OperationStarted OperationCompleted " +
+            "Current SetSynchronizationContext CreateCopy OperationStarted OperationCompleted Send " +
             "IsWaitNotificationRequired SetWaitNotificationRequired",
         [Threading + "WaitHandle"] = "Handle SafeWaitHandle",
         [Threading + "ManualResetEventSlim"] = "SpinCount",
@@ -213,13 +213,6 @@ internal sealed class UncontrolledApiScanner
             }
             return;
         }
-        if (instruction.OpCode.Code == Code.Call && target.Name == nameof(TimeProvider.CreateTimer) &&
-            type == typeof(TimeProvider).FullName)
-        {
-            // Only a derived class calls it directly. Fray controls all other calls.
-            Report(UncontrolledApiKind.Unsupported, type, "base." + target.Name, method, instruction);
-            return;
-        }
         if (instruction.OpCode.Code == Code.Call && MemoryInstrumenter.IsVolatileAccess(target))
         {
             // Fray switches threads there, like at any other access to a field.
@@ -295,12 +288,6 @@ internal sealed class UncontrolledApiScanner
     {
         if (target is not GenericInstanceMethod { Name: "AwaitOnCompleted" or "AwaitUnsafeOnCompleted" } suspension)
         {
-            return;
-        }
-        if (suspension.Parameters[0].ParameterType.FullName.Contains("AsyncVoidMethodBuilder"))
-        {
-            Report(UncontrolledApiKind.Unsupported, "await in an async void method", DisplayName(method), method,
-                instruction);
             return;
         }
         var awaited = WithoutArity(suspension.GenericArguments[^2].GetElementType().FullName);

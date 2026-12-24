@@ -2,8 +2,7 @@ namespace Fray.TargetCode;
 
 /// <summary>
 /// Plain code using <see cref="SemaphoreSlim"/> and
-/// <see cref="ManualResetEventSlim"/> (no Fray reference), plus an
-/// <c>async void</c> usage that Fray must reject loudly.
+/// <see cref="ManualResetEventSlim"/> (no Fray reference).
 /// </summary>
 public static class SlimTargets
 {
@@ -105,16 +104,6 @@ public static class SlimTargets
             throw new InvalidOperationException("Observed the event before the write.");
         }
         producer.Join();
-    }
-
-    public static void AsyncVoidUsage()
-    {
-        async void FireAndForget()
-        {
-            await Task.Delay(1);
-        }
-
-        FireAndForget();
     }
 
     /// <summary>Passes controlled methods on as delegates instead of calling them.</summary>

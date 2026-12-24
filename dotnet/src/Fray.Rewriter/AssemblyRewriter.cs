@@ -245,15 +245,15 @@ public static class AssemblyRewriter
                 }
                 continue;
             }
-            if (code is Code.Call or Code.Ldftn && target.Name is ".ctor" or nameof(WaitHandle.WaitOne)
-                or nameof(TimeProvider.CreateTimer))
+            var isVirtualCall = code is Code.Callvirt or Code.Ldvirtftn;
+            if (!isVirtualCall && code != Code.Newobj && target.Name is ".ctor" or nameof(WaitHandle.WaitOne))
             {
                 // A derived class uses its base class: that creates no object,
                 // and base.WaitOne() has to stay the real one, or the
                 // replacement would call the override again.
                 continue;
             }
-            var redirection = redirections.Find(target, module);
+            var redirection = redirections.Find(target, module, isVirtualCall);
             if (redirection == null)
             {
                 continue;

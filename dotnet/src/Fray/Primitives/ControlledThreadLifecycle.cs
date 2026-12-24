@@ -32,10 +32,7 @@ internal static class ControlledThreadLifecycle
         }
         catch (Exception e)
         {
-            if (!runContext.Config.IgnoreUnhandledExceptions)
-            {
-                runContext.ReportUnhandled(e);
-            }
+            ReportUnhandled(runContext, e);
         }
         finally
         {
@@ -53,6 +50,15 @@ internal static class ControlledThreadLifecycle
             waitForItsTurn();
             body();
         }, completed);
+
+    /// <summary>For an exception that nobody catches on a thread. In .NET, it ends the process.</summary>
+    internal static void ReportUnhandled(RunContext runContext, Exception exception)
+    {
+        if (!runContext.Config.IgnoreUnhandledExceptions)
+        {
+            runContext.ReportUnhandled(exception);
+        }
+    }
 
     /// <summary>Lets the threads continue that wait in <see cref="Join"/>.</summary>
     internal static void Complete(RunContext runContext, object thread, Action markCompleted)

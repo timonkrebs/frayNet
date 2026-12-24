@@ -151,9 +151,8 @@ public static class ControlledAsync
     }
 
     // -----------------------------------------------------------------
-    // AsyncVoidMethodBuilder: async void cannot be controlled (there is no
-    // task to join), so suspending under Fray fails loudly instead of
-    // resuming on an uncontrolled thread-pool thread.
+    // AsyncVoidMethodBuilder (async void methods): nobody can wait for them.
+    // At most, the SynchronizationContext of their caller learns how they end.
     // -----------------------------------------------------------------
 
     public static void AwaitUnsafeOnCompleted<TAwaiter, TStateMachine>(
@@ -161,12 +160,14 @@ public static class ControlledAsync
         where TAwaiter : ICriticalNotifyCompletion
         where TStateMachine : IAsyncStateMachine
     {
-        if (FrayRuntime.ControlledContext() == null)
+        if (FrayRuntime.ControlledContext() is { } runContext)
+        {
+            Suspend(runContext, ref awaiter, stateMachine);
+        }
+        else
         {
             builder.AwaitUnsafeOnCompleted(ref awaiter, ref stateMachine);
-            return;
         }
-        throw AsyncVoidNotSupported();
     }
 
     public static void AwaitOnCompleted<TAwaiter, TStateMachine>(
@@ -174,17 +175,27 @@ public static class ControlledAsync
         where TAwaiter : INotifyCompletion
         where TStateMachine : IAsyncStateMachine
     {
-        if (FrayRuntime.ControlledContext() == null)
+        if (FrayRuntime.ControlledContext() is { } runContext)
+        {
+            Suspend(runContext, ref awaiter, stateMachine);
+        }
+        else
         {
             builder.AwaitOnCompleted(ref awaiter, ref stateMachine);
-            return;
         }
-        throw AsyncVoidNotSupported();
     }
 
-    private static NotSupportedException AsyncVoidNotSupported() => new(
-        "Fray: async void methods cannot be controlled (their continuations have no " +
-        "task to join). Use async Task instead.");
+    public static void SetResult(ref AsyncVoidMethodBuilder builder)
+    {
+        if (FrayRuntime.ControlledContext() is { } runContext)
+        {
+            NotifyOfCompletion(runContext, ContextOf(ref builder));
+        }
+        else
+        {
+            builder.SetResult();
+        }
+    }
 
     public static void SetException(ref AsyncVoidMethodBuilder builder, Exception exception)
     {
@@ -194,16 +205,44 @@ public static class ControlledAsync
             // could go on forever, for example in a loop that raises an event.
             ExceptionDispatchInfo.Throw(exception);
         }
-        var runContext = FrayRuntime.ControlledContext();
-        if (runContext == null)
+        if (FrayRuntime.ControlledContext() is not { } runContext)
         {
             builder.SetException(exception);
             return;
         }
-        // The real SetException rethrows on the thread pool and kills the
-        // process; under control the exception is the finding itself.
-        runContext.ReportUnhandled(exception);
+        var context = ContextOf(ref builder);
+        if (context == null)
+        {
+            ControlledThreadLifecycle.ReportUnhandled(runContext, exception);
+            return;
+        }
+        var failure = ExceptionDispatchInfo.Capture(exception);
+        try
+        {
+            ControlledSynchronizationContext.Post(context, _ => failure.Throw(), null);
+        }
+        catch (Exception e) when (e is not TargetTerminateException)
+        {
+            ControlledThreadLifecycle.ReportUnhandled(runContext, new AggregateException(exception, e));
+        }
+        NotifyOfCompletion(runContext, context);
     }
+
+    private static void NotifyOfCompletion(RunContext runContext, SynchronizationContext? context)
+    {
+        try
+        {
+            context?.OperationCompleted();
+        }
+        catch (Exception e) when (e is not TargetTerminateException)
+        {
+            // .NET throws it on the thread pool, which ends the process.
+            ControlledThreadLifecycle.ReportUnhandled(runContext, e);
+        }
+    }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_synchronizationContext")]
+    private static extern ref SynchronizationContext? ContextOf(ref AsyncVoidMethodBuilder builder);
 
     // -----------------------------------------------------------------
     // Suspension: continuation carriers
@@ -224,7 +263,7 @@ public static class ControlledAsync
             catch (InvalidOperationException e)
             {
                 // In .NET this ends the process: the method cannot go on.
-                runContext.ReportUnhandled(e);
+                ControlledThreadLifecycle.ReportUnhandled(runContext, e);
                 return;
             }
         }
@@ -274,7 +313,7 @@ public static class ControlledAsync
             return () =>
             {
                 var executionContext = ExecutionContext.Capture();
-                context.Post(_ =>
+                ControlledSynchronizationContext.Post(context, _ =>
                 {
                     if (executionContext == null)
                     {

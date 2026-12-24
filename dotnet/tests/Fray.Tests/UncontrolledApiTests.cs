@@ -39,11 +39,8 @@ public class UncontrolledApiTests : IClassFixture<RewrittenAssemblyFixture>
             "Unsupported System.Threading.Tasks.TaskFactory: ContinueWhenAll",
             "Unsupported System.Threading.ThreadPool: RegisterWaitForSingleObject, UnsafeRegisterWaitForSingleObject",
             "Unsupported System.Threading.WaitHandle: SafeWaitHandle, WaitOne()",
-            "Unsupported System.TimeProvider: base.CreateTimer",
             "Unsupported [MethodImpl(MethodImplOptions.Synchronized)]: UncontrolledTargets.LocksTheType",
             "Unsupported await in an async iterator: UncontrolledTargets.Iterator",
-            "Unsupported await in an async void method: HardeningTargets.EventHandlingThreadOutlivesTheTest, " +
-                "SlimTargets.AsyncVoidUsage",
             "Unsupported class derived from System.Threading.EventWaitHandle: CountingEvent",
             "NoSchedulingPoint System.Threading.CancellationToken: ThrowIfCancellationRequested()",
 #if NET11_0_OR_GREATER

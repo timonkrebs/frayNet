@@ -472,17 +472,6 @@ public class RewriterTests : IClassFixture<RewrittenAssemblyFixture>
     }
 
     [Fact]
-    public void AsyncVoidSuspensionIsRejectedLoudly()
-    {
-        var result = FrayTestRunner.Run(Target("Fray.TargetCode.SlimTargets", "AsyncVoidUsage"),
-            new FrayConfiguration { Iterations = 5, Seed = 1 });
-
-        Assert.NotNull(result.BugFound);
-        Assert.IsType<NotSupportedException>(result.BugFound);
-        Assert.Contains("async void", result.BugFound!.Message);
-    }
-
-    [Fact]
     public void ExceptionUnwindingThroughPlainLockReleasesIt()
     {
         var result = FrayTestRunner.Run(Target("Fray.TargetCode.HardeningTargets", "ExceptionInsideLockReleasesIt"),

@@ -15,6 +15,13 @@ public static class TimerTargets
         public override DateTimeOffset GetUtcNow() => base.GetUtcNow().AddDays(1);
     }
 
+    /// <summary>Its own timers are those of the system in the end.</summary>
+    private sealed class SlowTime : TimeProvider
+    {
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
+            base.CreateTimer(callback, state, 2 * dueTime, period);
+    }
+
     // -----------------------------------------------------------------
     // Ticks
     // -----------------------------------------------------------------
@@ -31,6 +38,7 @@ public static class TimerTargets
             (callback, state) => new Timer(callback, state, Soon / 2, Soon / 2),
             (callback, state) => TimeProvider.System.CreateTimer(callback, state, Soon, Forever),
             (callback, state) => new Tomorrow().CreateTimer(callback, state, Soon, Forever),
+            (callback, state) => new SlowTime().CreateTimer(callback, state, Soon, Forever),
         })
         {
             TicksOnce(callback => start(callback, "state"), "state");
@@ -219,12 +227,14 @@ public static class TimerTargets
     /// <summary>Whatever takes a clock starts its timers.</summary>
     public static void TheClockOfATimeoutCanBeAnother()
     {
-        var clock = new Tomorrow();
-        var never = new TaskCompletionSource().Task;
-        Task.Delay(Soon, clock).Wait();
-        Throws<TimeoutException>(() => never.WaitAsync(Soon, clock).GetAwaiter().GetResult());
-        using var source = new CancellationTokenSource(Soon, clock);
-        Throws<OperationCanceledException>(() => never.Wait(source.Token));
+        foreach (var clock in new TimeProvider[] { new Tomorrow(), new SlowTime() })
+        {
+            var never = new TaskCompletionSource().Task;
+            Task.Delay(Soon, clock).Wait();
+            Throws<TimeoutException>(() => never.WaitAsync(Soon, clock).GetAwaiter().GetResult());
+            using var source = new CancellationTokenSource(Soon, clock);
+            Throws<OperationCanceledException>(() => never.Wait(source.Token));
+        }
     }
 
     public static void ActiveTimersAreCounted()
@@ -270,6 +280,7 @@ public static class TimerTargets
         {
             (() => _ = new Timer(null!), "callback"), (() => _ = new Timer(null!, null, 0, 0), "callback"),
             (() => TimeProvider.System.CreateTimer(null!, null, bad, Forever), "callback"),
+            (() => new SlowTime().CreateTimer(null!, null, bad, Forever), "callback"),
             (() => timer.Dispose(null!), "notifyObject"),
         })
         {

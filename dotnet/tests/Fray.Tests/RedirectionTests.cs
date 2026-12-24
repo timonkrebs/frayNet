@@ -54,6 +54,11 @@ public sealed class RedirectionTests : IDisposable
                     }
                     il.Emit(member.IsConstructor ? OpCodes.Newobj :
                         member.IsStatic || type.IsValueType ? OpCodes.Call : OpCodes.Callvirt, reference);
+                    if (member.IsVirtual)
+                    {
+                        // As in base.Method().
+                        il.Emit(OpCodes.Call, reference);
+                    }
                 }
             }
         });

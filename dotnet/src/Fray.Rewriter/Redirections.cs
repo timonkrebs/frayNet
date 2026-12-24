@@ -74,15 +74,21 @@ internal sealed class Redirections : IDisposable
     public Guid Id => _fray.MainModule.Mvid;
 
     /// <summary>What <paramref name="target"/> has to be replaced with in <paramref name="module"/>, if anything.</summary>
-    public MethodReference? Find(MethodReference target, ModuleDefinition module)
+    /// <param name="isVirtualCall">
+    /// Whether an override of the method would be called. A derived class calls the method
+    /// of its base class like one that has no overrides.
+    /// </param>
+    public MethodReference? Find(MethodReference target, ModuleDefinition module, bool isVirtualCall)
     {
         // The module may declare such a type itself, to have it on older versions of .NET, too.
-        if (!_replacedTypes.Contains(NameOf(target.DeclaringType)) || target.DeclaringType.Scope == module ||
-            !_replacements.TryGetValue(KeyOf(target), out var replacement))
+        if (!_replacedTypes.Contains(NameOf(target.DeclaringType)) || target.DeclaringType.Scope == module)
         {
             return null;
         }
-        return Refer(replacement, target, module);
+        return (!isVirtualCall && _replacements.TryGetValue(KeyOf(target, prefix: "Base"), out var replacement)) ||
+            _replacements.TryGetValue(KeyOf(target), out replacement)
+                ? Refer(replacement, target, module)
+                : null;
     }
 
     /// <summary>
@@ -135,12 +141,15 @@ internal sealed class Redirections : IDisposable
     private RewriteException DoesNotFit() => new(
         $"{_fray.MainModule.FileName} does not fit this version of fray-rewrite. Use the same version of all Fray packages.");
 
+    private static readonly string[] Accessors = { "get", "set", "add", "remove" };
+
     // A key consists of the declaring type and the signature of the replacement:
     // Namespace.Type`1::Name(Namespace.Type`1<!!0>,System.Func`2<!!0,!!1>)
 
-    private static string KeyOf(MethodReference method) => KeyOf(method.GetElementMethod(), method.DeclaringType);
+    private static string KeyOf(MethodReference method, string prefix = "") =>
+        KeyOf(method.GetElementMethod(), method.DeclaringType, prefix);
 
-    private static string KeyOf(MethodReference method, TypeReference type)
+    private static string KeyOf(MethodReference method, TypeReference type, string prefix = "")
     {
         var typeArguments = (type as GenericInstanceType)?.GenericArguments.Count ?? type.GenericParameters.Count;
         var parameters = method.Parameters.Select(p => Describe(p.ParameterType, typeArguments));
@@ -155,11 +164,11 @@ internal sealed class Redirections : IDisposable
             parameters = parameters.Prepend(typeArguments == 0 ? instance
                 : $"{instance}<{string.Join(",", Enumerable.Range(0, typeArguments).Select(i => $"!!{i}"))}>");
         }
-        if (name.StartsWith("get_", StringComparison.Ordinal))
+        foreach (var accessor in Accessors.Where(accessor => name.StartsWith(accessor + "_", StringComparison.Ordinal)))
         {
-            name = "Get" + name["get_".Length..];
+            name = char.ToUpperInvariant(accessor[0]) + name[1..accessor.Length] + name[(accessor.Length + 1)..];
         }
-        return Key(NameOf(type), name, parameters);
+        return Key(NameOf(type), prefix + name, parameters);
     }
 
     /// <summary>The key of the .NET method that <paramref name="replacement"/> stands in for.</summary>

@@ -274,12 +274,15 @@ public static class ControlledTimer
 public static class ControlledTimeProvider
 {
     public static ITimer CreateTimer(TimeProvider timeProvider, TimerCallback callback, object? state,
+        TimeSpan dueTime, TimeSpan period) =>
+        IsSystem(timeProvider)
+            ? BaseCreateTimer(timeProvider, callback, state, dueTime, period)
+            : timeProvider.CreateTimer(callback, state, dueTime, period);
+
+    /// <summary>For <c>base.CreateTimer()</c>. It is a timer of the system, as in .NET.</summary>
+    public static ITimer BaseCreateTimer(TimeProvider timeProvider, TimerCallback callback, object? state,
         TimeSpan dueTime, TimeSpan period)
     {
-        if (!IsSystem(timeProvider))
-        {
-            return timeProvider.CreateTimer(callback, state, dueTime, period);
-        }
         ArgumentNullException.ThrowIfNull(callback);
         return ControlledTimer.Create(callback, state, dueTime, period);
     }
