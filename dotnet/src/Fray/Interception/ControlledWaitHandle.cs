@@ -33,6 +33,38 @@ public static class ControlledWaitHandle
         return waitHandle;
     }
 
+    /// <summary>The events that other objects offer in order to wait for them, by object.</summary>
+    private static readonly ConditionalWeakTable<object, WaitHandle> EventsOfOthers = new();
+
+    /// <summary>Makes Fray model an event that <paramref name="owner"/> sets. Returns false if it already does.</summary>
+    internal static bool RegisterEventOf(object owner, WaitHandle eventHandle, Func<bool> isSet)
+    {
+        if (!EventsOfOthers.TryAdd(owner, eventHandle))
+        {
+            return false;
+        }
+        Register(eventHandle, _ => new EventHandleContext(eventHandle, autoReset: false, isSet()));
+        return true;
+    }
+
+    /// <summary>To be called when <paramref name="owner"/> may have set or reset its event, if there is one.</summary>
+    internal static void UpdateEventOf(RunContext runContext, object owner, bool isSet)
+    {
+        if (!EventsOfOthers.TryGetValue(owner, out var eventHandle) ||
+            GetModel(runContext, eventHandle) is not EventHandleContext model)
+        {
+            return;
+        }
+        if (isSet)
+        {
+            model.Set();
+        }
+        else
+        {
+            model.Reset();
+        }
+    }
+
     /// <summary>Null if Fray does not model the handle.</summary>
     internal static WaitHandleContext? GetModel(RunContext runContext, WaitHandle waitHandle) =>
         Registrations.TryGetValue(waitHandle, out var registration) &&

@@ -25,9 +25,12 @@ internal static class Check
     }
 
     /// <summary>Lets two threads do the same at the same time.</summary>
-    public static void Both(Action action)
+    public static void Both(Action action) => Run(() => action(), () => action());
+
+    /// <summary>Lets one thread per argument run at the same time and waits for them.</summary>
+    public static void Run(params ThreadStart[] bodies)
     {
-        var threads = new[] { new Thread(() => action()), new Thread(() => action()) };
+        var threads = bodies.Select(body => new Thread(body)).ToArray();
         foreach (var thread in threads)
         {
             thread.Start();

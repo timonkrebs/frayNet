@@ -1,0 +1,375 @@
+using static Fray.TargetCode.Check;
+
+namespace Fray.TargetCode;
+
+/// <summary>Plain code whose threads wait for each other with a <see cref="CountdownEvent"/> or a <see cref="Barrier"/>.</summary>
+public static class RendezvousTargets
+{
+    private static readonly CancellationToken Canceled = new(canceled: true);
+
+    // -----------------------------------------------------------------
+    // CountdownEvent
+    // -----------------------------------------------------------------
+
+    public static void WaitsForEverySignal()
+    {
+        using var countdown = new CountdownEvent(1);
+        var sum = 0;
+        for (var i = 1; i <= 3; i++)
+        {
+            var number = i;
+            countdown.AddCount();
+            new Thread(() =>
+            {
+                Interlocked.Add(ref sum, number);
+                countdown.Signal();
+            }).Start();
+        }
+        countdown.Signal();
+        countdown.Wait();
+        Expect(sum == 6 && countdown is { IsSet: true, CurrentCount: 0 }, $"It continued too early: {sum}.");
+    }
+
+    public static void EveryWaitForACountdownEnds()
+    {
+        using var countdown = new CountdownEvent(2);
+        using var source = new CancellationTokenSource();
+        Expect(!countdown.Wait(0) && !countdown.Wait(5) && !countdown.Wait(TimeSpan.FromMilliseconds(5)) &&
+            !countdown.Wait(5, source.Token), "It is not zero yet.");
+        Throws<OperationCanceledException>(() => countdown.Wait(Canceled));
+        Run(
+            countdown.Wait,
+            () => countdown.Wait(source.Token),
+            () => Expect(countdown.Wait(60_000), "Gave up."),
+            () => Expect(countdown.Wait(TimeSpan.FromMinutes(1), source.Token), "Gave up."),
+            () =>
+            {
+                while (!countdown.IsSet)
+                {
+                    Thread.Yield();
+                }
+            },
+            () => Expect(countdown.Signal(2), "This was the last signal."));
+        // Even though it does not have to wait.
+        Throws<OperationCanceledException>(() => countdown.Wait(Canceled));
+
+        countdown.Reset();
+        Expect(countdown is { IsSet: false, CurrentCount: 2 }, "It was not reset.");
+        var isWaiting = new ManualResetEventSlim();
+        Run(
+            () =>
+            {
+                var e = Throws<OperationCanceledException>(() =>
+                {
+                    isWaiting.Set();
+                    countdown.Wait(source.Token);
+                });
+                Expect(e.CancellationToken == source.Token, "Wrong token.");
+            },
+            () =>
+            {
+                isWaiting.Wait();
+                source.Cancel();
+            });
+    }
+
+    public static void CountsLikeInDotNet()
+    {
+        var countdown = new CountdownEvent(1);
+        Expect(countdown.TryAddCount() && countdown.TryAddCount(2) && countdown.CurrentCount == 4, "Wrong count.");
+        Expect(!countdown.Signal() && !countdown.Signal(2) && countdown.Signal(), "Wrong count.");
+        Expect(!countdown.TryAddCount() && !countdown.TryAddCount(5), "It cannot leave zero this way.");
+        Throws<InvalidOperationException>(() => countdown.AddCount());
+        Throws<InvalidOperationException>(() => countdown.AddCount(1));
+        Throws<InvalidOperationException>(() => countdown.Signal());
+        Throws<ArgumentOutOfRangeException>(() => countdown.Signal(0));
+        Throws<ArgumentOutOfRangeException>(() => countdown.Wait(-2));
+        Throws<ArgumentOutOfRangeException>(() => countdown.Wait(TimeSpan.FromDays(100)));
+        countdown.Reset(3);
+        Expect(countdown is { CurrentCount: 3, InitialCount: 3 }, "Wrong count.");
+        Throws<InvalidOperationException>(() => countdown.Signal(4));
+        countdown.Dispose();
+        Throws<ObjectDisposedException>(() => countdown.Signal());
+        Throws<ObjectDisposedException>(() => countdown.Wait(0));
+        Throws<ObjectDisposedException>(() => _ = countdown.WaitHandle);
+    }
+
+    public static void TheHandleFollowsTheCountdown()
+    {
+        using var countdown = new CountdownEvent(1);
+        using var never = new ManualResetEvent(false);
+        var handle = countdown.WaitHandle;
+        Expect(!handle.WaitOne(0), "It is not zero yet.");
+        Run(
+            () => Expect(WaitHandle.WaitAny(new[] { never, countdown.WaitHandle }) == 1, "Wrong handle."),
+            () => countdown.Signal());
+        Expect(handle.WaitOne(), "It is zero.");
+        countdown.Reset();
+        Expect(!handle.WaitOne(0), "It was reset.");
+    }
+
+    /// <summary>A bug: the count can reach zero before all threads have been counted.</summary>
+    public static void CountsTheOthersTooLate()
+    {
+        using var countdown = new CountdownEvent(1);
+        var done = 0;
+        for (var i = 0; i < 2; i++)
+        {
+            new Thread(() =>
+            {
+                if (countdown.TryAddCount())
+                {
+                    Interlocked.Increment(ref done);
+                    countdown.Signal();
+                }
+            }).Start();
+        }
+        countdown.Signal();
+        countdown.Wait();
+        Expect(done == 2, $"Only {done} of 2 threads are done.");
+    }
+
+    /// <summary>A bug: whoever still waits when the countdown starts again misses the signal.</summary>
+    public static void StartsAgainTooEarly()
+    {
+        using var countdown = new CountdownEvent(1);
+        Run(
+            countdown.Wait,
+            () =>
+            {
+                countdown.Signal();
+                countdown.Reset();
+            });
+    }
+
+    // -----------------------------------------------------------------
+    // Barrier
+    // -----------------------------------------------------------------
+
+    public static void NobodyIsAheadByMoreThanAPhase()
+    {
+        const int threads = 3;
+        var phases = new int[threads];
+        var ended = 0;
+        // No other thread runs while this does.
+        using var barrier = new Barrier(threads, b =>
+        {
+            var phase = (int)b.CurrentPhaseNumber;
+            Expect(phases.All(p => p == phase + 1), $"Not everybody has arrived: {string.Join(" ", phases)}.");
+            ended++;
+        });
+
+        void Work(int index)
+        {
+            for (var phase = 0; phase < 2; phase++)
+            {
+                phases[index]++;
+                barrier.SignalAndWait();
+                Expect(ended == phase + 1, $"Phase {phase} is not over.");
+            }
+        }
+
+        Run(() => Work(0), () => Work(1), () => Work(2));
+        Expect(barrier is { CurrentPhaseNumber: 2, ParticipantCount: threads, ParticipantsRemaining: threads },
+            "Somebody is still there.");
+    }
+
+    public static void EverybodyHearsOfAFailure()
+    {
+        var fails = true;
+        using var barrier = new Barrier(2, _ =>
+        {
+            if (fails)
+            {
+                throw new FormatException("Wrong.");
+            }
+        });
+        Both(() =>
+        {
+            var e = Throws<BarrierPostPhaseException>(barrier.SignalAndWait);
+            Expect(e.InnerException is FormatException, "Wrong failure.");
+        });
+        fails = false;
+        Both(barrier.SignalAndWait);
+        Expect(barrier.CurrentPhaseNumber == 2, "Wrong phase.");
+    }
+
+    public static void WhoeverGivesUpHasNotArrived()
+    {
+        using var barrier = new Barrier(2);
+        using var source = new CancellationTokenSource();
+        Expect(!barrier.SignalAndWait(0) && !barrier.SignalAndWait(5) &&
+            !barrier.SignalAndWait(TimeSpan.FromMilliseconds(5)) && !barrier.SignalAndWait(5, source.Token) &&
+            !barrier.SignalAndWait(TimeSpan.FromMilliseconds(5), source.Token), "There is nobody else.");
+        Throws<OperationCanceledException>(() => barrier.SignalAndWait(Canceled));
+        Expect(barrier.ParticipantsRemaining == 2, "It has given up.");
+        Run(
+            () =>
+            {
+                var e = Throws<OperationCanceledException>(() => barrier.SignalAndWait(source.Token));
+                Expect(e.CancellationToken == source.Token, "Wrong token.");
+            },
+            () =>
+            {
+                while (barrier.ParticipantsRemaining == 2)
+                {
+                    Thread.Yield();
+                }
+                source.Cancel();
+            });
+        Expect(barrier is { ParticipantsRemaining: 2, CurrentPhaseNumber: 0 }, "It has given up.");
+        Both(() => Expect(barrier.SignalAndWait(60_000), "Gave up."));
+        Expect(barrier.CurrentPhaseNumber == 1, "Wrong phase.");
+    }
+
+    public static void AnInterruptedThreadHasArrived()
+    {
+        using var barrier = new Barrier(2);
+        var thread = new Thread(() => Throws<ThreadInterruptedException>(barrier.SignalAndWait));
+        thread.Start();
+        while (barrier.ParticipantsRemaining == 2)
+        {
+            Thread.Yield();
+        }
+        thread.Interrupt();
+        thread.Join();
+        Expect(barrier.ParticipantsRemaining == 1, "It has arrived.");
+        barrier.SignalAndWait();
+    }
+
+    public static void ParticipantsComeAndGo()
+    {
+        using var barrier = new Barrier(2);
+        Expect(barrier.AddParticipant() == 0 && barrier.AddParticipants(2) == 0, "Wrong phase.");
+        Expect(barrier is { ParticipantCount: 5, ParticipantsRemaining: 5 }, "Wrong number of participants.");
+        barrier.RemoveParticipants(2);
+        Run(
+            barrier.SignalAndWait,
+            barrier.SignalAndWait,
+            // The others do not have to wait for it anymore.
+            barrier.RemoveParticipant);
+        Expect(barrier is { ParticipantCount: 2, CurrentPhaseNumber: 1 }, "Wrong phase.");
+        Expect(barrier.AddParticipant() == 1, "Wrong phase.");
+    }
+
+    /// <summary>What others do while the threads have arrived, but the action has not ended yet.</summary>
+    public static void OthersWaitForTheEndOfTheAction()
+    {
+        var actionRuns = new ManualResetEventSlim();
+        var othersAreThere = new CountdownEvent(1);
+        var hasEnded = false;
+        using var barrier = new Barrier(1, b =>
+        {
+            Throws<InvalidOperationException>(() => b.SignalAndWait());
+            Throws<InvalidOperationException>(() => b.AddParticipant());
+            Throws<InvalidOperationException>(() => b.RemoveParticipant());
+            actionRuns.Set();
+            othersAreThere.Wait();
+            Thread.Sleep(1);
+            hasEnded = true;
+        });
+        Run(
+            barrier.SignalAndWait,
+            () =>
+            {
+                actionRuns.Wait();
+                Throws<InvalidOperationException>(barrier.SignalAndWait);
+                Expect(!hasEnded, "It waits for this thread.");
+                othersAreThere.Signal();
+                Expect(barrier.AddParticipants(2) == 1, "It participates from the next phase on.");
+                Expect(hasEnded && barrier is { CurrentPhaseNumber: 1, ParticipantCount: 3 }, "It joined too early.");
+            });
+    }
+
+    public static void ItIsTooLateToGiveUpDuringTheAction()
+    {
+        using var source = new CancellationTokenSource();
+        using var barrier = new Barrier(2, _ =>
+        {
+            source.Cancel();
+            Thread.Sleep(50);
+        });
+        Run(
+            () => barrier.SignalAndWait(source.Token),
+            () =>
+            {
+                while (barrier.ParticipantsRemaining == 2)
+                {
+                    Thread.Yield();
+                }
+                barrier.SignalAndWait();
+            });
+        Expect(barrier.CurrentPhaseNumber == 1, "Wrong phase.");
+    }
+
+    public static void ABarrierRejectsWhatDotNetRejects()
+    {
+        var barrier = new Barrier(0);
+        Throws<InvalidOperationException>(() => barrier.SignalAndWait());
+        Throws<ArgumentOutOfRangeException>(() => barrier.SignalAndWait(-2));
+        Throws<ArgumentOutOfRangeException>(() => barrier.SignalAndWait(TimeSpan.FromDays(100)));
+        Throws<ArgumentOutOfRangeException>(() => barrier.AddParticipants(0));
+        Throws<ArgumentOutOfRangeException>(() => barrier.RemoveParticipant());
+        barrier.AddParticipants(short.MaxValue);
+        Throws<ArgumentOutOfRangeException>(() => barrier.AddParticipants(1));
+        Throws<InvalidOperationException>(() => barrier.AddParticipant());
+        barrier.Dispose();
+        Throws<ObjectDisposedException>(() => barrier.SignalAndWait());
+        Throws<ObjectDisposedException>(() => barrier.AddParticipant());
+    }
+
+    public static void NobodyWaitsForADisposedBarrier()
+    {
+        var barrier = new Barrier(2);
+        Run(
+            () =>
+            {
+                var failure = Throws<ObjectDisposedException>(() => barrier.SignalAndWait());
+                Expect(failure.ObjectName == typeof(ManualResetEventSlim).FullName, "It did not wait.");
+            },
+            () =>
+            {
+                while (barrier.ParticipantsRemaining == 2)
+                {
+                    Thread.Yield();
+                }
+                using IDisposable disposable = barrier;
+            });
+        Expect(barrier.ParticipantsRemaining == 1, "Its signal is gone.");
+        barrier.Dispose();
+    }
+
+    /// <summary>A bug: there are more threads than participants. They hardly ever get in each other's way.</summary>
+    public static void OneThreadTooMany()
+    {
+        using var barrier = new Barrier(1);
+        Both(barrier.SignalAndWait);
+    }
+
+    public static void TheActionNeverEnds()
+    {
+        using var barrier = new Barrier(1, _ =>
+        {
+            while (true)
+            {
+                Thread.Yield();
+            }
+        });
+        barrier.SignalAndWait();
+    }
+
+    /// <summary>A bug: one of the threads leaves without a word.</summary>
+    public static void OneThreadLeavesEarly()
+    {
+        using var barrier = new Barrier(2);
+        var hasFailed = 0;
+        Both(() =>
+        {
+            if (Interlocked.Exchange(ref hasFailed, 1) == 0)
+            {
+                return;
+            }
+            barrier.SignalAndWait();
+        });
+    }
+}

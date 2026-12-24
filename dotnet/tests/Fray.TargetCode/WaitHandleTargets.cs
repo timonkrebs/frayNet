@@ -10,19 +10,6 @@ public static class WaitHandleTargets
     /// <summary>Without Fray, other processes that run the same tests see the names, too.</summary>
     private static string UniqueName(string name) => $"fray-{name}-{Environment.ProcessId}";
 
-    private static void Run(params ThreadStart[] bodies)
-    {
-        var threads = bodies.Select(body => new Thread(body)).ToArray();
-        foreach (var thread in threads)
-        {
-            thread.Start();
-        }
-        foreach (var thread in threads)
-        {
-            thread.Join();
-        }
-    }
-
     private static T OnAnotherThread<T>(Func<T> function)
     {
         var result = default(T)!;

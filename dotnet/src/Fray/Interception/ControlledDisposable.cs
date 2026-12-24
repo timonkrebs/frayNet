@@ -19,6 +19,12 @@ public static class ControlledDisposable
             case CancellationTokenRegistration registration:
                 ControlledCancellationTokenRegistration.Dispose(ref registration);
                 break;
+            case Barrier barrier:
+                ControlledBarrier.Dispose(barrier);
+                break;
+            case ReaderWriterLockSlim rwLock:
+                ControlledReaderWriterLockSlim.Dispose(rwLock);
+                break;
             default:
                 disposable.Dispose();
                 break;

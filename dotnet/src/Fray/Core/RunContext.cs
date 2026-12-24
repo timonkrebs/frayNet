@@ -173,7 +173,8 @@ public sealed class RunContext
             {
                 report.Append($"{blocked.Count - MaxReportedThreads} more threads are blocked.\n");
             }
-            if (blocked.Any(entry => entry.ResourceInfo?.Type is ResourceType.Event or ResourceType.Semaphore))
+            if (blocked.Any(entry => entry.ResourceInfo?.Type is ResourceType.Event or ResourceType.Semaphore or
+                ResourceType.CountdownLatch))
             {
                 report.Append("Fray does not notice signals from elsewhere, such as a callback of the operating " +
                               "system. If one of these threads waits for one, this is a false alarm.\n");
@@ -454,7 +455,8 @@ public sealed class RunContext
         }
     }
 
-    private void Wake(ThreadContext thread)
+    /// <summary>Lets the thread try again if it waits.</summary>
+    internal void Wake(ThreadContext thread)
     {
         if (thread is { State: FrayThreadState.Blocked, PendingOperation: WaitBlocked wait })
         {

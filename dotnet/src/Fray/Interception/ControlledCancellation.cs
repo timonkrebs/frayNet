@@ -419,9 +419,6 @@ internal static class CancellationCallbacks
         public TaskCompletionSource? End;
     }
 
-    /// <summary>The handles that rewritten code has asked for, by source.</summary>
-    private static readonly ConditionalWeakTable<object, WaitHandle> WaitHandles = new();
-
     private static readonly object NeverCanceled = new();
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_source")]
@@ -502,10 +499,8 @@ internal static class CancellationCallbacks
     {
         var waitHandle = token.WaitHandle;
         var source = SourceOf(token);
-        if (WaitHandles.TryAdd(source, waitHandle))
+        if (ControlledWaitHandle.RegisterEventOf(source, waitHandle, () => token.IsCancellationRequested))
         {
-            ControlledWaitHandle.Register(waitHandle,
-                _ => new EventHandleContext(waitHandle, autoReset: false, token.IsCancellationRequested));
             // For a source that other code cancels, such as a linked one.
             token.UnsafeRegister(_ =>
             {
@@ -519,11 +514,6 @@ internal static class CancellationCallbacks
     }
 
     /// <summary>Has to be called before the callbacks run, because they may rely on it.</summary>
-    public static void SignalWaitHandle(RunContext runContext, object source)
-    {
-        if (WaitHandles.TryGetValue(source, out var waitHandle))
-        {
-            (ControlledWaitHandle.GetModel(runContext, waitHandle) as EventHandleContext)?.Set();
-        }
-    }
+    public static void SignalWaitHandle(RunContext runContext, object source) =>
+        ControlledWaitHandle.UpdateEventOf(runContext, source, isSet: true);
 }
