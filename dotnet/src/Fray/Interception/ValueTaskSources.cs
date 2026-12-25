@@ -40,16 +40,28 @@ internal static class ValueTaskSources
         /// <summary>Libraries usually have a <see cref="ManualResetValueTaskSourceCore{TResult}"/> in their sources, too.</summary>
         public Completer Completer => Completer.Source;
 
-        public Task StartAwaiting() => ControlledTask.Controlled(CompletionOf(_valueTask));
+        public Task StartAwaiting() => ControlledTask.Controlled(CompletionOf(_valueTask, isCompleted: false));
     }
 
     /// <summary>
-    /// Returns a task that completes together with a boxed value task, on the same thread. Nobody else may await that one.
+    /// Returns a task that completes together with the value task, on the same thread. Nobody else may await that one.
     /// </summary>
-    public static Task CompletionOf(object valueTask)
+    public static Task CompletionOf(ValueTask valueTask) => CompletionOf(valueTask, valueTask.IsCompleted);
+
+    /// <inheritdoc cref="CompletionOf(ValueTask)"/>
+    public static Task CompletionOf<TResult>(ValueTask<TResult> valueTask) => CompletionOf(valueTask, valueTask.IsCompleted);
+
+    private static Task CompletionOf(object valueTask, bool isCompleted)
     {
         var completion = new TaskCompletionSource();
-        Registrations.GetOrAdd(valueTask.GetType(), FindRegistration)(valueTask, completion.SetResult);
+        if (isCompleted)
+        {
+            completion.SetResult();
+        }
+        else
+        {
+            Registrations.GetOrAdd(valueTask.GetType(), FindRegistration)(valueTask, completion.SetResult);
+        }
         return completion.Task;
     }
 

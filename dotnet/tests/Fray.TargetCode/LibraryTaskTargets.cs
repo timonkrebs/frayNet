@@ -857,6 +857,65 @@ public static class LibraryTaskTargets
         Expect(sum == 2, "An answer is missing.");
     }
 
+    /// <summary>A library can decide about a result as late as somebody asks for it.</summary>
+    public static void NoLetterGetsLost()
+    {
+        foreach (var open in new Func<ValueTask<int>, int>[]
+        {
+            letters => letters.Result,
+            letters => letters.GetAwaiter().GetResult(),
+            letters => letters.ConfigureAwait(false).GetAwaiter().GetResult(),
+            letters => letters.Preserve().Result,
+            letters => letters.AsTask().Result,
+            letters => Task.WhenAll(letters.AsTask()).Result[0],
+            letters => Task.Run(async () => await letters).Result,
+        })
+        {
+            var mailbox = new Mailbox();
+            var letters = mailbox.WaitForLettersAsync();
+            Expect(!letters.IsCompleted, "Nobody has written anything yet.");
+            mailbox.Add();
+            while (!letters.IsCompleted)
+            {
+                Thread.Yield();
+            }
+            mailbox.Add();
+            Expect(open(letters) == 2, "Both were there before anybody looked.");
+        }
+    }
+
+    /// <param name="pause">Takes some time that Fray does not know about.</param>
+    public static void AssumesHowManyLettersAreThere(Mailbox mailbox, int count, Action pause)
+    {
+        async Task<int> Open() => await mailbox.WaitForLettersAsync();
+        var letters = Open();
+        mailbox.Add();
+        pause();
+        Thread.Yield();
+        mailbox.Add();
+        Expect(letters.Result == count, $"There are {letters.Result} letters.");
+    }
+
+    /// <summary>An async iterator only remembers a result until it has something else to do.</summary>
+    /// <param name="itemsAfter">Belongs to a library. It waits for the task before it returns the first item.</param>
+    public static void LooksAtAnItemTooLate(Func<Task, IAsyncEnumerable<int>> itemsAfter)
+    {
+        var start = new TaskCompletionSource();
+        var enumerator = itemsAfter(start.Task).GetAsyncEnumerator();
+        var next = enumerator.MoveNextAsync();
+        Expect(!next.IsCompleted, "It waits for the start.");
+        start.SetResult();
+        while (!next.IsCompleted)
+        {
+            Thread.Yield();
+        }
+        Expect(next.Result && next.Result, "There is an item.");
+        enumerator.DisposeAsync().AsTask().Wait();
+        Throws<InvalidOperationException>(() => _ = next.IsCompleted);
+        Throws<InvalidOperationException>(() => _ = next.Result);
+        Throws<InvalidOperationException>(() => next.AsTask().Wait());
+    }
+
     /// <summary>Nothing depends on what the server does.</summary>
     public static void SleepsWhileAServerWaits()
     {
@@ -872,6 +931,8 @@ public static class LibraryTaskTargets
         Expect(Throws<AggregateException>(client.Wait).InnerException is SocketException or ObjectDisposedException or OperationCanceledException,
             "Nobody will connect anymore.");
     }
+
+    public static void NobodyWrites() => new Mailbox().WaitForLettersAsync().AsTask().Wait();
 
     public static void NobodyConnects()
     {

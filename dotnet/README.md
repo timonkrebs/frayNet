@@ -159,7 +159,7 @@ They appear as warnings of the build:
 
 | Warning | Meaning |
 | ------- | ------- |
-| `FRAY001` | Blocks for real or runs code on other threads, such as `AsParallel`, `BackgroundWorker` or `RegisterWaitForSingleObject`. Tests that use it can hang, fail for no reason or miss bugs. |
+| `FRAY001` | Blocks for real or runs code on other threads, such as `AsParallel`, `BackgroundWorker` or `Dispatcher.Invoke`. Tests that use it can hang, fail for no reason or miss bugs. |
 | `FRAY002` | Works, but Fray does not switch threads there, such as `SpinWait`. Bugs around it can be missed, and a loop that waits for a change can hang. |
 | `FRAY003` | One of your assemblies is used but has not been rewritten. This only happens if you name single assemblies instead of a directory. |
 
@@ -507,7 +507,8 @@ not know whether the rest is enough.
   are the methods of a writer of yours that is behind `Console.Out`, or behind the result
   of `TextWriter.Synchronized`.
 - Copying a struct is a single step. In reality, another thread can see a mixture of
-  the old and the new value.
+  the old and the new value. In a 32-bit process, that goes for a `long` and a `double`
+  as well.
 - All threads see at once what one of them writes. Fray does not notice that a
   `volatile` is missing. In reality, that is more likely to cause trouble on ARM
   processors, such as those of current Macs, than on others.
@@ -602,8 +603,9 @@ reading a file, [takes real time](#tasks-of-libraries).
   else to do, and neither has a loop that calls `Thread.Yield()`. If that goes for
   all the threads that do not wait, a millisecond passes with every round.
 - A timer with a period never stops, but it does not hide a deadlock: if no other
-  thread continues for 1,000 ticks, Fray assumes that none of them waits for a tick. The
-  same goes for a loop that does nothing but wait for a `PeriodicTimer`.
+  thread continues for 1,000 ticks, or for 250 in a 32-bit process, Fray assumes that none
+  of them waits for a tick. The same goes for a loop that does nothing but wait for a
+  `PeriodicTimer`.
 
 With `IgnoreTimedBlock = false`, timeouts always elapse in their order. This takes
 as long as in reality, unless `VirtualClock = true`.

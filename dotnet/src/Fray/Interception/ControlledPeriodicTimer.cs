@@ -121,9 +121,7 @@ public static class ControlledPeriodicTimer
 
         public Completer Completer => Completer.Source;
 
-        public Task StartAwaiting() => _tick.IsCompleted
-            ? Task.CompletedTask
-            : ControlledTask.Track(ValueTaskSources.CompletionOf(_tick));
+        public Task StartAwaiting() => ControlledTask.Track(ValueTaskSources.CompletionOf(_tick));
 
         public bool GetResult(short token) => _tick.Result;
 

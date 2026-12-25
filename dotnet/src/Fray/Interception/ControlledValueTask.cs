@@ -183,26 +183,16 @@ public static class ControlledValueTask
                 valueTask = new ValueTask(controlled);
             }
         }
-        else if (source is PendingValueTask<bool> pending)
+        else if (source is ForeignValueTask foreign)
         {
-            pending.OnUse();
+            foreign.OnUse();
         }
         else if (source != null && !valueTask.IsCompleted && !ValueTaskSources.IsControlled(source))
         {
             UncontrolledCode.RequireLibrary(source.GetType());
-            valueTask = StandInFor(runContext.ForeignTasks, valueTask.AsTask());
+            valueTask = ForeignValueTask.StandInFor(valueTask, runContext.ForeignTasks);
         }
     }
-
-    // If the operation has completed, others may have got the same task for the same result.
-
-    private static ValueTask StandInFor(ForeignTasks foreignTasks, Task task) =>
-        new(new PendingValueTask<bool>(foreignTasks.Add(
-            task.IsCompleted ? ForeignTasks.ForeignTask.Copy(task) : task)), 0);
-
-    private static ValueTask<TResult> StandInFor<TResult>(ForeignTasks foreignTasks, Task<TResult> task) =>
-        new(new PendingValueTask<TResult>(foreignTasks.Add(
-            task.IsCompleted ? ForeignTasks.ForeignTask.Copy(task) : task)), 0);
 
     /// <inheritdoc cref="ForeignTasks.OnReturn"/>
     internal static ValueTask OnReturn(ForeignTasks foreignTasks, ValueTask valueTask)
@@ -221,7 +211,7 @@ public static class ControlledValueTask
         {
             return valueTask;
         }
-        return StandInFor(foreignTasks, valueTask.AsTask());
+        return ForeignValueTask.StandInFor(valueTask, foreignTasks);
     }
 
     /// <inheritdoc cref="ForeignTasks.OnReturn"/>
@@ -240,7 +230,7 @@ public static class ControlledValueTask
         {
             return valueTask;
         }
-        return StandInFor(foreignTasks, valueTask.AsTask());
+        return ForeignValueTask.StandInFor(valueTask, foreignTasks);
     }
 
     /// <inheritdoc cref="TakeControl(ref ValueTask)"/>
@@ -259,14 +249,14 @@ public static class ControlledValueTask
                 valueTask = new ValueTask<TResult>(controlled);
             }
         }
-        else if (source is PendingValueTask<TResult> pending)
+        else if (source is ForeignValueTask foreign)
         {
-            pending.OnUse();
+            foreign.OnUse();
         }
         else if (source != null && !valueTask.IsCompleted && !ValueTaskSources.IsControlled(source))
         {
             UncontrolledCode.RequireLibrary(source.GetType());
-            valueTask = StandInFor(runContext.ForeignTasks, valueTask.AsTask());
+            valueTask = ForeignValueTask.StandInFor(valueTask, runContext.ForeignTasks);
         }
     }
 
@@ -314,10 +304,6 @@ public static class ControlledValueTask
     public static Task AsTask(ref ValueTask valueTask)
     {
         var source = FrayRuntime.ControlledContext() == null ? null : ControlledAsync.GetValueTaskBacking(valueTask);
-        if (source is PendingValueTask<bool> pending && pending.AsTask() is { } foreignTask)
-        {
-            return foreignTask;
-        }
         var task = valueTask.AsTask();
         return source is null or Task || !ValueTaskSources.IsControlled(source) ? task : ControlledTask.Track(task);
     }
@@ -325,10 +311,6 @@ public static class ControlledValueTask
     public static Task<TResult> AsTask<TResult>(ref ValueTask<TResult> valueTask)
     {
         var source = FrayRuntime.ControlledContext() == null ? null : ControlledAsync.GetValueTaskBacking(valueTask);
-        if (source is PendingValueTask<TResult> pending && pending.AsTask() is { } foreignTask)
-        {
-            return (Task<TResult>)foreignTask;
-        }
         var task = valueTask.AsTask();
         return source is null or Task || !ValueTaskSources.IsControlled(source) ? task : ControlledTask.Track(task);
     }

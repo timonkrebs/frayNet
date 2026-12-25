@@ -146,10 +146,14 @@ internal sealed class ForeignTasks
     public TTask? FindStandIn<TTask>(TTask task) where TTask : Task =>
         HasAny && _all.TryGetValue(task, out var foreign) ? Use<TTask>(foreign) : null;
 
-    public ForeignTask Add(Task task)
+    public ForeignTask Add(Task task, object? source = null)
     {
         HasAny = true;
-        var foreign = new ForeignTask(_runContext, task) { NextLook = _runContext.Step + StepsToFirstLook() };
+        var foreign = new ForeignTask(_runContext, task)
+        {
+            Source = source,
+            NextLook = _runContext.Step + StepsToFirstLook(),
+        };
         _all.Add(task, foreign);
         _pending.Add(foreign);
         Observe(foreign);
@@ -405,7 +409,7 @@ internal sealed class ForeignTasks
     {
         var dependent = FindDependentOnTest();
         return _pending.Where(foreign => foreign.IsWanted && !dependent.Contains(foreign.Original))
-            .Select(foreign => TaskDependencies.NameOf(foreign.Original)).Distinct().ToList();
+            .Select(foreign => TaskDependencies.NameOf(foreign.Source ?? foreign.Original)).Distinct().ToList();
     }
 
     // -----------------------------------------------------------------
@@ -489,6 +493,9 @@ internal sealed class ForeignTasks
         }
 
         public Task Original { get; }
+
+        /// <summary>What is behind the value task if the original only tells when that one completes.</summary>
+        public object? Source { get; init; }
 
         public Task StandIn { get; }
 

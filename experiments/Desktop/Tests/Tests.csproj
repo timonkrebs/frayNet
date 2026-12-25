@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net8.0-windows;net10.0-windows;net11.0-windows</TargetFrameworks><UseWPF>true</UseWPF><UseWindowsForms>true</UseWindowsForms><EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><AssemblyName>Desktop.Tests</AssemblyName><DebugType>portable</DebugType><IsPackable>false</IsPackable><NoWarn>$(NoWarn);xUnit1031</NoWarn><IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.8.0" /><PackageReference Include="xunit" Version="2.5.3" /><PackageReference Include="xunit.runner.visualstudio" Version="2.5.3" />
+    <ProjectReference Include="../App/App.csproj" /><ProjectReference Include="$(FrayDir)/src/Fray.Xunit/Fray.Xunit.csproj" />
+  </ItemGroup>
+  <Target Name="RewriteForFray" AfterTargets="CopyFilesToOutputDirectory">
+    <Exec Command="dotnet &quot;$(FrayDir)/src/Fray.Rewriter/bin/Release/net8.0/Fray.Rewriter.dll&quot; --in-place Desktop.App.dll Desktop.Tests.dll" WorkingDirectory="$(OutDir)" UseUtf8Encoding="Always" />
+  </Target>
+</Project>

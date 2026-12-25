@@ -35,13 +35,38 @@ public class CallbackTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("PrintsWhilePrinting")]
     [InlineData("WaitsInAComparison")]
     [InlineData("LocksInAComparison")]
-    public void DoesNotHangIfDotNetHoldsALock(string method)
+    [InlineData("WaitsWithAContext")]
+    public void DoesNotHang(string method)
     {
         var target = Target<Action>(method);
         var result = Explore(target);
         Assert.True(result.BugFound == null, result.ErrorReport);
 
         WithoutFray.Run(target);
+    }
+
+    /// <summary>What .NET calls while a thread is parked belongs to no step of the test.</summary>
+    [Fact]
+    public void ReplaysWhereAContextTakesPartInWaiting()
+    {
+        var target = Target<Action>("CountsWithAContext");
+        var reports = Directory.CreateTempSubdirectory("fray-");
+        try
+        {
+            for (var seed = 0; seed < 10; seed++)
+            {
+                var exploration = FrayTestRunner.Run(target,
+                    new FrayConfiguration { Seed = seed, ReportDirectory = reports.FullName });
+                Assert.Equal("Lost update: 1", exploration.BugFound?.Message);
+                var replay = FrayTestRunner.Run(target, FrayConfiguration.Replay(exploration.ReportPath!));
+                Assert.Equal(exploration.BugFound!.Message, replay.BugFound?.Message);
+                Assert.True(replay.ReplayDivergence == null, replay.ReplayDivergence);
+            }
+        }
+        finally
+        {
+            reports.Delete(recursive: true);
+        }
     }
 
     [Fact]

@@ -399,7 +399,8 @@ public static class TimersTimerTargets
         using var longest = new Timer(int.MaxValue);
         longest.Start();
         Expect(longest.Interval == int.MaxValue && timer.Interval == tooLong, "The intervals are wrong.");
-        if (Environment.Version.Major < 9 && RuntimeInformation.ProcessArchitecture == Architecture.X64)
+        if (Environment.Version.Major < 9 &&
+            RuntimeInformation.ProcessArchitecture is Architecture.X64 or Architecture.X86)
         {
             // Otherwise, a number that is too large becomes the largest one.
             Throws<ArgumentOutOfRangeException>(() => timer.Start());

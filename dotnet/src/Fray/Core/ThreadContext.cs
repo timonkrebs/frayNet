@@ -140,7 +140,12 @@ public sealed class ThreadContext
     public bool Schedulable() => State is FrayThreadState.Runnable or FrayThreadState.Running;
 
     /// <summary>Parks the calling thread until the scheduler picks it again.</summary>
-    public void Block() => _signal.Wait();
+    public void Block()
+    {
+        // On Windows, .NET can run code of the test meanwhile: a window of the thread may get a message.
+        using var engineScope = FrayRuntime.EnterEngine();
+        _signal.Wait();
+    }
 
     /// <summary>Allows the (parked) thread to resume.</summary>
     public void Unblock() => _signal.Release();

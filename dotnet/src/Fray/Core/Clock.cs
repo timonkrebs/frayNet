@@ -26,9 +26,10 @@ internal sealed class Clock
     /// <summary>
     /// A timer that ticks again and again would keep an execution going in which all
     /// other threads are stuck. After so many ticks without any of them continuing,
-    /// time passes as if there were no such timers.
+    /// time passes as if there were no such timers. If the callbacks are stuck as well, each needs
+    /// a thread, and a process with 32 bits has no space for that many.
     /// </summary>
-    private const int MaxTicksInVain = 1000;
+    private static readonly int MaxTicksInVain = Environment.Is64BitProcess ? 1000 : 250;
 
     private readonly IRandomness _randomness;
     private readonly ForeignTasks _foreignTasks;

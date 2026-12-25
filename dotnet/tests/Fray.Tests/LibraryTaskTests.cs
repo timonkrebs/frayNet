@@ -60,6 +60,7 @@ public class LibraryTaskTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("AFileIsFasterThanASecond")]
     [InlineData("ASecondIsEnoughForAFile")]
     [InlineData("AsksWhetherAFileIsThere")]
+    [InlineData("NoLetterGetsLost")]
     public void WaitsForWhatHappensElsewhere(string method) => BehavesLikeInDotNet(Target(method), iterations: 50);
 
     /// <summary>What a library waits for does not need any real time if only the test can do it.</summary>
@@ -373,6 +374,57 @@ public class LibraryTaskTests : IClassFixture<RewrittenAssemblyFixture>
         }
     }
 
+    /// <summary>The scheduler decides which result the test gets, no matter how fast the library is.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void AReplayFindsTheSameResultOfALibrary(int letters)
+    {
+        var delays = new[] { 0, 10 };
+        var assumes = Target<Action<Mailbox, int, Action>>("AssumesHowManyLettersAreThere");
+        void Run() => assumes(new Mailbox { DelayMs = delays[0] }, letters, () => Thread.Sleep(5));
+        var reports = Directory.CreateTempSubdirectory("fray-");
+        try
+        {
+            for (var seed = 0; seed < 10; seed++)
+            {
+                var exploration = FrayTestRunner.Run(Run, new FrayConfiguration
+                {
+                    Seed = seed,
+                    ReportDirectory = reports.FullName,
+                    AllowUncontrolledThreads = true,
+                });
+                Assert.Equal($"There are {3 - letters} letters.", exploration.BugFound?.Message);
+                Array.Reverse(delays);
+                var configuration = FrayConfiguration.Replay(exploration.ReportPath!);
+                configuration.AllowUncontrolledThreads = true;
+                var replay = FrayTestRunner.Run(Run, configuration);
+                Assert.Equal(exploration.BugFound!.Message, replay.BugFound?.Message);
+                Assert.True(replay.ReplayDivergence == null, replay.ReplayDivergence);
+            }
+        }
+        finally
+        {
+            reports.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ALibraryDecidesHowLongAResultIsValid()
+    {
+        static async IAsyncEnumerable<int> CountAfter(Task start)
+        {
+            await start;
+            for (var i = 0; i < 2; i++)
+            {
+                await Task.Yield();
+                yield return i;
+            }
+        }
+        var looks = Target<Action<Func<Task, IAsyncEnumerable<int>>>>("LooksAtAnItemTooLate");
+        BehavesLikeInDotNet(() => looks(CountAfter), iterations: 50);
+    }
+
     [Theory]
     [InlineData("AsksTwice", "One answer would have been enough.")]
     [InlineData("AssumesThatTheAnswerIsThere", "The answer has not arrived yet.")]
@@ -388,14 +440,21 @@ public class LibraryTaskTests : IClassFixture<RewrittenAssemblyFixture>
     [Theory]
     [InlineData("NobodyAnswers")]
     [InlineData("NobodyConnects")]
+    [InlineData("NobodyWrites")]
     public void FindsDeadlocks(string method)
     {
         var result = Explore(Target(method), iterations: 1);
         Assert.IsType<DeadlockException>(result.BugFound);
-        // The threads of the test can only answer themselves, but anybody could connect.
-        var name = Environment.Version.Major >= 11 ? "a Task<TcpClient>" : "TcpListener.AcceptTcpClientAsync";
-        Assert.Equal(method == "NobodyConnects"
-            ? $"Fray does not control {name}, but the test waits for it. If this only takes longer than 5 seconds, it is a false alarm."
-            : null, result.ErrorReport!.Split('\n').FirstOrDefault(line => line.StartsWith("Fray does not control")));
+        var name = method switch
+        {
+            "NobodyConnects" => Environment.Version.Major >= 11 ? "a Task<TcpClient>" : "TcpListener.AcceptTcpClientAsync",
+            "NobodyWrites" => "a value task of Mailbox",
+            // Only the threads of the test can do it.
+            _ => null,
+        };
+        Assert.Equal(name == null
+            ? null
+            : $"Fray does not control {name}, but the test waits for it. If this only takes longer than 5 seconds, it is a false alarm.",
+            result.ErrorReport!.Split('\n').FirstOrDefault(line => line.StartsWith("Fray does not control")));
     }
 }

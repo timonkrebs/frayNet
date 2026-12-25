@@ -29,6 +29,7 @@ public class UncontrolledApiTests : IClassFixture<RewrittenAssemblyFixture>
             "Unsupported System.Threading.ReaderWriterLock: AcquireWriterLock, IsWriterLockHeld, ReleaseWriterLock",
             "Unsupported System.Threading.Semaphore: constructor(int, int, string)",
             "Unsupported System.Threading.SemaphoreSlim: AvailableWaitHandle",
+            "Unsupported System.Threading.SynchronizationContext: Wait",
             "Unsupported System.Threading.Tasks.TaskFactory: ContinueWhenAll",
             "Unsupported System.Threading.ThreadPool: RegisterWaitForSingleObject, UnsafeRegisterWaitForSingleObject",
             "Unsupported System.Threading.WaitHandle: SafeWaitHandle, WaitOne()",

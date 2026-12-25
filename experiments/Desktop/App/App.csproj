@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType><TargetFrameworks>net8.0-windows;net10.0-windows;net11.0-windows</TargetFrameworks>
+    <UseWPF>true</UseWPF><UseWindowsForms>true</UseWindowsForms><EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><RootNamespace>Desktop</RootNamespace><AssemblyName>Desktop.App</AssemblyName><DebugType>portable</DebugType>
+  </PropertyGroup>
+  <ItemGroup><InternalsVisibleTo Include="Desktop.Tests" /></ItemGroup>
+</Project>

@@ -190,6 +190,121 @@ jobs:
         if: always()
         shell: bash
         run: experiments/files.sh ${{ matrix.version }}
+  # The suite again and again, also with the thread pool of Windows and in a 32-bit process.
+  endurance:
+    if: contains(github.event.head_commit.message, 'the endurance experiment')
+    name: endurance (${{ matrix.os }}, ${{ matrix.architecture || 'native' }}, ${{ matrix.configuration }}, .NET ${{ matrix.versions }}${{ matrix.pool && ', thread pool of Windows' || '' }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 80
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: macos-latest, configuration: Debug, versions: 8 10 11}
+          - {os: macos-latest, configuration: Release, versions: 8 10 11}
+          - {os: windows-latest, configuration: Debug, versions: 8 10}
+          - {os: windows-latest, configuration: Release, versions: 8 10}
+          - {os: windows-latest, configuration: Debug, versions: 8 10 11, pool: 1}
+          - {os: windows-latest, configuration: Debug, versions: 8 10 11, architecture: x86}
+          - {os: windows-latest, configuration: Release, versions: 8 10 11, architecture: x86}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v6
+        with:
+          architecture: ${{ matrix.architecture }}
+          dotnet-version: |
+            8.0.x
+            10.0.x
+            11.0.x
+      - name: Test again and again
+        shell: bash
+        env:
+          DOTNET_ThreadPool_UseWindowsThreadPool: ${{ matrix.pool }}
+          VERSIONS: ${{ matrix.versions }}
+        run: experiments/suite.sh dotnet ${{ matrix.configuration }} 45 1
+  # Every library of .NET is rewritten, and the runtime compiles all of its methods.
+  libraries:
+    if: contains(github.event.head_commit.message, 'the libraries experiment')
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v6
+        with:
+          architecture: ${{ matrix.architecture }}
+          dotnet-version: |
+            8.0.x
+            10.0.x
+            11.0.x
+      - name: Rewrite the libraries
+        shell: bash
+        run: experiments/libraries.sh 4 8 10 11
+  desktop:
+    if: contains(github.event.head_commit.message, 'the desktop experiment')
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v6
+        with:
+          architecture: ${{ matrix.architecture }}
+          dotnet-version: |
+            8.0.x
+            10.0.x
+            11.0.x
+      - name: Test an application with windows
+        shell: bash
+        run: experiments/desktop.sh 8 10 11
+  paths:
+    if: contains(github.event.head_commit.message, 'the paths experiment')
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v6
+        with:
+          architecture: ${{ matrix.architecture }}
+          dotnet-version: |
+            8.0.x
+            10.0.x
+            11.0.x
+      - name: Use unusual names
+        shell: bash
+        run: experiments/paths.sh net10.0
+  visualstudio:
+    if: contains(github.event.head_commit.message, 'the paths experiment')
+    name: visualstudio (${{ matrix.os }}, ${{ matrix.framework }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-2022]
+        framework: [net8.0, net10.0]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v6
+        with:
+          architecture: ${{ matrix.architecture }}
+          dotnet-version: |
+            8.0.x
+            10.0.x
+            11.0.x
+      - name: Build and test with Visual Studio
+        shell: bash
+        run: experiments/visualstudio.sh ${{ matrix.framework }}
   # Failures that are found on one system are replayed on the others.
   record:
     if: contains(github.event.head_commit.message, 'all experiments')

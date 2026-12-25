@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Runtime.InteropServices;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
@@ -36,25 +37,10 @@ internal static class AssemblyFile
 
     private static AssemblyDefinition Read(string path, bool withSymbols)
     {
-        // References are searched next to the assembly and in the installed
-        // frameworks (such as ASP.NET Core), not in the current directory.
-        var resolver = new InMemoryResolver();
-        foreach (var directory in resolver.GetSearchDirectories())
-        {
-            resolver.RemoveSearchDirectory(directory);
-        }
-        resolver.AddSearchDirectory(Path.GetDirectoryName(Path.GetFullPath(path)));
-        // Newer versions contain everything of the older ones, so they go first.
-        var frameworks = Path.GetFullPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "..", ".."));
-        foreach (var directory in Directory.GetDirectories(frameworks).SelectMany(Directory.GetDirectories)
-            .OrderByDescending(VersionOf))
-        {
-            resolver.AddSearchDirectory(directory);
-        }
         var symbols = Path.ChangeExtension(path, ".pdb");
         return AssemblyDefinition.ReadAssembly(path, new ReaderParameters
         {
-            AssemblyResolver = resolver,
+            AssemblyResolver = new Resolver(Path.GetDirectoryName(Path.GetFullPath(path))!),
             // Closes both files right away: they may be the ones to be replaced.
             InMemory = true,
             SymbolStream = withSymbols && File.Exists(symbols) ? new MemoryStream(File.ReadAllBytes(symbols)) : null,
@@ -64,19 +50,50 @@ internal static class AssemblyFile
         });
     }
 
-    /// <summary>Closes files right away, too: they may be the next ones to be replaced.</summary>
-    private sealed class InMemoryResolver : DefaultAssemblyResolver
+    /// <summary>
+    /// Finds references next to the assembly and in the installed frameworks (such as ASP.NET Core), but
+    /// not in the current directory.
+    /// </summary>
+    private sealed class Resolver : DefaultAssemblyResolver
     {
+        private readonly string[] _frameworks;
+
+        public Resolver(string directory)
+        {
+            foreach (var other in GetSearchDirectories())
+            {
+                RemoveSearchDirectory(other);
+            }
+            AddSearchDirectory(directory);
+            var frameworks = Path.GetFullPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "..", ".."));
+            _frameworks = Directory.GetDirectories(frameworks).SelectMany(Directory.GetDirectories)
+                .OrderByDescending(VersionOf).ToArray();
+        }
+
+        /// <summary>Of a framework directory such as <c>10.0.1</c> or <c>11.0.0-preview.1</c>.</summary>
+        private static Version? VersionOf(string directory) =>
+            Version.TryParse(Path.GetFileName(directory).Split('-')[0], out var version) ? version : null;
+
         public override AssemblyDefinition Resolve(AssemblyNameReference name, ReaderParameters parameters)
         {
+            // Closes files right away, too: they may be the next ones to be replaced.
             parameters.InMemory = true;
             return base.Resolve(name, parameters);
         }
-    }
 
-    /// <summary>Of a framework directory such as <c>10.0.1</c> or <c>11.0.0-preview.1</c>.</summary>
-    private static Version? VersionOf(string directory) =>
-        Version.TryParse(Path.GetFileName(directory).Split('-')[0], out var version) ? version : null;
+        /// <summary>
+        /// Several frameworks can have an assembly with the same name. In that of WPF, for example, there are the
+        /// classes that are missing in the WindowsBase.dll of every other one. .NET takes the newest one as well.
+        /// </summary>
+        protected override AssemblyDefinition? SearchDirectory(AssemblyNameReference name,
+            IEnumerable<string> directories, ReaderParameters parameters) =>
+            base.SearchDirectory(name, directories, parameters) ??
+            base.SearchDirectory(name, _frameworks.OrderByDescending(directory =>
+            {
+                var file = Path.Combine(directory, name.Name + ".dll");
+                return File.Exists(file) ? AssemblyName.GetAssemblyName(file).Version : null;
+            }), parameters);
+    }
 
     /// <summary>
     /// Writes to a temporary directory first and then replaces
@@ -114,6 +131,12 @@ internal static class AssemblyFile
             throw new RewriteException(
                 $"{module.FileName} uses {e.AssemblyReference.Name}.dll, which is not next to it. Rewrite the " +
                 "copy in a directory with all its dependencies, such as the output directory of the test project.", e);
+        }
+        catch (ResolutionException e)
+        {
+            throw new RewriteException(
+                $"{module.FileName} uses {e.Member.FullName}, but the {e.Scope.Name}.dll found here does not contain " +
+                "it. Rewrite the assembly where it can also run.", e);
         }
         finally
         {
