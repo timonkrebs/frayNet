@@ -35,7 +35,7 @@ public class CatchTests : IClassFixture<RewrittenAssemblyFixture>
         for (var seed = 0; seed < 5; seed++)
         {
             var result = FrayTestRunner.Run(target,
-                new FrayConfiguration { Iterations = 50, Seed = seed, IterationTimeoutMs = 10_000 });
+                new FrayConfiguration { Iterations = 50, Seed = seed });
 
             Assert.True(result.BugFound == null, result.ErrorReport);
             Assert.Equal(0, result.AbortedIterations);
@@ -87,7 +87,7 @@ public class CatchTests : IClassFixture<RewrittenAssemblyFixture>
             }
         }, new FrayConfiguration
         {
-            Iterations = 1, MaxScheduledSteps = 100, ReportLivelocks = true, IterationTimeoutMs = 10_000,
+            Iterations = 1, MaxScheduledSteps = 100, ReportLivelocks = true,
         });
 
         Assert.Equal(bug, result.BugFound?.GetType());

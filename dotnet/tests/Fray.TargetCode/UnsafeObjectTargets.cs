@@ -548,6 +548,15 @@ public static class UnsafeObjectTargets
                 // Other tests may print something meanwhile.
                 Expect(counter.Count >= 4, $"{counter.Count}");
                 break;
+            case "the console while another thread redirects it":
+                log = new StringWriter();
+                WithConsole(log, () =>
+                {
+                    counter = new CharacterCounter(Console.Out);
+                    Run(() => Console.SetOut(counter), () => Console.Write('x'), () => Console.Write('x'));
+                });
+                Expect(log.ToString().Count(c => c == 'x') >= 2, $"{log}");
+                break;
             case "several calls with the lock of the console":
                 log = new StringWriter();
                 WithConsole(log, () => Run(() =>

@@ -36,9 +36,10 @@ jobs:
       - name: Test
         working-directory: dotnet
         shell: bash
+        # If a test hangs, this says which one.
         run: |
           for configuration in ${{ matrix.configurations }}; do
-            dotnet test --configuration $configuration --nologo
+            dotnet test --configuration $configuration --nologo --blame-hang-timeout 10m --blame-hang-dump-type none
           done
       - name: Follow the README
         if: matrix.configurations != 'Debug'

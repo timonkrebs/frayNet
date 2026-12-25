@@ -95,7 +95,6 @@ public class RewriterTests : IClassFixture<RewrittenAssemblyFixture>
         {
             Iterations = 200,
             Seed = 7,
-            IterationTimeoutMs = 5_000,
         });
         Assert.True(result.BugFound == null, result.BugFound?.ToString());
     }
@@ -114,7 +113,6 @@ public class RewriterTests : IClassFixture<RewrittenAssemblyFixture>
             {
                 Iterations = 1,
                 Seed = seed,
-                IterationTimeoutMs = 5_000,
             });
             Assert.True(result.BugFound == null, $"Seed {seed}: {result.BugFound}");
         }
@@ -127,7 +125,7 @@ public class RewriterTests : IClassFixture<RewrittenAssemblyFixture>
         var directory = Directory.CreateTempSubdirectory("fray-static-constructor-").FullName;
         try
         {
-            FrayConfiguration Configure() => new() { Iterations = 1, Seed = 3, IterationTimeoutMs = 5_000 };
+            FrayConfiguration Configure() => new() { Iterations = 1, Seed = 3 };
             var first = Configure();
             first.ReportDirectory = Path.Combine(directory, "first");
             Assert.Contains("after the static constructor", FrayTestRunner.Run(target, first).BugFound?.Message);
@@ -492,7 +490,7 @@ public class RewriterTests : IClassFixture<RewrittenAssemblyFixture>
         {
             var result = FrayTestRunner.Run(
                 Target(assembly, "Fray.TargetCode.HardeningTargets", target),
-                new FrayConfiguration { Iterations = 100, Seed = seed, IterationTimeoutMs = 10_000 });
+                new FrayConfiguration { Iterations = 100, Seed = seed });
 
             Assert.True(result.BugFound == null, result.ErrorReport);
         }

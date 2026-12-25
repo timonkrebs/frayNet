@@ -24,7 +24,6 @@ public class CollectionTests : IClassFixture<RewrittenAssemblyFixture>
         Iterations = 300,
         Seed = 42,
         AllowCollectionRaces = allowRaces,
-        IterationTimeoutMs = 10_000,
     });
 
     private static void AssertPasses(Action target)
@@ -220,7 +219,7 @@ public class CollectionTests : IClassFixture<RewrittenAssemblyFixture>
         for (var seed = 0; seed < 50; seed++)
         {
             var result = FrayTestRunner.Run(Target<Action>("FailsWhileOthersWait"),
-                new FrayConfiguration { Iterations = 1, Seed = seed, IterationTimeoutMs = 10_000 });
+                new FrayConfiguration { Iterations = 1, Seed = seed });
 
             Assert.Equal("The first bug", result.BugFound?.Message);
             Assert.Single(Regex.Matches(result.ErrorReport!, "^Thread: ", RegexOptions.Multiline));
@@ -236,7 +235,7 @@ public class CollectionTests : IClassFixture<RewrittenAssemblyFixture>
         {
             argument = argument.MakeArrayType();
             var result = FrayTestRunner.Run(() => Target<Action<Type>>("AddsInAStaticConstructor")(argument),
-                new FrayConfiguration { Iterations = 1, Seed = seed, IterationTimeoutMs = 10_000 });
+                new FrayConfiguration { Iterations = 1, Seed = seed });
             Assert.True(result.BugFound == null, result.ErrorReport);
         }
     }

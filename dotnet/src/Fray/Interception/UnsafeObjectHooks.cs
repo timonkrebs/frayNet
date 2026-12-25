@@ -35,11 +35,18 @@ public static class UnsafeObjectHooks
     /// <summary>Before a method of <see cref="Console"/> that uses <see cref="Console.Out"/> or <see cref="Console.In"/>.</summary>
     public static void OnConsoleCall(string method)
     {
-        if (FrayRuntime.IsControlled)
+        if (!FrayRuntime.IsControlled)
         {
-            Announce(method.StartsWith("Read", StringComparison.Ordinal) ? Console.In : Console.Out, method,
-                $"Console.{method}", isVirtual: true);
+            return;
         }
+        object Current() => method.StartsWith("Read", StringComparison.Ordinal) ? Console.In : Console.Out;
+        object announced;
+        do
+        {
+            announced = Current();
+            Announce(announced, method, $"Console.{method}", isVirtual: true);
+        }
+        while (Current() != announced); // Others may have redirected the console before it was the turn of the thread.
     }
 
     private static void Announce(object? obj, string method, string? caller, bool isVirtual)

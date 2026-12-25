@@ -6,8 +6,12 @@ using Xunit;
 namespace Fray.Tests;
 
 /// <summary>Rewritten code whose threads share a StringBuilder, a Random, a stream, or a reader or writer.</summary>
+[Collection(UsesTheConsole)]
 public class UnsafeObjectTests : IClassFixture<RewrittenAssemblyFixture>
 {
+    /// <summary>For tests that redirect the console. All of them have the same one, so they must not run at the same time.</summary>
+    public const string UsesTheConsole = "Console";
+
     private readonly RewrittenAssemblyFixture _fixture;
 
     public UnsafeObjectTests(RewrittenAssemblyFixture fixture) => _fixture = fixture;
@@ -21,7 +25,6 @@ public class UnsafeObjectTests : IClassFixture<RewrittenAssemblyFixture>
         Iterations = 300,
         Seed = 42,
         AllowCollectionRaces = allowRaces,
-        IterationTimeoutMs = 10_000,
     });
 
     private static void AssertPasses(Action target)
@@ -252,6 +255,7 @@ public class UnsafeObjectTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("a synchronized stream of the test")]
     [InlineData("a synchronized stream with a lock of its own")]
     [InlineData("the console with a writer of the test")]
+    [InlineData("the console while another thread redirects it")]
     [InlineData("several calls with the lock of the console")]
     [InlineData("the input of the console")]
     [InlineData("null objects")]

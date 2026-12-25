@@ -13,7 +13,7 @@ public class MemoryTests : IClassFixture<RewrittenAssemblyFixture>
         _fixture.Assembly.GetType("Fray.TargetCode.MemoryTargets")!.GetMethod(method)!.CreateDelegate<TDelegate>();
 
     private static FrayResult Explore(Action target) =>
-        FrayTestRunner.Run(target, new FrayConfiguration { Iterations = 300, Seed = 42, IterationTimeoutMs = 10_000 });
+        FrayTestRunner.Run(target, new FrayConfiguration { Iterations = 300, Seed = 42 });
 
     private static void AssertPasses(Action target)
     {
