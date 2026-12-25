@@ -168,10 +168,32 @@ public sealed class RewriterFileTests : IDisposable
     }
 
     /// <summary>
+    /// There is a WindowsBase.dll on every system, but this enum is only in the one that comes with WPF. To write
+    /// a default value, its type has to be known.
+    /// </summary>
+    [Fact]
+    public void FindsTheClassesOfWpf()
+    {
+        var (library, dependency) =
+            CreateLibraryWithDependency("WindowsBase", "System.Windows.Threading", "DispatcherPriority");
+        File.Delete(dependency);
+
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.False(Rewrite(library, library).AlreadyRewritten);
+            return;
+        }
+        var error = Assert.Throws<RewriteException>(() => Rewrite(library, library));
+        Assert.Contains($"{library} uses System.Windows.Threading.DispatcherPriority, but the WindowsBase.dll " +
+            "found here does not contain it", error.Message);
+    }
+
+    /// <summary>
     /// Creates <c>static int Read(Mode mode = (Mode)1) => Holder.Value</c>, where
     /// the enum and the field are declared in another assembly.
     /// </summary>
-    private (string Library, string Dependency) CreateLibraryWithDependency()
+    private (string Library, string Dependency) CreateLibraryWithDependency(string dependencyName = "Dependency",
+        string enumNamespace = "", string enumName = "Mode")
     {
         // Keeps the files open that it finds.
         using var resolver = new DefaultAssemblyResolver();
@@ -180,10 +202,10 @@ public sealed class RewriterFileTests : IDisposable
             new AssemblyNameDefinition(name, new Version(1, 0)), name,
             new ModuleParameters { Kind = ModuleKind.Dll, AssemblyResolver = resolver });
 
-        var dependencyPath = Path.Combine(_directory, "Dependency.dll");
-        using var dependency = Create("Dependency");
+        var dependencyPath = Path.Combine(_directory, dependencyName + ".dll");
+        using var dependency = Create(dependencyName);
         var types = dependency.MainModule.TypeSystem;
-        var mode = new TypeDefinition("", "Mode", TypeAttributes.Public | TypeAttributes.Sealed,
+        var mode = new TypeDefinition(enumNamespace, enumName, TypeAttributes.Public | TypeAttributes.Sealed,
             dependency.MainModule.ImportReference(typeof(Enum)));
         mode.Fields.Add(new FieldDefinition("value__",
             FieldAttributes.Public | FieldAttributes.SpecialName | FieldAttributes.RTSpecialName, types.Int32));
@@ -226,6 +248,11 @@ public sealed class RewriterFileTests : IDisposable
             Assert.Throws<RewriteException>(() => Rewrite(text, text)).Message);
         Assert.Equal("not an assembly", File.ReadAllText(text));
 
+        var half = CopyTarget();
+        File.WriteAllBytes(half, File.ReadAllBytes(half)[..100_000]);
+        Assert.Contains("not a valid .NET assembly",
+            Assert.Throws<RewriteException>(() => Rewrite(half, half)).Message);
+
         Assert.Contains("does not exist",
             Assert.Throws<RewriteException>(() => Rewrite(Path.Combine(_directory, "no.dll"), text)).Message);
 
@@ -236,6 +263,54 @@ public sealed class RewriterFileTests : IDisposable
         // Fray's shims would end up calling themselves.
         Assert.Contains("Fray itself",
             Assert.Throws<RewriteException>(() => Rewrite(typeof(FrayRuntime).Assembly.Location, text)).Message);
+    }
+
+    /// <summary>
+    /// Rewritten code needs Fray, which older versions of .NET cannot load. A project can have several target
+    /// frameworks, but only the tests for new ones have Fray next to them.
+    /// </summary>
+    [Theory]
+    [InlineData(".NETFramework,Version=v4.8", ".NET Framework 4.8", ".pdb")]
+    [InlineData(".NETFramework,Version=v4.8", null, ".pdb", "Fray.dll")] // A library that newer tests use.
+    [InlineData(".NETStandard,Version=v2.0", null, ".pdb")]
+    [InlineData(".NETCoreApp,Version=v3.1", ".NET Core 3.1", ".runtimeconfig.json")]
+    [InlineData(".NETCoreApp,Version=v7.0", ".NET 7.0", ".runtimeconfig.json")]
+    [InlineData(".NETCoreApp,Version=v7.0", null, ".deps.json")] // This is also a library.
+    [InlineData(".NETCoreApp,Version=v8.0", null, ".runtimeconfig.json")]
+    [InlineData(".NETCoreApp,Version=v10.0", null, ".runtimeconfig.json")]
+    public void RefusesTestsForOldVersionsOfDotNet(string framework, string? refused, params string[] neighbors)
+    {
+        var path = CopyTarget();
+        using (var assembly = AssemblyDefinition.ReadAssembly(path, new ReaderParameters { InMemory = true }))
+        {
+            assembly.CustomAttributes.Single(a => a.AttributeType.Name == "TargetFrameworkAttribute")
+                .ConstructorArguments[0] = new CustomAttributeArgument(assembly.MainModule.TypeSystem.String, framework);
+            assembly.Write(path);
+        }
+        foreach (var neighbor in neighbors)
+        {
+            if (neighbor == "Fray.dll")
+            {
+                File.Copy(typeof(FrayRuntime).Assembly.Location, Path.Combine(_directory, neighbor));
+            }
+            else if (neighbor != ".pdb")
+            {
+                File.WriteAllText(Path.ChangeExtension(path, neighbor), "{}");
+            }
+        }
+        var bytes = File.ReadAllBytes(path);
+
+        var (exitCode, output, error) = RunCommand("--in-place", path);
+
+        if (refused == null)
+        {
+            Assert.Equal((0, ""), (exitCode, error));
+            Assert.Contains($"Rewrote {path}", output);
+            return;
+        }
+        Assert.Equal(1, exitCode);
+        Assert.Contains($"FRAY000: {path} was built for {refused}, but Fray needs .NET 8 or later.", error);
+        Assert.Equal(bytes, File.ReadAllBytes(path));
     }
 
     [Fact]
@@ -272,6 +347,36 @@ public sealed class RewriterFileTests : IDisposable
         Assert.Contains($"Rewrote {path}", output);
     }
 
+    /// <summary>Such as the build of another project with the same output directory.</summary>
+    [Theory]
+    [InlineData("Fray.TargetCode.dll")]
+    [InlineData("Fray.TargetCode.pdb")]
+    [InlineData("Fray.TargetCode.deps.json")]
+    public void CommandWaitsForFilesThatAnotherProgramWrites(string name)
+    {
+        var path = CopyTarget();
+        File.WriteAllText(Path.Combine(_directory, "Fray.TargetCode.deps.json"), "{}");
+        FileStream Write() => new(Path.Combine(_directory, name), FileMode.Open, FileAccess.Write, FileShare.None);
+
+        using (Write())
+        {
+            var (exitCode, _, error) = RunCommand("--in-place", _directory);
+            Assert.Equal(1, exitCode);
+            Assert.StartsWith("fray-rewrite : error FRAY000: ", error);
+            Assert.Contains("used by another process", error);
+        }
+
+        var file = Write();
+        using (new Timer(_ => file.Dispose(), null, dueTime: 500, Timeout.Infinite))
+        {
+            var (exitCode, output, error) = RunCommand("--in-place", _directory);
+            Assert.Equal((0, ""), (exitCode, error));
+            Assert.Contains($"Rewrote {path}", output);
+            // The symbols are there as well.
+            Assert.Matches(@"Targets\.cs\(\d+\): warning FRAY001", output);
+        }
+    }
+
     [Fact]
     public void CommandWarnsThatACopyWithTheSameNameIsNotUsed()
     {
@@ -298,6 +403,52 @@ public sealed class RewriterFileTests : IDisposable
         File.Delete(Path.ChangeExtension(path, ".pdb"));
         Assert.Contains($"{path}: warning FRAY001: System.IAsyncResult is not controlled by " +
             "Fray (AsyncWaitHandle; 1 place, first in UncontrolledTargets.BlocksForReal).", RunCommand(path).Output);
+    }
+
+    [Fact]
+    public void CommandWarnsAboutTheMessagesOfWindows()
+    {
+        using var program = AssemblyDefinition.CreateAssembly(
+            new AssemblyNameDefinition("Program", new Version(1, 0)), "Program", ModuleKind.Dll);
+        var module = program.MainModule;
+        // Only the names matter, so the test runs on every system.
+        var windows = new AssemblyNameReference("WindowsBase", new Version(4, 0, 0, 0));
+        module.AssemblyReferences.Add(windows);
+        var type = new TypeDefinition("", "Program", TypeAttributes.Public, module.TypeSystem.Object);
+        module.Types.Add(type);
+        MethodDefinition Create(string name, params (string Namespace, string Type, string Member)[] calls)
+        {
+            var method = new MethodDefinition(name, MethodAttributes.Public | MethodAttributes.Static,
+                module.TypeSystem.Void);
+            var il = method.Body.GetILProcessor();
+            foreach (var call in calls)
+            {
+                il.Emit(OpCodes.Call, new MethodReference(call.Member, module.TypeSystem.Void,
+                    new TypeReference(call.Namespace, call.Type, module, windows)));
+            }
+            il.Emit(OpCodes.Ret);
+            type.Methods.Add(method);
+            return method;
+        }
+        const string wpf = "System.Windows.Threading";
+        const string forms = "System.Windows.Forms";
+        // Every program starts like this, and no test does it.
+        module.EntryPoint = Create("Main", ("System.Windows", "Application", "Run"), (forms, "Application", "Run"));
+        Create("Use", (wpf, "Dispatcher", "get_CurrentDispatcher"), (wpf, "Dispatcher", "CheckAccess"),
+            (wpf, "Dispatcher", "InvokeAsync"), (wpf, "Dispatcher", "Run"), (wpf, "DispatcherTimer", "add_Tick"),
+            (wpf, "DispatcherTimer", "set_IsEnabled"), (forms, "Control", "get_InvokeRequired"),
+            (forms, "Control", "BeginInvoke"), (forms, "Application", "DoEvents"));
+        var path = Path.Combine(_directory, "Program.dll");
+        program.Write(path);
+
+        var warnings = Regex.Matches(RunCommand("--in-place", path).Output, @"warning (.+?) is not .+?\((.+?);");
+        Assert.Equal(new[]
+        {
+            "FRAY001: System.Windows.Forms.Application (DoEvents)",
+            "FRAY001: System.Windows.Forms.Control (BeginInvoke)",
+            "FRAY001: System.Windows.Threading.Dispatcher (InvokeAsync, Run)",
+            "FRAY001: System.Windows.Threading.DispatcherTimer (IsEnabled)",
+        }, warnings.Select(warning => $"{warning.Groups[1]} ({warning.Groups[2]})"));
     }
 
     [Fact]

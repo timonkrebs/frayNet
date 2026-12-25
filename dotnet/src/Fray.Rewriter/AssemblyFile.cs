@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Runtime.InteropServices;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
@@ -18,17 +19,17 @@ internal static class AssemblyFile
         }
         try
         {
-            return Read(path, withSymbols: true);
+            return Insist(() => Read(path, withSymbols: true));
         }
-        catch (Exception e) when (e is not UnauthorizedAccessException)
+        catch (Exception e) when (!IsAccessError(e))
         {
             // Unusable symbols are no reason to give up on the assembly.
         }
         try
         {
-            return Read(path, withSymbols: false);
+            return Insist(() => Read(path, withSymbols: false));
         }
-        catch (Exception e) when (e is not UnauthorizedAccessException)
+        catch (Exception e) when (!IsAccessError(e))
         {
             throw new RewriteException($"{path} is not a valid .NET assembly.", e);
         }
@@ -36,25 +37,10 @@ internal static class AssemblyFile
 
     private static AssemblyDefinition Read(string path, bool withSymbols)
     {
-        // References are searched next to the assembly and in the installed
-        // frameworks (such as ASP.NET Core), not in the current directory.
-        var resolver = new InMemoryResolver();
-        foreach (var directory in resolver.GetSearchDirectories())
-        {
-            resolver.RemoveSearchDirectory(directory);
-        }
-        resolver.AddSearchDirectory(Path.GetDirectoryName(Path.GetFullPath(path)));
-        // Newer versions contain everything of the older ones, so they go first.
-        var frameworks = Path.GetFullPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "..", ".."));
-        foreach (var directory in Directory.GetDirectories(frameworks).SelectMany(Directory.GetDirectories)
-            .OrderByDescending(VersionOf))
-        {
-            resolver.AddSearchDirectory(directory);
-        }
         var symbols = Path.ChangeExtension(path, ".pdb");
         return AssemblyDefinition.ReadAssembly(path, new ReaderParameters
         {
-            AssemblyResolver = resolver,
+            AssemblyResolver = new Resolver(Path.GetDirectoryName(Path.GetFullPath(path))!),
             // Closes both files right away: they may be the ones to be replaced.
             InMemory = true,
             SymbolStream = withSymbols && File.Exists(symbols) ? new MemoryStream(File.ReadAllBytes(symbols)) : null,
@@ -64,19 +50,50 @@ internal static class AssemblyFile
         });
     }
 
-    /// <summary>Closes files right away, too: they may be the next ones to be replaced.</summary>
-    private sealed class InMemoryResolver : DefaultAssemblyResolver
+    /// <summary>
+    /// Finds references next to the assembly and in the installed frameworks (such as ASP.NET Core), but
+    /// not in the current directory.
+    /// </summary>
+    private sealed class Resolver : DefaultAssemblyResolver
     {
+        private readonly string[] _frameworks;
+
+        public Resolver(string directory)
+        {
+            foreach (var other in GetSearchDirectories())
+            {
+                RemoveSearchDirectory(other);
+            }
+            AddSearchDirectory(directory);
+            var frameworks = Path.GetFullPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "..", ".."));
+            _frameworks = Directory.GetDirectories(frameworks).SelectMany(Directory.GetDirectories)
+                .OrderByDescending(VersionOf).ToArray();
+        }
+
+        /// <summary>Of a framework directory such as <c>10.0.1</c> or <c>11.0.0-preview.1</c>.</summary>
+        private static Version? VersionOf(string directory) =>
+            Version.TryParse(Path.GetFileName(directory).Split('-')[0], out var version) ? version : null;
+
         public override AssemblyDefinition Resolve(AssemblyNameReference name, ReaderParameters parameters)
         {
+            // Closes files right away, too: they may be the next ones to be replaced.
             parameters.InMemory = true;
             return base.Resolve(name, parameters);
         }
-    }
 
-    /// <summary>Of a framework directory such as <c>10.0.1</c> or <c>11.0.0-preview.1</c>.</summary>
-    private static Version? VersionOf(string directory) =>
-        Version.TryParse(Path.GetFileName(directory).Split('-')[0], out var version) ? version : null;
+        /// <summary>
+        /// Several frameworks can have an assembly with the same name. In that of WPF, for example, there are the
+        /// classes that are missing in the WindowsBase.dll of every other one. .NET takes the newest one as well.
+        /// </summary>
+        protected override AssemblyDefinition? SearchDirectory(AssemblyNameReference name,
+            IEnumerable<string> directories, ReaderParameters parameters) =>
+            base.SearchDirectory(name, directories, parameters) ??
+            base.SearchDirectory(name, _frameworks.OrderByDescending(directory =>
+            {
+                var file = Path.Combine(directory, name.Name + ".dll");
+                return File.Exists(file) ? AssemblyName.GetAssemblyName(file).Version : null;
+            }), parameters);
+    }
 
     /// <summary>
     /// Writes to a temporary directory first and then replaces
@@ -115,9 +132,19 @@ internal static class AssemblyFile
                 $"{module.FileName} uses {e.AssemblyReference.Name}.dll, which is not next to it. Rewrite the " +
                 "copy in a directory with all its dependencies, such as the output directory of the test project.", e);
         }
+        catch (ResolutionException e)
+        {
+            throw new RewriteException(
+                $"{module.FileName} uses {e.Member.FullName}, but the {e.Scope.Name}.dll found here does not contain " +
+                "it. Rewrite the assembly where it can also run.", e);
+        }
         finally
         {
-            Insist(() => Directory.Delete(temporaryDirectory, recursive: true));
+            Insist(() =>
+            {
+                Directory.Delete(temporaryDirectory, recursive: true);
+                return true;
+            });
         }
     }
 
@@ -125,7 +152,11 @@ internal static class AssemblyFile
     {
         try
         {
-            Insist(() => File.Move(written, path, overwrite: true));
+            Insist(() =>
+            {
+                File.Move(written, path, overwrite: true);
+                return true;
+            });
         }
         catch (Exception e) when (IsAccessError(e))
         {
@@ -135,24 +166,27 @@ internal static class AssemblyFile
     }
 
     /// <summary>
-    /// On Windows, a file cannot be replaced or deleted while another program uses it. A virus
-    /// scanner often does so for a moment, just after a build has written the file.
+    /// Tries again for a while if another program uses the file. That can be the build of another
+    /// project with the same output directory. On Windows, a virus scanner often looks at a file just
+    /// after a build has written it, and nobody can replace or delete it in the meantime.
     /// </summary>
-    private static void Insist(Action change)
+    public static T Insist<T>(Func<T> access)
     {
         for (var attempt = 1; ; attempt++)
         {
             try
             {
-                change();
-                return;
+                return access();
             }
-            catch (Exception e) when (OperatingSystem.IsWindows() && attempt < MaxAttempts && IsAccessError(e))
+            catch (Exception e) when (attempt < MaxAttempts && IsAccessError(e) &&
+                (OperatingSystem.IsWindows() || e is not UnauthorizedAccessException))
             {
                 Thread.Sleep(RetryDelayMs);
             }
         }
     }
 
-    private static bool IsAccessError(Exception e) => e is IOException or UnauthorizedAccessException;
+    /// <summary>Unlike an error in the content of the file, such as an <see cref="EndOfStreamException"/>.</summary>
+    private static bool IsAccessError(Exception e) =>
+        e is UnauthorizedAccessException or FileLoadException || e.GetType() == typeof(IOException);
 }

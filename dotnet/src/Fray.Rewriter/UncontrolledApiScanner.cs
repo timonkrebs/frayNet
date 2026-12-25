@@ -100,6 +100,27 @@ internal sealed class UncontrolledApiScanner
         ["System.ComponentModel.BackgroundWorker"] = "CancellationPending IsBusy CancelAsync",
     };
 
+    /// <summary>
+    /// The members of WPF and Windows Forms that read the messages of a thread's windows, or that let such a
+    /// thread run code.
+    /// </summary>
+    private static readonly Dictionary<string, string> WindowMessages = new()
+    {
+        ["System.Windows.Application"] = "Run",
+        ["System.Windows.Window"] = "ShowDialog",
+        ["System.Windows.Threading.Dispatcher"] =
+            "BeginInvoke BeginInvokeShutdown Invoke InvokeAsync InvokeShutdown PushFrame Run Yield",
+        ["System.Windows.Threading.DispatcherExtensions"] = "BeginInvoke Invoke",
+        ["System.Windows.Threading.DispatcherOperation"] = "Wait",
+        ["System.Windows.Threading.DispatcherSynchronizationContext"] = ".ctor",
+        ["System.Windows.Threading.DispatcherTimer"] = "IsEnabled Start",
+        ["System.Windows.Forms.Application"] = "DoEvents Run",
+        ["System.Windows.Forms.Control"] = "BeginInvoke EndInvoke Invoke InvokeAsync",
+        ["System.Windows.Forms.Form"] = "ShowDialog ShowDialogAsync",
+        ["System.Windows.Forms.Timer"] = "Enabled Start",
+        ["System.Windows.Forms.WindowsFormsSynchronizationContext"] = ".ctor",
+    };
+
     private static readonly HashSet<string> OtherConcurrencyTypes = new()
     {
         "System.Lazy", "System.TimeProvider", "System.Timers.Timer", "System.ComponentModel.BackgroundWorker",
@@ -189,6 +210,15 @@ internal sealed class UncontrolledApiScanner
             return;
         }
         var member = MemberName(target);
+        if (WindowMessages.TryGetValue(type, out var relevant))
+        {
+            // No test calls the method that starts the application.
+            if (Contains(relevant, member) && method != method.Module.EntryPoint)
+            {
+                Report(UncontrolledApiKind.Unsupported, type, Signature(member, target), method, instruction);
+            }
+            return;
+        }
         if (!IsConcurrencyType(type) || !Matters(type, member, target))
         {
             return;

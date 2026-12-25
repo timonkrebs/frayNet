@@ -134,8 +134,13 @@ Then let the test project run it after every build:
 This rewrites the copies of the test project and of all projects it uses in the
 output directory of the tests. Packages and the output of the other projects stay
 as they are. `UseUtf8Encoding` only matters on Windows, for warnings about files with
-an umlaut in their path, for example. The tests, and the code they test, can then use
-plain .NET:
+an umlaut in their path, for example.
+
+Fray needs .NET 8 or later. If the tests also run on .NET Framework, for example, add
+`Condition="'$(TargetFramework)' != 'net48'"` to this target and to the reference to
+`FrayNet.Xunit`.
+
+The tests, and the code they test, can then use plain .NET:
 
 ```csharp
 [FrayFact]
@@ -159,7 +164,7 @@ They appear as warnings of the build:
 
 | Warning | Meaning |
 | ------- | ------- |
-| `FRAY001` | Blocks for real or runs code on other threads, such as `AsParallel`, `BackgroundWorker` or `RegisterWaitForSingleObject`. Tests that use it can hang, fail for no reason or miss bugs. |
+| `FRAY001` | Blocks for real or runs code on other threads, such as `AsParallel`, `BackgroundWorker` or `Dispatcher.Invoke`. Tests that use it can hang, fail for no reason or miss bugs. |
 | `FRAY002` | Works, but Fray does not switch threads there, such as `SpinWait`. Bugs around it can be missed, and a loop that waits for a change can hang. |
 | `FRAY003` | One of your assemblies is used but has not been rewritten. This only happens if you name single assemblies instead of a directory. |
 
