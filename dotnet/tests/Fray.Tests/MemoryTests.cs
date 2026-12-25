@@ -81,6 +81,8 @@ public class MemoryTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("Volatile for an element")]
     [InlineData("Volatile for a string")]
     [InlineData("passed to .NET")]
+    [InlineData("private field")]
+    [InlineData("private method")]
     [InlineData("static field in a constructor")]
     [InlineData("class of .NET")]
     [InlineData("class of another project")]

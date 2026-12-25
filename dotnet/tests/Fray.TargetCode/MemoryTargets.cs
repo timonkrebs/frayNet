@@ -58,6 +58,21 @@ public static class MemoryTargets
     {
     }
 
+    private sealed class Closed
+    {
+        private int _number;
+
+        public int Number => _number;
+
+        private void Grow() => _number++;
+    }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_number")]
+    private static extern ref int NumberOf(Closed closed);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "Grow")]
+    private static extern void Grow(Closed closed);
+
     private sealed unsafe class Data
     {
         public readonly sbyte[] SBytes = new sbyte[3];
@@ -85,6 +100,7 @@ public static class MemoryTargets
         public readonly Box<int> Box = new();
         public readonly Box<string> Text = new() { Value = "" };
         public readonly NumberBox Derived = new();
+        public readonly Closed Closed = new();
         public readonly StrongBox<int> StrongBox = new();
         public readonly Statistics Statistics = new();
         public readonly int* Native = (int*)NativeMemory.AllocZeroed(3, sizeof(int));
@@ -192,6 +208,8 @@ public static class MemoryTargets
             case "Volatile for an element": Volatile.Write(ref data.Longs[1], Volatile.Read(ref data.Longs[1]) + 1); break;
             case "Volatile for a string": Volatile.Write(ref data.Strings[1], Volatile.Read(ref data.Strings[1]) + "x"); break;
             case "passed to .NET": int.TryParse($"{data.Ints[1] + 1}", out data.Ints[1]); break;
+            case "private field": NumberOf(data.Closed)++; break;
+            case "private method": Grow(data.Closed); break;
             case "static field in a constructor": Expect(new Numbered().Number > 0, place); break;
             case "class of .NET": data.StrongBox.Value++; break;
             case "class of another project": data.Statistics.Count++; break;
@@ -213,7 +231,7 @@ public static class MemoryTargets
         (data.Point.Inner.Maybe ?? 0) + _staticPoint.X + data.Tuple.Count + (data.Maybe ?? 0) + data.Buffer[1] +
         data.Box.Value + data.Text.Value.Length + data.Box.Values[1] + data.Box.Entry.Content + data.Box.Property +
         data.Derived.Value + data.Number + data.Ints[0] + data.Memory.Span[1] + data.Native[1] + data.VolatileNumber +
-        Numbered.Last + data.StrongBox.Value + data.Statistics.Count + Statistics.Total + data.Statistics.Extremes.Largest;
+        data.Closed.Number + Numbered.Last + data.StrongBox.Value + data.Statistics.Count + Statistics.Total + data.Statistics.Extremes.Largest;
 
     private static Data Reset()
     {

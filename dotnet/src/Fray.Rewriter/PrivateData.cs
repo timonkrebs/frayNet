@@ -100,7 +100,7 @@ internal sealed class PrivateData
     /// <summary>Such as the constructor of a base class, which could start a thread that uses the object.</summary>
     private static bool KeepsNewObject(MethodReference constructor, ModuleDefinition module)
     {
-        if (constructor.TryResolve() is not { HasBody: true } definition || !definition.Module.IsNextTo(module))
+        if (constructor.TryResolve() is not { } definition || !definition.HasCode() || !definition.Module.IsNextTo(module))
         {
             return true; // .NET does not do such things.
         }

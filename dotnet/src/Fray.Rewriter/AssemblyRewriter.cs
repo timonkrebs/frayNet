@@ -158,7 +158,7 @@ public static class AssemblyRewriter
         {
             foreach (var method in type.Methods)
             {
-                if (!method.HasBody)
+                if (!method.HasCode())
                 {
                     continue;
                 }

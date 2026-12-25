@@ -118,7 +118,24 @@ internal sealed class MethodGroups
         il.Emit(OpCodes.Callvirt, called);
         il.Emit(OpCodes.Ret);
         Container.Methods.Add(caller);
+        CopyConstraints(target, called, caller);
         return caller;
+    }
+
+    /// <summary>Without them, the runtime refuses to compile the new method.</summary>
+    private void CopyConstraints(MethodReference target, MethodReference called, MethodDefinition caller)
+    {
+        var originals = target.DeclaringType.Resolve().GenericParameters.Concat(target.Resolve().GenericParameters);
+        foreach (var (parameter, original) in caller.GenericParameters.Zip(originals))
+        {
+            // Only a type can be covariant or contravariant.
+            parameter.Attributes = original.Attributes & ~GenericParameterAttributes.VarianceMask;
+            foreach (var constraint in original.Constraints)
+            {
+                parameter.Constraints.Add(new GenericParameterConstraint(
+                    _module.ImportReference(constraint.ConstraintType.In(called), caller)));
+            }
+        }
     }
 
     private TypeDefinition Container

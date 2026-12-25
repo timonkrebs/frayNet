@@ -57,6 +57,12 @@ internal static class CecilExtensions
         }
     }
 
+    /// <summary>
+    /// Whether there is anything to rewrite. An <c>extern</c> method with an <c>[UnsafeAccessor]</c>
+    /// looks as if it had a body, but the runtime creates its code.
+    /// </summary>
+    public static bool HasCode(this MethodDefinition method) => method.HasBody && method.Body.Instructions.Count > 0;
+
     /// <summary>Returns null if the assembly that declares the field is not available.</summary>
     public static FieldDefinition? TryResolve(this FieldReference field) => TryResolve(field.Resolve);
 
