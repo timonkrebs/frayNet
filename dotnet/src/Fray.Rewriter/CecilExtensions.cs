@@ -63,6 +63,9 @@ internal static class CecilExtensions
     /// <inheritdoc cref="TryResolve(FieldReference)"/>
     public static MethodDefinition? TryResolve(this MethodReference method) => TryResolve(method.Resolve);
 
+    /// <inheritdoc cref="TryResolve(FieldReference)"/>
+    public static TypeDefinition? TryResolve(this TypeReference type) => TryResolve(type.Resolve);
+
     private static T? TryResolve<T>(Func<T?> resolve) where T : class
     {
         try
@@ -84,9 +87,17 @@ internal static class CecilExtensions
     public static bool IsAsyncMethod(this TypeDefinition type) => type.IsCompilerGenerated() &&
         type.Interfaces.Any(i => i.InterfaceType.FullName == typeof(IAsyncStateMachine).FullName);
 
+    /// <summary>Whether it comes from the shared framework, or a package of it.</summary>
+    public static bool IsPartOfNet(this TypeReference type) =>
+        type.GetElementType().Scope.Name is var scope &&
+        (scope.StartsWith("System.", StringComparison.Ordinal) || scope is "mscorlib" or "netstandard");
+
     /// <summary>Whether both belong to the same application, unlike the assemblies of .NET.</summary>
     public static bool IsNextTo(this ModuleDefinition module, ModuleDefinition other) =>
         module == other || DirectoryOf(module) == DirectoryOf(other);
 
     private static string? DirectoryOf(ModuleDefinition module) => Path.GetDirectoryName(Path.GetFullPath(module.FileName));
+
+    public static bool StartsWithOneOf(this string name, params string[] beginnings) =>
+        beginnings.Any(beginning => name.StartsWith(beginning, StringComparison.Ordinal));
 }

@@ -34,7 +34,8 @@ internal sealed class MethodGroups
         if (instruction.OpCode.Code is not (Code.Ldftn or Code.Ldvirtftn) ||
             instruction.Operand is not MethodReference { HasThis: true } target ||
             // A delegate can only be bound to an object, not to a struct.
-            target.DeclaringType.IsValueType || CollectionCalls.UseOf(target) == null)
+            target.DeclaringType.IsValueType ||
+            (CollectionCalls.UseOf(target) == null && UnsafeObjectCalls.UseOf(target) == null))
         {
             return;
         }
@@ -126,7 +127,7 @@ internal sealed class MethodGroups
         {
             if (_container == null)
             {
-                _container = new TypeDefinition("Fray.Generated", "CollectionCalls",
+                _container = new TypeDefinition("Fray.Generated", "MethodGroups",
                     TypeAttributes.Class | TypeAttributes.NotPublic | TypeAttributes.Abstract | TypeAttributes.Sealed,
                     _module.TypeSystem.Object);
                 _module.Types.Add(_container);

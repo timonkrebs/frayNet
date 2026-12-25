@@ -63,6 +63,34 @@ internal sealed class Operands
     public int PositionOfResult(Instruction instruction) =>
         PositionAbove(RemoveOperands(instruction, _stackBefore.GetValueOrDefault(instruction)));
 
+    /// <summary>The declared type of the object that the instruction pushes. Null if it is not known.</summary>
+    public TypeReference? TypeOfResult(Instruction instruction)
+    {
+        switch (instruction.Operand)
+        {
+            case VariableDefinition variable:
+                return variable.VariableType;
+            case ParameterDefinition parameter:
+                return parameter.ParameterType;
+            case FieldReference field:
+                return field.FieldType.In(field);
+            case MethodReference method when instruction.OpCode.FlowControl == FlowControl.Call:
+                return instruction.OpCode.Code == Code.Newobj ? method.DeclaringType : method.ReturnType.In(method);
+            case TypeReference type when instruction.OpCode.Code == Code.Newarr:
+                return new ArrayType(type);
+            // Such as a cast
+            case TypeReference type when instruction.OpCode.Code is Code.Castclass or Code.Isinst or Code.Ldelem_Any or Code.Ldobj:
+                return type;
+            // An element of an array, or what a reference leads to
+            default:
+                return instruction.OpCode.Code is Code.Ldelem_Ref or Code.Ldind_Ref && OriginOf(instruction, 0) is { } container &&
+                    TypeOfResult(container)?.WithoutModifiers() is TypeSpecification { ElementType: var element } and
+                        (ArrayType or ByReferenceType)
+                    ? element
+                    : null;
+        }
+    }
+
     /// <summary>
     /// Which instructions take the result, as which operand. Those that may also get
     /// the result of another instruction instead are missing (see <see cref="IsMerged"/>).

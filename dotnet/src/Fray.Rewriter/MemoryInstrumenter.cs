@@ -151,7 +151,7 @@ internal sealed class MemoryInstrumenter
     /// <summary>
     /// Such as <c>string.Empty</c>. The <c>readonly</c> fields of the user's assemblies never
     /// change either. But reading one may be all that a thread does between two calls of the
-    /// same <c>StringBuilder</c>, and other threads need the opportunity to use it there.
+    /// same <c>HashAlgorithm</c>, and other threads need the opportunity to use it there.
     /// </summary>
     private bool IsConstantOfLibrary(FieldDefinition field) => field.IsInitOnly && !field.Module.IsNextTo(_module);
 

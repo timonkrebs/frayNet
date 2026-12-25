@@ -21,7 +21,7 @@ public static class RewriterCommand
                              loaded next to the original.
           --no-memory        Do not add scheduling points before accesses to fields,
                              arrays and other memory, nor before calls on collections
-                             that are not thread-safe.
+                             and other objects that are not thread-safe.
           -h, --help         Show this help.
         """;
 
