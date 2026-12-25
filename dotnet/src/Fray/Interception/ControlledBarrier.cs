@@ -176,8 +176,8 @@ public static class ControlledBarrier
                 // Only now, .NET looks whether the action has failed. If others have already ended the next phase, it
                 // is the action of that one.
                 runContext.BeforeObjectOperation(barrier, MemoryOpType.MemoryRead);
-                ThrowIfActionFailed(barrier);
             }
+            ThrowIfActionFailed(barrier);
         }
         return result;
     }
