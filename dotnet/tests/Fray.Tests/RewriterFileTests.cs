@@ -31,7 +31,7 @@ public sealed class RewriterFileTests : IDisposable
         foreach (var extension in new[] { ".dll", ".pdb" })
         {
             var file = "Fray.TargetCode" + extension;
-            File.Copy(Path.Combine(AppContext.BaseDirectory, file), Path.Combine(_directory, file));
+            File.Copy(Path.Combine(AppContext.BaseDirectory, file), Path.Combine(_directory, file), overwrite: true);
         }
         return Path.Combine(_directory, "Fray.TargetCode.dll");
     }
@@ -145,7 +145,8 @@ public sealed class RewriterFileTests : IDisposable
         var before = Directory.GetFileSystemEntries(_directory).Order().ToArray();
         var bytes = File.ReadAllBytes(path);
 
-        Assert.ThrowsAny<SystemException>(() => Rewrite(path, occupied));
+        var error = Assert.Throws<RewriteException>(() => Rewrite(path, occupied));
+        Assert.StartsWith($"{occupied} cannot be replaced.", error.Message);
 
         Assert.Equal(before, Directory.GetFileSystemEntries(_directory).Order());
         Assert.Equal(bytes, File.ReadAllBytes(path));
@@ -172,7 +173,8 @@ public sealed class RewriterFileTests : IDisposable
     /// </summary>
     private (string Library, string Dependency) CreateLibraryWithDependency()
     {
-        var resolver = new DefaultAssemblyResolver();
+        // Keeps the files open that it finds.
+        using var resolver = new DefaultAssemblyResolver();
         resolver.AddSearchDirectory(_directory);
         AssemblyDefinition Create(string name) => AssemblyDefinition.CreateAssembly(
             new AssemblyNameDefinition(name, new Version(1, 0)), name,
@@ -249,6 +251,25 @@ public sealed class RewriterFileTests : IDisposable
         Assert.Contains($"Rewrote {first}", output);
         Assert.Contains($"Rewrote {second}", output);
         Assert.Contains($"{second} has already been rewritten", RunCommand("--in-place", second).Output);
+    }
+
+    [Fact]
+    public void CommandWaitsForFilesThatAreInUse()
+    {
+        var path = CopyTarget();
+        var file = File.OpenRead(path);
+        var (exitCode, _, error) = RunCommand("--in-place", path);
+        // Elsewhere, this does not matter.
+        Assert.Equal(OperatingSystem.IsWindows() ? 1 : 0, exitCode);
+        Assert.Equal(OperatingSystem.IsWindows(), error.Contains($"FRAY000: {path} cannot be replaced."));
+        file.Dispose();
+
+        CopyTarget();
+        file = File.OpenRead(path);
+        using var end = new Timer(_ => file.Dispose(), null, dueTime: 500, Timeout.Infinite);
+        (exitCode, var output, error) = RunCommand("--in-place", path);
+        Assert.Equal((0, ""), (exitCode, error));
+        Assert.Contains($"Rewrote {path}", output);
     }
 
     [Fact]

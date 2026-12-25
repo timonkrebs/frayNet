@@ -7,6 +7,9 @@ namespace Fray.Rewriter;
 /// <summary>Reads and writes assemblies together with their debug symbols.</summary>
 internal static class AssemblyFile
 {
+    private const int MaxAttempts = 20;
+    private const int RetryDelayMs = 100;
+
     public static AssemblyDefinition Read(string path)
     {
         if (!File.Exists(path))
@@ -97,11 +100,11 @@ internal static class AssemblyFile
                     : module.SymbolReader is EmbeddedPortablePdbReader ? new EmbeddedPortablePdbWriterProvider()
                     : new PortablePdbWriterProvider(),
             });
-            File.Move(written, path, overwrite: true);
+            Replace(path, written);
             var writtenSymbols = Path.ChangeExtension(written, ".pdb");
             if (File.Exists(writtenSymbols))
             {
-                File.Move(writtenSymbols, Path.ChangeExtension(path, ".pdb"), overwrite: true);
+                Replace(Path.ChangeExtension(path, ".pdb"), writtenSymbols);
             }
         }
         catch (AssemblyResolutionException e)
@@ -112,7 +115,42 @@ internal static class AssemblyFile
         }
         finally
         {
-            Directory.Delete(temporaryDirectory, recursive: true);
+            Insist(() => Directory.Delete(temporaryDirectory, recursive: true));
         }
     }
+
+    private static void Replace(string path, string written)
+    {
+        try
+        {
+            Insist(() => File.Move(written, path, overwrite: true));
+        }
+        catch (Exception e) when (IsAccessError(e))
+        {
+            // The message of .NET does not say which file it is.
+            throw new RewriteException($"{path} cannot be replaced. Is another program using it? {e.Message}", e);
+        }
+    }
+
+    /// <summary>
+    /// On Windows, a file cannot be replaced or deleted while another program uses it. A virus
+    /// scanner often does so for a moment, just after a build has written the file.
+    /// </summary>
+    private static void Insist(Action change)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                change();
+                return;
+            }
+            catch (Exception e) when (OperatingSystem.IsWindows() && attempt < MaxAttempts && IsAccessError(e))
+            {
+                Thread.Sleep(RetryDelayMs);
+            }
+        }
+    }
+
+    private static bool IsAccessError(Exception e) => e is IOException or UnauthorizedAccessException;
 }

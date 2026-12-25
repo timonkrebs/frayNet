@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Runtime.InteropServices;
 using System.Timers;
 using static Fray.TargetCode.Check;
 using Timer = System.Timers.Timer;
@@ -398,9 +399,9 @@ public static class TimersTimerTargets
         using var longest = new Timer(int.MaxValue);
         longest.Start();
         Expect(longest.Interval == int.MaxValue && timer.Interval == tooLong, "The intervals are wrong.");
-        if (Environment.Version.Major < 9)
+        if (Environment.Version.Major < 9 && RuntimeInformation.ProcessArchitecture == Architecture.X64)
         {
-            // Since .NET 9, a number that is too large becomes the largest one.
+            // Otherwise, a number that is too large becomes the largest one.
             Throws<ArgumentOutOfRangeException>(() => timer.Start());
             Throws<ArgumentOutOfRangeException>(() => longest.Interval = tooLong);
         }

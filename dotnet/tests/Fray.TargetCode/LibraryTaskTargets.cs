@@ -769,14 +769,19 @@ public static class LibraryTaskTargets
     {
         var content = File.ReadAllTextAsync(path);
         var moment = Task.Delay(100);
-        Expect(await Task.WhenAny(moment, content) == content, "It has taken longer.");
+        var isFaster = await Task.WhenAny(moment, content) == content;
+        // Windows does not delete files that are still being read.
+        await content;
+        Expect(isFaster, "It has taken longer.");
     });
 
     public static void AssumesThatFilesKeepTheirOrder() => WithFile(async path =>
     {
         var first = File.ReadAllTextAsync(path);
         var second = File.ReadAllTextAsync(path);
-        Expect(await Task.WhenAny(first, second) == first, "The second one was faster.");
+        var isFaster = await Task.WhenAny(first, second) == first;
+        await Task.WhenAll(first, second);
+        Expect(isFaster, "The second one was faster.");
     });
 
     /// <summary>The sum can change while one of the methods waits for the file.</summary>

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Fray.Core;
 using Xunit;
 
@@ -90,6 +91,56 @@ public class PeriodicTimerTests : IClassFixture<RewrittenAssemblyFixture>
             var result = Explore(() => use(timer), iterations: 1);
             Assert.True(result.BugFound == null, result.ErrorReport);
         }
+    }
+
+    [Fact]
+    public void AnOlderTimerCanStillBeAboutToTick()
+    {
+        for (var seed = 0; seed < 20; seed++)
+        {
+            using var isAboutToTick = new ManualResetEventSlim();
+            using var goOn = new ManualResetEventSlim();
+            using var hasTicked = new ManualResetEventSlim();
+            var ticks = 0;
+            var timer = Target<Func<Action<Action>, PeriodicTimer>>("CreateWithSlowTicks")(deliver =>
+            {
+                var isFirst = Interlocked.Increment(ref ticks) == 1;
+                if (isFirst)
+                {
+                    isAboutToTick.Set();
+                    goOn.Wait();
+                }
+                deliver();
+                if (isFirst)
+                {
+                    hasTicked.Set();
+                }
+            });
+            isAboutToTick.Wait();
+            var result = FrayTestRunner.Run(() => Target<Action<PeriodicTimer, Action>>("WaitsWhile")(timer, () =>
+            {
+                goOn.Set();
+                hasTicked.Wait();
+            }), new FrayConfiguration { Iterations = 1, Seed = seed, AllowUncontrolledThreads = true });
+            Assert.True(result.BugFound == null, result.ErrorReport);
+        }
+    }
+
+    /// <summary>Whoever waits for a real tick goes on within it, so it only ends after the test.</summary>
+    [Fact]
+    public void AnOlderTimerCanStartTheTest()
+    {
+        var timer = Target<Func<PeriodicTimer>>("Create")();
+        var results = new BlockingCollection<FrayResult>();
+        Target<Action<PeriodicTimer, Action>>("OnTheNextTick")(timer, () =>
+            results.Add(Explore(() => Target<Action<PeriodicTimer, Action>>("WaitsWhile")(timer, () => { }))));
+
+        var result = results.Take();
+        Assert.True(result.BugFound == null, result.ErrorReport);
+        Assert.InRange(result.ElapsedMilliseconds, 0, 20_000);
+
+        // After the test, it is a real one again.
+        WithoutFray.Run(() => Assert.True(Target<Func<PeriodicTimer, bool>>("TicksAgain")(timer)));
     }
 
     /// <summary>In .NET, it stops the timer sooner or later. A replay could then take another course.</summary>

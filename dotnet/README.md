@@ -376,7 +376,7 @@ and 11:
 - For a value task with a source of its own, such as that of an async iterator, it does
   not matter in which context the source completes.
 
-There are two differences. If more than 500 methods go on within each other, the next
+There are two differences. If more than 250 methods go on within each other, the next
 one gets a thread of its own, whereas .NET waits until the stack is almost full. And if a
 library completes a task in another way than at the end of an async method, for example
 with a `TaskCompletionSource`, the test usually goes on elsewhere, because the library may

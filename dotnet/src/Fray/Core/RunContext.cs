@@ -230,7 +230,7 @@ public sealed class RunContext
         else
         {
             report.Append($"Thread: {FrayRuntime.CurrentThreadContext?.Name ?? Thread.CurrentThread.Name ?? "<unknown>"}\n");
-            report.Append(e.ToString());
+            report.Append(e.ToString().WithUnixLineEndings());
             report.Append('\n');
         }
         ErrorReport = report.ToString();
