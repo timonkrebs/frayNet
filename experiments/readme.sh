@@ -6,6 +6,9 @@ set -euo pipefail
 framework=$1 # such as net10.0
 root=$(cd "$(dirname "$0")/../dotnet" && pwd)
 work=$(mktemp -d)
+if command -v cygpath > /dev/null; then
+  work=$(cygpath -w "$work") # NuGet does not accept other paths on Windows.
+fi
 echo "Working in $work"
 
 # Neither the settings nor the packages of whoever runs this are used or changed.
