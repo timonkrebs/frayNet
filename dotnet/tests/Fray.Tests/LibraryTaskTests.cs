@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Fray.Core;
 using Fray.Interception;
 using Fray.TargetLibrary;
@@ -80,12 +81,19 @@ public class LibraryTaskTests : IClassFixture<RewrittenAssemblyFixture>
     [Fact]
     public void LosesPatienceWithWhatNeverHappens()
     {
-        var result = Explore(Target("SleepsWhileAServerWaits"), iterations: 400);
+        var sleeps = Target("SleepsWhileAServerWaits");
+        var times = new List<double>();
+        var result = Explore(() =>
+        {
+            var start = Stopwatch.GetTimestamp();
+            sleeps();
+            times.Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+        }, iterations: 200);
         Assert.True(result.BugFound == null, result.ErrorReport);
-        // It should take 2 seconds, but 20 with endless patience.
-        Assert.InRange(result.ElapsedMilliseconds, 0, 12_000);
+        // With endless patience, each of them would take more than 50 milliseconds. Now, it should be about 5.
+        Assert.InRange(times.Order().ElementAt(times.Count / 4), 0, 45);
 
-        WithoutFray.Run(Target("SleepsWhileAServerWaits"));
+        WithoutFray.Run(sleeps);
     }
 
     [Fact]

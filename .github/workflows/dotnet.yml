@@ -12,11 +12,18 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    name: test (${{ matrix.os }}, ${{ matrix.configurations }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        configuration: [Debug, Release]
+        os: [ubuntu-latest, windows-latest]
+        configurations: [Debug, Release]
+        include:
+          # There are few runners with macOS, so one of them does everything.
+          - os: macos-latest
+            configurations: Debug Release
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -28,13 +35,21 @@ jobs:
             11.0.x
       - name: Test
         working-directory: dotnet
-        run: dotnet test --configuration ${{ matrix.configuration }} --nologo
+        shell: bash
+        run: |
+          for configuration in ${{ matrix.configurations }}; do
+            dotnet test --configuration $configuration --nologo
+          done
+      - name: Follow the README
+        if: matrix.configurations != 'Debug'
+        shell: bash
+        run: dotnet/tests/readme.sh net10.0
       - name: Pack
-        if: matrix.configuration == 'Release'
+        if: matrix.os == 'ubuntu-latest' && matrix.configurations == 'Release'
         working-directory: dotnet
         run: dotnet pack --configuration Release --output packages --nologo
       - uses: actions/upload-artifact@v4
-        if: matrix.configuration == 'Release'
+        if: matrix.os == 'ubuntu-latest' && matrix.configurations == 'Release'
         with:
           name: nuget-packages
           path: dotnet/packages/*.nupkg

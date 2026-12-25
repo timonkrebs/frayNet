@@ -5,7 +5,8 @@ testing framework for the JVM. Fray.NET runs multithreaded .NET code under a
 deterministic, exploration-based scheduler: one controlled thread executes at
 a time, every synchronization operation is a scheduling point, and a pluggable
 scheduler decides which thread runs next. Failing schedules are recorded and
-can be [replayed](#reports-and-replay). It supports .NET 8, 10 and 11.
+can be [replayed](#reports-and-replay), also on another machine. It supports
+.NET 8, 10 and 11 on Linux, Windows and macOS.
 
 ```csharp
 var result = FrayTestRunner.Run(() =>
@@ -459,7 +460,8 @@ after the other. `[FrayFact]` has this property, too.
 - Copying a struct is a single step. In reality, another thread can see a mixture of
   the old and the new value.
 - All threads see at once what one of them writes. Fray does not notice that a
-  `volatile` is missing.
+  `volatile` is missing. In reality, that is more likely to cause trouble on ARM
+  processors, such as those of current Macs, than on others.
 
 ## Engine vs. instrumentation
 
@@ -482,7 +484,7 @@ dotnet pack -c Release -o "$HOME/fray-packages"
 dotnet nuget add source "$HOME/fray-packages" --name fray
 ```
 
-Use the same version of all three.
+On Windows, these commands need PowerShell. Use the same version of all three packages.
 
 Intentionally not ported: `StampedLock` and `LockSupport.park/unpark` (JVM
 idioms with no BCL counterpart — .NET code uses reader-writer locks and
@@ -500,7 +502,9 @@ dotnet test
 
 This runs the tests on every supported version of .NET that the SDK can build for,
 so all of them have to be installed. `dotnet test --framework net10.0` runs them on
-a single one.
+a single one. `tests/readme.sh net10.0` does what this file says about
+[rewriting](#testing-plain-code-with-the-il-rewriter) and [packages](#packages) in an
+empty directory. CI runs both on Linux, Windows and macOS.
 
 With `TrackTimelineCoverage` enabled, the runner counts distinct
 thread-ordering behaviors across iterations (upstream's timeline coverage):
