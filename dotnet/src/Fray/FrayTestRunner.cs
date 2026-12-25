@@ -281,7 +281,15 @@ public static class FrayTestRunner
                     failingSchedule = recorder.RecordingsAtError ?? recorder.Recordings.ToList();
                     if (!config.IsReplay && config.ReportDirectory != null)
                     {
-                        reportPath = SaveReport(config, context, scheduler, failingSchedule, errorReport, iteration);
+                        try
+                        {
+                            reportPath = SaveReport(config, context, scheduler, failingSchedule, errorReport, iteration);
+                        }
+                        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                        {
+                            // The bug matters more.
+                            errorReport += $"\nThe report could not be saved: {e.Message}\n";
+                        }
                     }
                 }
                 if (!config.ExploreMode)

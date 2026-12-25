@@ -50,6 +50,27 @@ public class ReplayTests
         }
     }
 
+    /// <summary>For example because of missing rights, or because an editor has opened one of the files.</summary>
+    [Fact]
+    public void ABugCountsEvenIfItsReportCannotBeSaved()
+    {
+        var file = Path.GetTempFileName();
+        try
+        {
+            var result = FrayTestRunner.Run(LostUpdateBody,
+                new FrayConfiguration { Iterations = 500, Seed = 1234, ReportDirectory = file });
+
+            Assert.Contains("Lost update", result.BugFound?.Message);
+            Assert.Null(result.ReportPath);
+            Assert.Contains("Lost update", result.ErrorReport);
+            Assert.Contains("The report could not be saved: ", result.ErrorReport);
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    }
+
     private static void LockInversionBody()
     {
         var lockA = new FrayLock();
