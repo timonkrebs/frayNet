@@ -13,7 +13,7 @@ public class CallbackTests : IClassFixture<RewrittenAssemblyFixture>
         _fixture.Assembly.GetType("Fray.TargetCode.CallbackTargets")!.GetMethod(method)!.CreateDelegate<TDelegate>();
 
     private static FrayResult Explore(Action target) =>
-        FrayTestRunner.Run(target, new FrayConfiguration { Iterations = 300, Seed = 42, IterationTimeoutMs = 10_000 });
+        FrayTestRunner.Run(target, new FrayConfiguration { Iterations = 300, Seed = 42 });
 
     [Theory]
     [InlineData("own code")]

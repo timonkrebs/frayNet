@@ -10,9 +10,6 @@ namespace Fray.Tests;
 /// </summary>
 public class WindDownTests
 {
-    // Far more than a healthy iteration needs, even on a busy machine.
-    private const int HangTimeoutMs = 10_000;
-
     /// <summary>
     /// Correct programs whose background threads are still busy or waiting when
     /// the test body returns, as is normal for long-lived workers.
@@ -200,7 +197,6 @@ public class WindDownTests
                     Scheduler = scheduler,
                     Iterations = 100,
                     Seed = seed,
-                    IterationTimeoutMs = HangTimeoutMs,
                 });
 
                 Assert.True(result.BugFound == null, $"{scheduler}, seed {seed}: {result.ErrorReport}");
@@ -274,11 +270,10 @@ public class WindDownTests
                 Scheduler = scheduler,
                 Iterations = 1,
                 Seed = seed,
-                IterationTimeoutMs = HangTimeoutMs,
             });
 
             Assert.True(result.BugFound is null or InvalidOperationException, $"seed {seed}: {result.ErrorReport}");
-            Assert.DoesNotContain("did not finish", result.ErrorReport ?? "");
+            AssertEnded(result, $"seed {seed}");
         }
     }
 
@@ -314,11 +309,10 @@ public class WindDownTests
                 Scheduler = scheduler,
                 Iterations = 1,
                 Seed = seed,
-                IterationTimeoutMs = HangTimeoutMs,
             });
 
             Assert.IsType<InvalidOperationException>(result.BugFound);
-            Assert.DoesNotContain("did not finish", result.ErrorReport);
+            AssertEnded(result, $"seed {seed}");
         }
     }
 
@@ -359,13 +353,12 @@ public class WindDownTests
                 {
                     Iterations = 500,
                     Seed = seed,
-                    IterationTimeoutMs = HangTimeoutMs,
                     ReportDirectory = Path.Combine(reportDirectory, $"seed-{seed}"),
                 });
 
                 Assert.IsType<DeadlockException>(result.BugFound);
                 // A hang while unwinding would end in the watchdog, which cannot save a report.
-                Assert.DoesNotContain("did not finish", result.ErrorReport);
+                AssertEnded(result, $"seed {seed}");
                 Assert.NotNull(result.ReportPath);
             }
         }
@@ -406,6 +399,10 @@ public class WindDownTests
         Assert.True(next.BugFound == null, next.ErrorReport);
         Assert.True(stillControlled, "The timed-out run took the active run's context with it.");
     }
+
+    /// <summary>The bug that was found before is not all there is to say then.</summary>
+    private static void AssertEnded(FrayResult result, string run) =>
+        Assert.False(result.ErrorReport?.Contains("did not finish") == true, $"{run}: {result.ErrorReport}");
 
     private static void YieldTimes(int count)
     {

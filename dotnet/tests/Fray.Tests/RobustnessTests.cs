@@ -80,7 +80,6 @@ public class RobustnessTests
             Seed = 7,
             Scheduler = scheduler,
             MaxScheduledSteps = 300,
-            IterationTimeoutMs = 10_000,
         });
 
         Assert.True(result.BugFound == null, result.ErrorReport);
@@ -168,7 +167,7 @@ public class RobustnessTests
     public void NestedRunIsRejectedInsteadOfHanging()
     {
         var result = FrayTestRunner.Run(() => FrayTestRunner.Run(() => { }),
-            new FrayConfiguration { Iterations = 1, IterationTimeoutMs = 10_000 });
+            new FrayConfiguration { Iterations = 1 });
 
         Assert.IsType<InvalidOperationException>(result.BugFound);
     }

@@ -8,29 +8,26 @@ using Xunit;
 namespace Fray.Tests;
 
 /// <summary>
-/// Rewrites the plain (Fray-free) <c>Fray.TargetCode</c> assembly once and
-/// loads it for all rewriter tests.
+/// The plain (Fray-free) <c>Fray.TargetCode</c> assembly, rewritten. All tests share
+/// it, because .NET loads an assembly with the same name only once.
 /// </summary>
 public sealed class RewrittenAssemblyFixture
 {
-    public Assembly Assembly { get; }
-    public RewriteResult Result { get; }
+    private static readonly Lazy<RewriteResult> Rewritten =
+        new(() => Rewrite("Fray.TargetCode.Rewritten", instrumentMemoryAccesses: true));
+    private static readonly Lazy<RewriteResult> CallsOnly =
+        new(() => Rewrite("Fray.TargetCode.CallsOnly", instrumentMemoryAccesses: false));
+
+    public RewriteResult Result { get; } = Rewritten.Value;
+    public Assembly Assembly { get; } = Assembly.LoadFrom(Rewritten.Value.OutputPath);
 
     /// <summary>Has fewer scheduling points: memory accesses are not instrumented.</summary>
-    public Assembly CallsOnlyAssembly { get; }
-
-    public RewrittenAssemblyFixture()
-    {
-        Result = Rewrite("Fray.TargetCode.Rewritten", instrumentMemoryAccesses: true);
-        Assembly = Assembly.LoadFrom(Result.OutputPath);
-        CallsOnlyAssembly = Assembly.LoadFrom(
-            Rewrite("Fray.TargetCode.CallsOnly", instrumentMemoryAccesses: false).OutputPath);
-    }
+    public Assembly CallsOnlyAssembly { get; } = Assembly.LoadFrom(CallsOnly.Value.OutputPath);
 
     private static RewriteResult Rewrite(string assemblyName, bool instrumentMemoryAccesses)
     {
-        var directory = Path.Combine(Path.GetTempPath(), $"fray-rewrite-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(directory);
+        // The next run overwrites it.
+        var directory = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, "rewritten")).FullName;
         return AssemblyRewriter.Rewrite(new RewriterOptions
         {
             InputPath = Path.Combine(AppContext.BaseDirectory, "Fray.TargetCode.dll"),
@@ -95,7 +92,6 @@ public class RewriterTests : IClassFixture<RewrittenAssemblyFixture>
         {
             Iterations = 200,
             Seed = 7,
-            IterationTimeoutMs = 5_000,
         });
         Assert.True(result.BugFound == null, result.BugFound?.ToString());
     }
@@ -114,7 +110,6 @@ public class RewriterTests : IClassFixture<RewrittenAssemblyFixture>
             {
                 Iterations = 1,
                 Seed = seed,
-                IterationTimeoutMs = 5_000,
             });
             Assert.True(result.BugFound == null, $"Seed {seed}: {result.BugFound}");
         }
@@ -127,7 +122,7 @@ public class RewriterTests : IClassFixture<RewrittenAssemblyFixture>
         var directory = Directory.CreateTempSubdirectory("fray-static-constructor-").FullName;
         try
         {
-            FrayConfiguration Configure() => new() { Iterations = 1, Seed = 3, IterationTimeoutMs = 5_000 };
+            FrayConfiguration Configure() => new() { Iterations = 1, Seed = 3 };
             var first = Configure();
             first.ReportDirectory = Path.Combine(directory, "first");
             Assert.Contains("after the static constructor", FrayTestRunner.Run(target, first).BugFound?.Message);
@@ -492,7 +487,7 @@ public class RewriterTests : IClassFixture<RewrittenAssemblyFixture>
         {
             var result = FrayTestRunner.Run(
                 Target(assembly, "Fray.TargetCode.HardeningTargets", target),
-                new FrayConfiguration { Iterations = 100, Seed = seed, IterationTimeoutMs = 10_000 });
+                new FrayConfiguration { Iterations = 100, Seed = seed });
 
             Assert.True(result.BugFound == null, result.ErrorReport);
         }
