@@ -29,7 +29,7 @@ public static class ControlledTaskAsyncEnumerableExtensions
         public ForeignStream(IAsyncEnumerable<T> source) => _source = source;
 
         public IAsyncEnumerator<T> GetAsyncEnumerator(CancellationToken cancellationToken) =>
-            new Enumerator(_source.GetAsyncEnumerator(cancellationToken));
+            new Enumerator(ControlledAsyncEnumerable.GetAsyncEnumerator(_source, cancellationToken));
 
         private sealed class Enumerator : IAsyncEnumerator<T>
         {
@@ -41,14 +41,14 @@ public static class ControlledTaskAsyncEnumerableExtensions
 
             public ValueTask<bool> MoveNextAsync() => PendingValueTask.Await(_source.MoveNextAsync());
 
-            public ValueTask DisposeAsync() => PendingValueTask.Await(_source.DisposeAsync());
+            public ValueTask DisposeAsync() => PendingValueTask.Await(ControlledAsyncDisposable.DisposeAsync(_source));
         }
     }
 
     /// <summary>The same as in .NET, except for how it waits.</summary>
     public static IEnumerable<T> ToBlockingEnumerable<T>(IAsyncEnumerable<T> source, CancellationToken cancellationToken)
     {
-        var enumerator = source.GetAsyncEnumerator(cancellationToken);
+        var enumerator = ControlledAsyncEnumerable.GetAsyncEnumerator(source, cancellationToken);
         try
         {
             while (WaitFor(enumerator.MoveNextAsync()))
@@ -58,7 +58,7 @@ public static class ControlledTaskAsyncEnumerableExtensions
         }
         finally
         {
-            WaitFor(enumerator.DisposeAsync());
+            WaitFor(ControlledAsyncDisposable.DisposeAsync(enumerator));
         }
     }
 

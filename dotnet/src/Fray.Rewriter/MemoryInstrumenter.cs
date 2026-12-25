@@ -167,7 +167,8 @@ internal sealed class MemoryInstrumenter
 
     /// <summary>
     /// Whether it is a variable of an async method or iterator, which only one thread at a
-    /// time continues. Whoever else goes through the same iterator gets a copy.
+    /// time continues. Whoever else goes through the same iterator gets a copy, with an exception
+    /// that <see cref="AsyncIteratorHooks"/> takes care of.
     /// </summary>
     private bool IsOfAsyncMethod(FieldReference field) =>
         field.DeclaringType.GetElementType().Scope == _module && field.DeclaringType.Resolve().IsAsyncMethod() &&

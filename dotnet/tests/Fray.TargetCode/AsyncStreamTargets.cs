@@ -163,9 +163,55 @@ public static class AsyncStreamTargets
 
         var items = Items(3);
         Expect(TextOf(items).Result == "012" && TextOf(items).Result == "012", "It cannot be used twice.");
-        var both = new[] { TextOf(items), TextOf(items), Task.Run(() => TextOf(items)) };
+        var both = new[] { Task.Run(() => TextOf(items)), Task.Run(() => TextOf(items)) };
         Expect(Task.WhenAll(both).Result.All(text => text == "012"), "The loops get in each other's way.");
-        Expect(starts == 5, $"There were {starts} starts.");
+        Expect(starts == 4, $"There were {starts} starts.");
+    }
+
+    /// <summary>
+    /// A bug: the second loop uses the same object if the first one is just about to end. The compiler
+    /// only makes sure of that for other threads than the one that has created the stream.
+    /// </summary>
+    public static void OneThreadStartsTwoLoops(bool leaveEarly) =>
+        Expect(SumOfTwoLoops(leaveEarly, ignoreExceptions: false) == 2, "A loop has missed the item.");
+
+    /// <summary>The same bug: a loop can miss the item without any exception.</summary>
+    public static void AssumesThatBothLoopsGetTheItem() =>
+        Expect(SumOfTwoLoops(leaveEarly: true, ignoreExceptions: true) == 2, "A loop has missed the item.");
+
+    /// <summary>And the same bug again: a loop can also wait forever.</summary>
+    public static void AssumesThatBothLoopsEnd() => SumOfTwoLoops(leaveEarly: false, ignoreExceptions: true);
+
+    private static int SumOfTwoLoops(bool leaveEarly, bool ignoreExceptions)
+    {
+        async IAsyncEnumerable<int> Items()
+        {
+            await Task.Yield();
+            yield return 1;
+        }
+        async Task<int> Sum(IAsyncEnumerable<int> stream)
+        {
+            var sum = 0;
+            try
+            {
+                await foreach (var item in stream)
+                {
+                    sum += item;
+                    if (leaveEarly)
+                    {
+                        break;
+                    }
+                }
+            }
+            catch (Exception e) when (ignoreExceptions && e is InvalidOperationException or NotSupportedException)
+            {
+                return 1;
+            }
+            return sum;
+        }
+
+        var items = Items();
+        return Task.WhenAll(Sum(items), Sum(items)).Result.Sum();
     }
 
     // -----------------------------------------------------------------

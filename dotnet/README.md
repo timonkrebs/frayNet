@@ -287,6 +287,11 @@ scheduling points around memory accesses:
   methods of `System.Linq.AsyncEnumerable`, and of the older package `System.Linq.Async`
   except for `ToEnumerable`, do not have to be rewritten, because they never use a thread
   of their own
+- two loops that one thread starts over the same async iterator can get in each other's
+  way in .NET itself: C# uses the object of the first one again as soon as it has reached
+  its end, even if it is not over yet. Fray finds that, usually as a
+  `NotSupportedException` or an `InvalidOperationException` of the iterator. Call the
+  method once for each loop
 - an `IValueTaskSource` or an awaiter that you implement yourself decides, as in .NET,
   when and where the code goes on. If it uses `ManualResetValueTaskSourceCore`, that
   does the same as in .NET, with a controlled thread instead of one of the thread pool

@@ -25,22 +25,30 @@ public static class AsyncIteratorHooks
 
     public static void SetResult(ref ManualResetValueTaskSourceCore<bool> promise, bool result, object iterator)
     {
-        BeforeCompletion(iterator);
+        BeforeCompletion(iterator, hasEnded: !result);
         promise.SetResult(result);
     }
 
     public static void SetException(ref ManualResetValueTaskSourceCore<bool> promise, Exception exception, object iterator)
     {
-        BeforeCompletion(iterator);
+        BeforeCompletion(iterator, hasEnded: true);
         promise.SetException(exception);
     }
 
-    /// <summary>Others may notice that there is no item yet, even after the last operation of the iterator.</summary>
-    private static void BeforeCompletion(object iterator)
+    private static void BeforeCompletion(object iterator, bool hasEnded)
     {
-        if (Suspended.Remove(iterator))
+        // Others may notice that there is no item yet, even after the last operation of the iterator.
+        if (Suspended.Remove(iterator) || hasEnded)
         {
-            FrayRuntime.ControlledContext()?.BeforeObjectOperation(iterator, MemoryOpType.MemoryWrite);
+            OnSharedUse(iterator);
         }
     }
+
+    /// <summary>
+    /// Every loop over the same async iterator gets an object of its own, with one exception: once a
+    /// loop is at the end, but not over yet, the compiler already uses its object for the next loop
+    /// that the thread starts that has created the iterator.
+    /// </summary>
+    internal static void OnSharedUse(object iterator) =>
+        FrayRuntime.ControlledContext()?.BeforeObjectOperation(iterator, MemoryOpType.MemoryWrite);
 }
