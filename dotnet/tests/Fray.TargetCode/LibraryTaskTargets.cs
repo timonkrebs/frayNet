@@ -14,6 +14,8 @@ public static class LibraryTaskTargets
 {
     private const string Address = "http://localhost/";
 
+    private const int LargeLength = 100_000;
+
     // -----------------------------------------------------------------
     // Threads of the test complete the tasks
     // -----------------------------------------------------------------
@@ -689,6 +691,16 @@ public static class LibraryTaskTargets
         }
     }
 
+    /// <summary>
+    /// A small one can be read before the method returns, above all by .NET 11 on a busy machine. Then, nobody has to
+    /// wait for it.
+    /// </summary>
+    private static void WithLargeFile(Func<string, Task> use) => WithFile(path =>
+    {
+        File.WriteAllText(path, new string('x', LargeLength));
+        return use(path);
+    });
+
     public static void ReadsWhatItHasWritten() => WithFile(async path =>
     {
         await File.WriteAllTextAsync(path, "one\ntwo");
@@ -765,7 +777,7 @@ public static class LibraryTaskTargets
         await content;
     });
 
-    public static void AssumesThatAFileIsFaster() => WithFile(async path =>
+    public static void AssumesThatAFileIsFaster() => WithLargeFile(async path =>
     {
         var content = File.ReadAllTextAsync(path);
         var moment = Task.Delay(100);
@@ -775,7 +787,7 @@ public static class LibraryTaskTargets
         Expect(isFaster, "It has taken longer.");
     });
 
-    public static void AssumesThatFilesKeepTheirOrder() => WithFile(async path =>
+    public static void AssumesThatFilesKeepTheirOrder() => WithLargeFile(async path =>
     {
         var first = File.ReadAllTextAsync(path);
         var second = File.ReadAllTextAsync(path);
@@ -785,9 +797,8 @@ public static class LibraryTaskTargets
     });
 
     /// <summary>The sum can change while one of the methods waits for the file.</summary>
-    public static void AddsUpTheLengthsOfFiles() => WithFile(async path =>
+    public static void AddsUpTheLengthsOfFiles() => WithLargeFile(async path =>
     {
-        await File.WriteAllTextAsync(path, "content");
         var sum = 0;
         async Task Add()
         {
@@ -795,7 +806,7 @@ public static class LibraryTaskTargets
             sum = before + (await File.ReadAllTextAsync(path)).Length;
         }
         await Task.WhenAll(Add(), Add());
-        Expect(sum == 14, "A file is missing.");
+        Expect(sum == 2 * LargeLength, "A file is missing.");
     });
 
     /// <param name="start">What it returns decides where the code goes on.</param>

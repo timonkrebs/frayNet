@@ -454,7 +454,9 @@ public static class UnsafeObjectTargets
                 break;
             case "a connection with a reader and a writer":
                 var name = $"fray-{Guid.NewGuid():N}"[..16];
-                using (var server = new NamedPipeServerStream(name, PipeDirection.InOut))
+                // Without a buffer, Windows waits until somebody reads.
+                using (var server = new NamedPipeServerStream(name, PipeDirection.InOut, maxNumberOfServerInstances: 1,
+                    PipeTransmissionMode.Byte, PipeOptions.None, inBufferSize: 64, outBufferSize: 64))
                 using (var client = new NamedPipeClientStream(".", name, PipeDirection.InOut))
                 {
                     client.Connect();
