@@ -661,6 +661,11 @@ a `ReplayScheduler` follows the recording instead.
 its own folder, and `Replay`. A replay that diverges fails the test, because it
 cannot tell whether the bug is gone.
 
+To see how a bug comes about, replay it in a debugger. A breakpoint can stop the test for
+as long as you like. If a property of rewritten code uses a field or a lock, the debugger
+says that it needs other threads to show the value: Fray may switch to another thread
+there. Look at the fields instead. If you let the debugger go ahead, the replay diverges.
+
 Five things to know when a replay diverges:
 
 - A report belongs to the version of Fray that has written it. Others may take

@@ -242,7 +242,7 @@ public static class FrayTestRunner
             iterationThread.Start();
             executedIterations = iteration + 1;
 
-            if (!iterationThread.Join(config.IterationTimeoutMs))
+            if (!HasEnded(iterationThread, config.IterationTimeoutMs))
             {
                 FrayRuntime.Uninstall(context);
                 var hang = new FrayInternalException(
@@ -315,6 +315,19 @@ public static class FrayTestRunner
             ReplayDivergence = replayDivergence,
             CoveredTimelines = coverage?.Coverage,
         };
+    }
+
+    /// <summary>A debugger may stop the test for as long as somebody wants to look at it.</summary>
+    private static bool HasEnded(Thread thread, int timeoutMs)
+    {
+        while (!thread.Join(timeoutMs))
+        {
+            if (!Debugger.IsAttached)
+            {
+                return false;
+            }
+        }
+        return true;
     }
 
     /// <summary>
