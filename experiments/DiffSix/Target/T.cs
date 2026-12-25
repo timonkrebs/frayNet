@@ -243,7 +243,7 @@ public static class T
         {
             start.Set(); Settle();
             // A thread that missed that its phase is over looks again after 100 ms.
-            if (!controlled && busy.Contains(1)) { Thread.Sleep(program[0] == 3 ? 130 : 15); Settle(); }
+            if (!controlled && busy.Contains(1)) { /* Before .NET 11, a thread sleeps before the lock counts it as waiting. */ Thread.Sleep(program[0] == 3 ? 130 : program[0] == 2 ? 60 : 15); Settle(); }
             Log("");
         }
         else foreach (var step in steps)
