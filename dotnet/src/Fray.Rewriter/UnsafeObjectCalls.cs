@@ -24,10 +24,10 @@ internal static class UnsafeObjectCalls
     /// </summary>
     private static readonly string[] MethodsOfStreams =
     {
-        "BeginRead", "BeginWrite", "Clear", "Close", "CopyTo", "DiscardBufferedData", "Dispose", "Flush", "GetBuffer", "OutputTabs",
-        "Peek", "Read", "Seek", "SetLength", "SetSourceLength", "ToArray", "ToString", "TryGetBuffer", "Write", "get_Capacity", "get_DataAvailable",
-        "get_EndOfStream", "get_Handle", "get_Length", "get_Position", "get_SafeFileHandle", "set_AutoFlush", "set_Capacity",
-        "set_Position",
+        "BeginRead", "BeginWrite", "Clear", "Close", "CopyTo", "DiscardBufferedData", "Dispose", "Flush", "GetBuffer",
+        "OutputTabs", "Peek", "Read", "Seek", "SetLength", "SetSourceLength", "ToArray", "ToString", "TryGetBuffer", "Write",
+        "get_Capacity", "get_DataAvailable", "get_EndOfStream", "get_Handle", "get_Length", "get_Position",
+        "get_SafeFileHandle", "set_AutoFlush", "set_Capacity", "set_Position",
     };
 
     /// <summary>Methods of other classes that read from a stream or a reader begin like this.</summary>
@@ -99,7 +99,11 @@ internal static class UnsafeObjectCalls
     {
         for (var ancestor = type.WithoutModifiers(); ancestor != null;)
         {
-            if (ancestor is TypeSpecification or GenericParameter && ancestor is not GenericInstanceType)
+            if (ancestor is GenericParameter parameter)
+            {
+                return parameter.Constraints.Any(constraint => IsUnsafeObject(constraint.ConstraintType));
+            }
+            if (ancestor is TypeSpecification and not GenericInstanceType)
             {
                 return false;
             }

@@ -79,6 +79,8 @@ public static class UnsafeObjectTargets
             "StringWriter.Write and StringBuilder.ToString" => (() => writer.Write('a'), () => text.ToString()),
             "StringWriter.WriteLine and StringWriter.WriteLine (as a delegate)" =>
                 (() => new List<string> { "a" }.ForEach(writer.WriteLine), () => new List<string> { "b" }.ForEach(writer.WriteLine)),
+            "StringWriter.WriteLine and StringWriter.ToString (in a generic method)" =>
+                (() => writer.WriteLine("a"), () => TextOf(writer)),
             "TextWriter.SyncTextWriter.WriteLine and StringWriter.ToString" =>
                 (() => TextWriter.Synchronized(writer).WriteLine("a"), () => writer.ToString()),
             "UnsafeObjectTargets.Utf8Writer.Write and UnsafeObjectTargets.Utf8Writer.ToString" =>
@@ -88,6 +90,8 @@ public static class UnsafeObjectTargets
     }
 
     private static void Call(Func<StringBuilder> method) => method();
+
+    private static string? TextOf<T>(T writer) where T : TextWriter => writer.ToString();
 
     /// <summary>Tests often have such a class. It does not change how the writer works.</summary>
     private sealed class Utf8Writer : StringWriter
@@ -168,6 +172,12 @@ public static class UnsafeObjectTargets
         {
             "StreamReader.ReadLine and StreamReader.ReadLine" => (() => reader.ReadLine(), () => reader.ReadLine()),
             "StreamReader.Peek and StreamReader.get_EndOfStream" => (() => reader.Peek(), () => _ = reader.EndOfStream),
+            "StreamReader.ReadLine and MemoryStream.ReadByte" => (() => reader.ReadLine(), () => stream.ReadByte()),
+            "StreamReader.ReadToEnd and MemoryStream.set_Position" => (() =>
+            {
+                reader.Peek();
+                reader.ReadToEnd();
+            }, () => stream.Position = 0),
             "StreamReader.ReadLineAsync and StreamReader.ReadToEndAsync" =>
                 (() => reader.ReadLineAsync().Wait(), () => reader.ReadToEndAsync().Wait()),
             "StringReader.ReadLine and StringReader.ReadToEnd" => (() => text.ReadLine(), () => text.ReadToEnd()),
@@ -334,6 +344,12 @@ public static class UnsafeObjectTargets
                 break;
             case "readers of a stream":
                 Run(() => Expect(stream.ToArray().Length == 4, "length"), () => stream.WriteTo(Stream.Null));
+                break;
+            case "the stream of a reader that has read ahead":
+                stream.Position = 0;
+                var reader = new StreamReader(stream);
+                Expect(reader.Peek() == 1, "text");
+                Run(() => Expect(reader.Read() == 1, "text"), () => Expect(stream.ReadByte() == -1, "data"));
                 break;
             case "the length of a stream while another one writes":
                 Run(() => stream.Write(new byte[4]), () => Expect(stream.Length is 4 or 8 && stream.Position is 4 or 8, "length"));

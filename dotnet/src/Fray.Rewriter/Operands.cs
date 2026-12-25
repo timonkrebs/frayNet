@@ -78,8 +78,9 @@ internal sealed class Operands
                 return instruction.OpCode.Code == Code.Newobj ? method.DeclaringType : method.ReturnType.In(method);
             case TypeReference type when instruction.OpCode.Code == Code.Newarr:
                 return new ArrayType(type);
-            // Such as a cast
-            case TypeReference type when instruction.OpCode.Code is Code.Castclass or Code.Isinst or Code.Ldelem_Any or Code.Ldobj:
+            // Such as a cast, or a conversion of a type parameter to an object
+            case TypeReference type when instruction.OpCode.Code is
+                Code.Box or Code.Castclass or Code.Isinst or Code.Ldelem_Any or Code.Ldobj:
                 return type;
             // An element of an array, or what a reference leads to
             default:

@@ -113,7 +113,8 @@ internal sealed class UnsafeObjectType
             {
                 continue;
             }
-            if (_kind is Kind.View or Kind.Synchronized || ancestor == typeof(StreamWriter) || ancestor == typeof(IndentedTextWriter))
+            if (_kind is Kind.View or Kind.Synchronized ||
+                ancestor == typeof(StreamReader) || ancestor == typeof(StreamWriter) || ancestor == typeof(IndentedTextWriter))
             {
                 _inner = ancestor.GetFields(OwnMembers).First(field =>
                     field.FieldType == typeof(StringBuilder) || field.FieldType == typeof(Stream) ||
@@ -224,6 +225,14 @@ internal sealed class UnsafeObjectType
                 };
             case BinaryWriter writer:
                 return method == "get_BaseStream" || (group == "Dispose" && LeavesOpen(writer)) ? nameof(Stream.Flush) : method;
+            case StreamReader reader:
+                if (group is "Peek" or "Read" or "get_EndOfStream" &&
+                    // Otherwise, it still has something from the last time, which can be enough.
+                    (IndexOfNextChar(reader) == CountOfBufferedChars(reader) || method.StartsWith("ReadToEnd", StringComparison.Ordinal)))
+                {
+                    return IsAsync(method) ? nameof(Stream.ReadAsync) : nameof(Stream.Read);
+                }
+                return group == "Dispose" && ClosesStream(reader) ? method : null;
             case StreamWriter writer:
                 if (group == "Write" ? writer.AutoFlush : CountOfBufferedChars(writer) > 0)
                 {
@@ -245,6 +254,15 @@ internal sealed class UnsafeObjectType
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_leaveOpen")]
     private static extern ref bool LeavesOpen(BinaryWriter writer);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_closable")]
+    private static extern ref bool ClosesStream(StreamReader reader);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_charPos")]
+    private static extern ref int IndexOfNextChar(StreamReader reader);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_charLen")]
+    private static extern ref int CountOfBufferedChars(StreamReader reader);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_closable")]
     private static extern ref bool ClosesStream(StreamWriter writer);
