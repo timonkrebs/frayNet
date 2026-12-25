@@ -475,7 +475,9 @@ methods that it overrides. If it belongs to a library that was not rewritten, Fr
 that, and does not complain about them.
 
 What threads print only matters if the test redirects the console, for example with
-`Console.SetOut(new StringWriter())`. `Console.Write` is a step as well then.
+`Console.SetOut(new StringWriter())`. `Console.Write` is a step as well then. All tests
+share the console, so those that redirect it must not run at the same time: put them into
+the same `[Collection]`.
 
 A reader or writer uses the stream behind it, so another thread must not use that at the
 same time. Fray knows that a `StreamWriter` writes to its stream when you call `Flush` or
