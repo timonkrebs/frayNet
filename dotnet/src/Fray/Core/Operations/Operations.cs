@@ -337,11 +337,19 @@ public sealed class ObjectWaitOperation : RacingOperation
 /// <summary>The thread is about to look at or to change something else that threads wait for, such as a task.</summary>
 internal class ObjectOperation : RacingOperation
 {
-    public ObjectOperation(object obj, MemoryOpType type) : base(ObjectIds.Of(obj), type) { }
+    private readonly int[] _otherResources;
+
+    /// <param name="obj">The object.</param>
+    /// <param name="type">What happens to it.</param>
+    /// <param name="others">Other objects to which the same happens in the same step.</param>
+    public ObjectOperation(object obj, MemoryOpType type, params object[] others) : base(ObjectIds.Of(obj), type) =>
+        _otherResources = others.Length == 0 ? Array.Empty<int>() : Array.ConvertAll(others, ObjectIds.Of);
+
+    private bool Affects(int resource) => Resource == resource || Array.IndexOf(_otherResources, resource) >= 0;
 
     public override bool IsRacing(Operation op) =>
         op is ObjectOperation other &&
-        other.Resource == Resource &&
+        (other.Affects(Resource) || (_otherResources.Length > 0 && Array.Exists(_otherResources, other.Affects))) &&
         (Type == MemoryOpType.MemoryWrite || other.Type == MemoryOpType.MemoryWrite);
 }
 

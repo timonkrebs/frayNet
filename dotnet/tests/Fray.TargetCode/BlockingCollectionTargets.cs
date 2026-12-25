@@ -240,6 +240,15 @@ public static class BlockingCollectionTargets
         Run(
             () => Expect(BlockingCollection<string>.TakeFromAny(both, out var item) == 1 && item == "g", "Wrong item."),
             () => both[1].Add("g"));
+
+        // But they must all be there to begin with.
+        both[1].Add("h");
+        both[0].Dispose();
+        Throws<ObjectDisposedException>(() => BlockingCollection<string>.AddToAny(both, "i"));
+        Throws<ObjectDisposedException>(() => BlockingCollection<string>.TakeFromAny(both, out _));
+        Array.Reverse(both);
+        Throws<ObjectDisposedException>(() => BlockingCollection<string>.TakeFromAny(both, out _));
+        Expect(both[0].Take() == "h" && both[0].Count == 0, "Nothing has happened to the other one.");
     }
 
     /// <summary>Returns what happens to an item that one thread wants to add.</summary>
@@ -289,30 +298,148 @@ public static class BlockingCollectionTargets
         }, used, completed);
     }
 
-    public static string SomebodyAddsAnItemAndCancels()
+    /// <summary>That is not allowed. But .NET only notices it before a thread waits.</summary>
+    public static string SomebodyDisposesOfOneAndMakesRoomInTheOther()
     {
-        using var items = new BlockingCollection<int>();
-        using var source = new CancellationTokenSource();
+        using var full = new BlockingCollection<int>(1) { 1 };
+        using var disposed = new BlockingCollection<int>(1) { 1 };
+        return AddWhile(() =>
+        {
+            disposed.Dispose();
+            full.Take();
+        }, disposed, full);
+    }
+
+    public static string SomebodyDisposesOfOneAndCompletesTheOther()
+    {
+        using var completed = new BlockingCollection<int>(1) { 1 };
+        using var disposed = new BlockingCollection<int>(1) { 1 };
+        return AddWhile(() =>
+        {
+            disposed.Dispose();
+            completed.CompleteAdding();
+        }, disposed, completed);
+    }
+
+    /// <summary>Returns why the thread cannot add an item. It looks at the collection several times.</summary>
+    public static string SomebodyDisposesOfTheCollection()
+    {
+        var items = new BlockingCollection<int>(1);
+        var result = "added";
+        Run(
+            () =>
+            {
+                try
+                {
+                    BlockingCollection<int>.AddToAny(new[] { items }, 1);
+                }
+                catch (ObjectDisposedException e)
+                {
+                    // Without the type of the items.
+                    result = e.ObjectName.Split('`')[0];
+                }
+            },
+            items.Dispose);
+        return result;
+    }
+
+    /// <summary>Returns what a thread gets that wants to take an item.</summary>
+    private static string TakeWhile(ThreadStart somebodyElse, CancellationToken cancellationToken,
+        params BlockingCollection<int>[] collections)
+    {
         var result = "";
         Run(
             () =>
             {
                 try
                 {
-                    BlockingCollection<int>.TakeFromAny(new[] { items }, out var item, source.Token);
+                    BlockingCollection<int>.TakeFromAny(collections, out var item, cancellationToken);
                     result = $"took {item}";
                 }
                 catch (OperationCanceledException)
                 {
                     result = "canceled";
                 }
+                catch (ObjectDisposedException e)
+                {
+                    result = e.GetType().Name;
+                }
             },
-            () =>
-            {
-                items.Add(1);
-                source.Cancel();
-            });
+            somebodyElse);
         return result;
+    }
+
+    public static string SomebodyAddsAnItemAndCancels()
+    {
+        using var items = new BlockingCollection<int>();
+        using var source = new CancellationTokenSource();
+        return TakeWhile(() =>
+        {
+            items.Add(1);
+            source.Cancel();
+        }, source.Token, items);
+    }
+
+    /// <summary>Whoever looks at one after the other can miss that the first one got its item earlier.</summary>
+    public static string SomebodyUsesOneAfterTheOther()
+    {
+        using var first = new BlockingCollection<int>();
+        using var second = new BlockingCollection<int>();
+        return TakeWhile(() =>
+        {
+            first.Add(1);
+            second.Add(2);
+        }, CancellationToken.None, first, second);
+    }
+
+    /// <summary>Whoever already waits prefers this to everything else that happens afterwards.</summary>
+    /// <param name="patience">The time in milliseconds after which a thread certainly waits.</param>
+    public static void ACancellationComesFirst(int patience)
+    {
+        foreach (var takes in new[] { true, false })
+        {
+            using var source = new CancellationTokenSource();
+            using var one = new BlockingCollection<int>(1);
+            using var other = new BlockingCollection<int>(1);
+            var both = new[] { one, other };
+            if (!takes)
+            {
+                one.Add(1);
+                other.Add(2);
+            }
+            var result = "nothing";
+            var waiting = new Thread(() =>
+            {
+                try
+                {
+                    var index = takes ? BlockingCollection<int>.TakeFromAny(both, out _, source.Token)
+                        : BlockingCollection<int>.AddToAny(both, 3, source.Token);
+                    result = $"used {index}";
+                }
+                catch (Exception e)
+                {
+                    result = e.GetType().Name;
+                }
+            });
+            waiting.Start();
+            Thread.Sleep(patience);
+            source.Cancel();
+            one.CompleteAdding();
+            other.CompleteAdding();
+            waiting.Join();
+            Expect(result == nameof(OperationCanceledException), $"The thread got {result}.");
+        }
+    }
+
+    public static string SomebodyDisposesOfOneAndUsesTheOther()
+    {
+        using var items = new BlockingCollection<int>();
+        using var disposed = new BlockingCollection<int>();
+        return TakeWhile(() =>
+        {
+            disposed.Dispose();
+            items.Add(1);
+        }, CancellationToken.None, disposed, items);
     }
 
     /// <summary>Whoever completes a collection waits for threads that are just adding something.</summary>
@@ -358,6 +485,21 @@ public static class BlockingCollectionTargets
         Throws<ArgumentException>(() => BlockingCollection<int>.AddToAny(others, 1));
         Throws<OperationCanceledException>(() => BlockingCollection<int>.AddToAny(new[] { items }, 1, Canceled));
         Throws<ArgumentException>(() => BlockingCollection<int>.TakeFromAny(Array.Empty<BlockingCollection<int>>(), out _));
+        // It could not wait for that many.
+        Throws<ArgumentOutOfRangeException>(() => BlockingCollection<int>.AddToAny(Enumerable.Repeat(items, 64).ToArray(), 1));
+        Expect(BlockingCollection<int>.AddToAny(Enumerable.Repeat(items, 62).ToArray(), 1) == 0, "There is room.");
+        // Until .NET 11, a canceled token only matters to somebody who has to wait.
+        var tookIt = false;
+        try
+        {
+            tookIt = BlockingCollection<int>.TakeFromAny(new[] { items }, out _, Canceled) == 0;
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        Expect(tookIt == Environment.Version.Major < 11 && items.TryTake(out _) != tookIt, "It looks at the token too early.");
+        Throws<OperationCanceledException>(() => BlockingCollection<int>.TakeFromAny(
+            new[] { new BlockingCollection<int>() }, out _, Canceled));
         Throws<ArgumentNullException>(() => BlockingCollection<int>.TryTakeFromAny(null!, out _));
         items.CompleteAdding();
         items.CompleteAdding();
