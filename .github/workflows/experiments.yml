@@ -230,7 +230,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, windows-11-arm, macos-latest]
+        os: [windows-latest, windows-11-arm]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v6
@@ -284,7 +284,7 @@ jobs:
         shell: bash
         run: experiments/paths.sh net10.0
   visualstudio:
-    if: contains(github.event.head_commit.message, 'the paths experiment')
+    if: contains(github.event.head_commit.message, 'the studio experiment')
     name: visualstudio (${{ matrix.os }}, ${{ matrix.framework }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
@@ -305,6 +305,27 @@ jobs:
       - name: Build and test with Visual Studio
         shell: bash
         run: experiments/visualstudio.sh ${{ matrix.framework }}
+  coverage:
+    if: contains(github.event.head_commit.message, 'the coverage experiment')
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+            11.0.x
+      - name: Measure code coverage
+        shell: bash
+        run: |
+          for f in net8.0 net10.0; do experiments/coverage.sh $f || failed=1; done
+          exit ${failed:-0}
   # Failures that are found on one system are replayed on the others.
   record:
     if: contains(github.event.head_commit.message, 'all experiments')

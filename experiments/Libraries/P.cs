@@ -14,7 +14,9 @@ if (args[0] == "strip")
             var resolver = new DefaultAssemblyResolver(); foreach (var other in args.Skip(2).Reverse()) resolver.AddSearchDirectory(other); // Both have a WindowsBase.dll, and that of the later one is the real one.
             using var assembly = AssemblyDefinition.ReadAssembly(file, new ReaderParameters { AssemblyResolver = resolver }); var module = assembly.MainModule;
             // The compiler for C++ mixes managed methods with others.
-            if (Path.GetFileName(file) is "DirectWriteForwarder.dll" or "System.Printing.dll") { mixed.Add(file); continue; }
+            if (Path.GetFileName(file) is "DirectWriteForwarder.dll" or "System.Printing.dll") { mixed.Add(file); Directory.CreateDirectory(Path.Combine(args[1], "mixed")); File.Copy(file, Path.Combine(args[1], "mixed", Path.GetFileName(file)), true); continue; }
+            // That of PresentationCore.dll loads native libraries, which are elsewhere. Without them, nothing of it can be compiled.
+            if (module.Types[0].Methods.FirstOrDefault(m => m.Name == ".cctor") is { } initializer) { module.Types[0].Methods.Remove(initializer); Console.WriteLine($"   without its module initializer: {Path.GetFileName(file)}"); }
             module.Attributes = (module.Attributes | ModuleAttributes.ILOnly) & ~ModuleAttributes.ILLibrary; module.Architecture = TargetArchitecture.I386;
             assembly.Write(Path.Combine(args[1], Path.GetFileName(file))); ok++;
         }
@@ -46,14 +48,16 @@ if (args[0] == "rewrite")
     Console.WriteLine($"part {part}: {done} rewritten, {failed} failed, {redirected:N0} calls redirected, {instrumented:N0} accesses instrumented"); return failed == 0 ? 0 : 1;
 }
 mine = mine.Where(f => Path.GetFileName(f) != "System.Private.CoreLib.dll").ToArray(); // There can only be one.
-int methods = 0, both = 0; var samples = new[] { typeof(string), typeof(int), typeof(Guid), typeof((string, long)), typeof(double), typeof(object) };
+int methods = 0, both = 0; var reasons = new Dictionary<string, int>(); var samples = new[] { typeof(string), typeof(int), typeof(Guid), typeof((string, long)), typeof(double), typeof(object) };
 foreach (var file in mine)
 {
-    var before = Compile(Path.GetFullPath(file)); var after = Compile(Path.GetFullPath(Path.Combine(args[2], Path.GetFileName(file))));
+    var before = Compile(Path.GetFullPath(file), reasons); var after = Compile(Path.GetFullPath(Path.Combine(args[2], Path.GetFileName(file))));
     var worse = after.Where(x => !x.StartsWith("ok") && !before.Contains(x)).ToList(); methods += before.Count(x => x.StartsWith("ok")); both += before.Count(x => !x.StartsWith("ok")); failed += worse.Count;
     if (worse.Count > 0) { Console.WriteLine($"{Path.GetFileName(file)}: {worse.Count} methods only fail when rewritten"); foreach (var x in worse.Take(5)) Console.WriteLine("   " + (x.Length > 500 ? x[..500] : x)); }
 }
-Console.WriteLine($"part {part}: {mine.Length} assemblies, {methods:N0} methods compiled, {both:N0} fail in both, {failed} only when rewritten"); return failed == 0 ? 0 : 1;
+Console.WriteLine($"part {part}: {mine.Length} assemblies, {methods:N0} methods compiled, {both:N0} fail in both, {failed} only when rewritten");
+foreach (var (reason, count) in reasons.OrderByDescending(r => r.Value).Take(12)) Console.WriteLine($"   both, {count:N0} times {reason}");
+return failed == 0 ? 0 : 1;
 
 IEnumerable<Type[]> Arguments(Type[] parameters)
 {
@@ -61,9 +65,9 @@ IEnumerable<Type[]> Arguments(Type[] parameters)
     // One that fits the constraints of each parameter
     yield return parameters.Select(p => samples.FirstOrDefault(s => p.GetGenericParameterConstraints().All(c => c.ContainsGenericParameters || c.IsAssignableFrom(s)) && (!p.GenericParameterAttributes.HasFlag(System.Reflection.GenericParameterAttributes.NotNullableValueTypeConstraint) || s.IsValueType) && (!p.GenericParameterAttributes.HasFlag(System.Reflection.GenericParameterAttributes.ReferenceTypeConstraint) || !s.IsValueType)) ?? p.GetGenericParameterConstraints().FirstOrDefault(c => !c.ContainsGenericParameters) ?? typeof(object)).ToArray();
 }
-HashSet<string> Compile(string path)
+HashSet<string> Compile(string path, Dictionary<string, int> reasons = null)
 {
-    var r = new HashSet<string>(); var alc = new AssemblyLoadContext(path); alc.Resolving += (c, n) => { var f = list.FirstOrDefault(x => Path.GetFileNameWithoutExtension(x) == n.Name); return f == null ? null : c.LoadFromAssemblyPath(Path.GetFullPath(f)); };
+    var r = new HashSet<string>(); var alc = new AssemblyLoadContext(path); alc.Resolving += (c, n) => { var f = list.FirstOrDefault(x => Path.GetFileNameWithoutExtension(x) == n.Name) ?? Path.Combine(args[1], "mixed", n.Name + ".dll"); return File.Exists(f) ? c.LoadFromAssemblyPath(Path.GetFullPath(f)) : null; };
     var assembly = alc.LoadFromAssemblyPath(path); Type[] types; try { types = assembly.GetTypes(); } catch (ReflectionTypeLoadException e) { types = e.Types.Where(t => t != null).ToArray(); }
     foreach (var definition in types)
     {
@@ -85,7 +89,11 @@ HashSet<string> Compile(string path)
                         if (typeArguments.Length == 0) RuntimeHelpers.PrepareMethod(v.MethodHandle); else RuntimeHelpers.PrepareMethod(v.MethodHandle, typeArguments);
                         s = "ok";
                     }
-                    catch (Exception e) { s = e.GetType().Name + " " + e.Message.Split('\n')[0].Replace(path, ""); }
+                    catch (Exception e)
+                    {
+                        s = e.GetType().Name + " " + e.Message.Split('\n')[0].Replace(path, ""); if (reasons == null) goto name;
+                        var reason = Path.GetFileName(path) + " " + (s.Contains("violates the constraint") ? "arguments that do not fit" : s.Length > 200 ? s[..200] : s); reasons[reason] = reasons.GetValueOrDefault(reason) + 1; name: ;
+                    }
                     string n; try { n = v.ToString(); } catch { n = v.Name; } r.Add($"{s} {t.FullName}.{n}");
                 }
             }
