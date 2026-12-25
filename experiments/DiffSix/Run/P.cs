@@ -21,13 +21,15 @@ Dictionary<string, int> Model(int[] p, int iterations, int seed = 7)
 if (args[1] == "program")
 {
     var p = args[2].Split(' ').Select(int.Parse).ToArray(); var m = Model(p, args.Length > 3 ? int.Parse(args[3]) : 100);
-    foreach (var (k, v) in m.OrderByDescending(x => x.Value).Take(12)) Console.WriteLine($"model {v} times\n    {k}"); if (bug != null) Console.WriteLine(bug);
+    foreach (var (k, v) in m.OrderByDescending(x => x.Value).Take(int.Parse(Environment.GetEnvironmentVariable("SHOWN") ?? "12"))) Console.WriteLine($"model {v} times\n    {k}"); if (bug != null) Console.WriteLine(bug);
     foreach (var g in Enumerable.Range(0, 60).Select(i => real(p, 1, false, 1 << (i % 12))).GroupBy(x => x).OrderByDescending(g => g.Count()).Take(12)) Console.WriteLine($"real {g.Count()} times{(m.ContainsKey(g.Key) ? "" : " (NOT IN THE MODEL)")}\n    {g.Key}");
     return;
 }
 var seed = int.Parse(args[1]); var seconds = int.Parse(args[2]); var kinds = args[3]; var free = args[4] == "f";
 var rnd = new Random(seed); var clock = System.Diagnostics.Stopwatch.StartNew();
 int programs = 0, mismatches = 0, retries = 0, several = 0, unseen = 0; var words = new SortedDictionary<string, int>();
+// How often to look for a result that Fray hardly ever finds: a thread may have to be slow in the middle of a method, for example.
+var rounds = 12;
 // Whether reality shows something that the model does not know.
 bool Differs(int[] p, out string m, out string r)
 {
@@ -48,7 +50,8 @@ bool Differs(int[] p, out string m, out string r)
         // On a slow machine, a thread may not have been registered as waiting yet: only what happens again counts.
         if (free) { var again = Enumerable.Range(0, 60).Select(k => real(p, 100, false, 1 << rnd.Next(12))).Where(x => !set.ContainsKey(x)).ToArray(); if (again.Length == 0) continue; r = again[0]; }
         // A rare schedule?
-        foreach (var (k, v) in Model(p, free ? 30_000 : 3_000, 1000 + i)) set[k] = set.GetValueOrDefault(k) + v;
+        var look = System.Diagnostics.Stopwatch.StartNew();
+        for (var round = 0; round < (free ? rounds : 1) && !set.ContainsKey(r) && look.Elapsed.TotalSeconds < 240; round++) foreach (var (k, v) in Model(p, free ? 30_000 : 3_000, 1000 + 100 * i + round)) set[k] = set.GetValueOrDefault(k) + v;
         if (set.ContainsKey(r)) continue;
         m = string.Join("\n    ----\n    ", set.OrderByDescending(x => x.Value).Take(4).Select(x => x.Value + " times " + x.Key)); return true;
     }
@@ -69,8 +72,12 @@ while (clock.Elapsed.TotalSeconds < seconds && mismatches < 4)
         continue;
     }
     mismatches++;
+    Console.WriteLine($"MISMATCH {string.Join(' ', p)}\n  model\n    {m}\n  real\n    {r}");
+    rounds = 1;
     for (var i = 0; i < steps.Length && clock.Elapsed.TotalSeconds < seconds + 30;) { var fewer = steps.Where((_, j) => j != i).ToArray(); if (Differs(head.Concat(fewer.SelectMany(x => x)).ToArray(), out var m2, out var r2)) { steps = fewer; m = m2; r = r2; } else i++; }
-    Console.WriteLine($"MISMATCH {string.Join(' ', head.Concat(steps.SelectMany(x => x)))}\n  model\n    {m}\n  real\n    {r}");
+    rounds = 12;
+    var shorter = head.Concat(steps.SelectMany(x => x)).ToArray();
+    if (shorter.Length < p.Length) Console.WriteLine($"  perhaps also {string.Join(' ', shorter)}\n  model\n    {m}\n  real\n    {r}");
 }
 Console.WriteLine($"{System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription} seed {seed} kinds {kinds} {args[4]}: {programs} programs, {mismatches} mismatches, {retries} retries, {several} with several results, {unseen} of them with some that reality did not show; {string.Join(", ", words.Select(x => x.Key + " " + x.Value))}");
 Environment.Exit(mismatches == 0 ? 0 : 1);
