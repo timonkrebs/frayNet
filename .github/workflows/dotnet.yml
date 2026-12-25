@@ -12,10 +12,12 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
         configuration: [Debug, Release]
     steps:
       - uses: actions/checkout@v4
@@ -26,15 +28,26 @@ jobs:
             8.0.x
             10.0.x
             11.0.x
+      - name: Facts
+        shell: bash
+        run: |
+          dotnet --info; uname -a; git config core.autocrlf || true; head -c 200 dotnet/Directory.Build.props | od -c | head -3
+          [ "$RUNNER_OS" != macOS ] || sysctl hw.ncpu hw.memsize kern.num_taskthreads kern.maxproc machdep.cpu.brand_string
+          echo "TMPDIR=$TMPDIR TEMP=$TEMP"
+      - name: Build
+        working-directory: dotnet
+        run: dotnet build --configuration ${{ matrix.configuration }} --nologo
       - name: Test
         working-directory: dotnet
-        run: dotnet test --configuration ${{ matrix.configuration }} --nologo
+        run: dotnet test --no-build --configuration ${{ matrix.configuration }} --nologo --logger trx --results-directory results --blame-crash --blame-hang-timeout 8m --blame-hang-dump-type none
       - name: Pack
-        if: matrix.configuration == 'Release'
+        if: matrix.configuration == 'Release' && matrix.os == 'ubuntu-latest'
         working-directory: dotnet
         run: dotnet pack --configuration Release --output packages --nologo
       - uses: actions/upload-artifact@v4
-        if: matrix.configuration == 'Release'
+        if: always()
         with:
-          name: nuget-packages
-          path: dotnet/packages/*.nupkg
+          name: results-${{ matrix.os }}-${{ matrix.configuration }}
+          path: |
+            dotnet/results/**/*.trx
+            dotnet/results/**/*equence*.xml
