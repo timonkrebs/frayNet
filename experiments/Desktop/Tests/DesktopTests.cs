@@ -56,11 +56,11 @@ public class DesktopTests(ITestOutputHelper output)
 
     private sealed class Receiver : Form { public int Received; protected override void WndProc(ref Message m) { if (m.Msg == 0x401) { Received++; m.Result = Received; } else base.WndProc(ref m); } }
     [DllImport("user32.dll", EntryPoint = "SendMessageW")] private static extern nint SendMessage(nint window, int message, nint a, nint b);
-    /// <summary>.NET lets a thread with windows handle such messages while it waits, so also while Fray has parked it.</summary>
+    /// <summary>.NET lets a thread with windows handle such messages while it waits, so also while Fray has parked it. Only Thread.Join no longer does so in .NET 11.</summary>
     [Fact] public void AParkedWindowGetsMessages() => IsCorrect(() => OnUiThread(() =>
     {
-        using var receiver = new Receiver(); var handle = receiver.Handle; nint answer = 0; var other = new Thread(() => { SendMessage(handle, 0x401, 0, 0); answer = SendMessage(handle, 0x401, 0, 0); }) { IsBackground = true };
-        other.Start(); other.Join(); Assert.Equal((2, 2), (answer, receiver.Received));
+        using var receiver = new Receiver(); using var done = new ManualResetEvent(false); var handle = receiver.Handle; nint answer = 0; var other = new Thread(() => { SendMessage(handle, 0x401, 0, 0); answer = SendMessage(handle, 0x401, 0, 0); done.Set(); }) { IsBackground = true };
+        other.Start(); done.WaitOne(); Assert.Equal((2, 2), (answer, receiver.Received)); other.Join();
     }).Join(), 50);
 
     [Fact] public void SaysWhyATestHangs()

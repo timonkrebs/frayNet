@@ -294,6 +294,36 @@ public sealed class RewriterFileTests : IDisposable
         Assert.Contains($"Rewrote {path}", output);
     }
 
+    /// <summary>Such as the build of another project with the same output directory.</summary>
+    [Theory]
+    [InlineData("Fray.TargetCode.dll")]
+    [InlineData("Fray.TargetCode.pdb")]
+    [InlineData("Fray.TargetCode.deps.json")]
+    public void CommandWaitsForFilesThatAnotherProgramWrites(string name)
+    {
+        var path = CopyTarget();
+        File.WriteAllText(Path.Combine(_directory, "Fray.TargetCode.deps.json"), "{}");
+        FileStream Write() => new(Path.Combine(_directory, name), FileMode.Open, FileAccess.Write, FileShare.None);
+
+        using (Write())
+        {
+            var (exitCode, _, error) = RunCommand("--in-place", _directory);
+            Assert.Equal(1, exitCode);
+            Assert.StartsWith("fray-rewrite : error FRAY000: ", error);
+            Assert.Contains("used by another process", error);
+        }
+
+        var file = Write();
+        using (new Timer(_ => file.Dispose(), null, dueTime: 500, Timeout.Infinite))
+        {
+            var (exitCode, output, error) = RunCommand("--in-place", _directory);
+            Assert.Equal((0, ""), (exitCode, error));
+            Assert.Contains($"Rewrote {path}", output);
+            // The symbols are there as well.
+            Assert.Matches(@"Targets\.cs\(\d+\): warning FRAY001", output);
+        }
+    }
+
     [Fact]
     public void CommandWarnsThatACopyWithTheSameNameIsNotUsed()
     {

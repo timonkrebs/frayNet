@@ -289,30 +289,64 @@ public static class BlockingCollectionTargets
         }, used, completed);
     }
 
-    public static string SomebodyAddsAnItemAndCancels()
+    /// <summary>That is not allowed. But .NET only notices it before a thread waits.</summary>
+    public static string SomebodyDisposesOfOneAndMakesRoomInTheOther()
     {
-        using var items = new BlockingCollection<int>();
-        using var source = new CancellationTokenSource();
+        using var full = new BlockingCollection<int>(1) { 1 };
+        using var disposed = new BlockingCollection<int>(1) { 1 };
+        return AddWhile(() =>
+        {
+            disposed.Dispose();
+            full.Take();
+        }, disposed, full);
+    }
+
+    /// <summary>Returns what a thread gets that wants to take an item.</summary>
+    private static string TakeWhile(ThreadStart somebodyElse, CancellationToken cancellationToken,
+        params BlockingCollection<int>[] collections)
+    {
         var result = "";
         Run(
             () =>
             {
                 try
                 {
-                    BlockingCollection<int>.TakeFromAny(new[] { items }, out var item, source.Token);
+                    BlockingCollection<int>.TakeFromAny(collections, out var item, cancellationToken);
                     result = $"took {item}";
                 }
                 catch (OperationCanceledException)
                 {
                     result = "canceled";
                 }
+                catch (ObjectDisposedException e)
+                {
+                    result = e.GetType().Name;
+                }
             },
-            () =>
-            {
-                items.Add(1);
-                source.Cancel();
-            });
+            somebodyElse);
         return result;
+    }
+
+    public static string SomebodyAddsAnItemAndCancels()
+    {
+        using var items = new BlockingCollection<int>();
+        using var source = new CancellationTokenSource();
+        return TakeWhile(() =>
+        {
+            items.Add(1);
+            source.Cancel();
+        }, source.Token, items);
+    }
+
+    public static string SomebodyDisposesOfOneAndUsesTheOther()
+    {
+        using var items = new BlockingCollection<int>();
+        using var disposed = new BlockingCollection<int>();
+        return TakeWhile(() =>
+        {
+            disposed.Dispose();
+            items.Add(1);
+        }, CancellationToken.None, disposed, items);
     }
 
     /// <summary>Whoever completes a collection waits for threads that are just adding something.</summary>

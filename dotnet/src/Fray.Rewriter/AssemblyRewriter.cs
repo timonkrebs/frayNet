@@ -95,7 +95,7 @@ public static class AssemblyRewriter
 
     /// <summary>The assemblies in <paramref name="directory"/> that were built from source, unlike packages.</summary>
     public static IReadOnlyList<string> FindOwnAssemblies(string directory) =>
-        OwnAssemblies.In(directory).Where(IsManaged).Order().ToArray();
+        AssemblyFile.Insist(() => OwnAssemblies.In(directory).Where(IsManaged).Order().ToArray());
 
     /// <summary>
     /// The assemblies used by the one at <paramref name="path"/> that were built

@@ -121,19 +121,24 @@ public static class ControlledBlockingCollection
         }
         var blockedUntil = runContext.DeadlineFor(millisecondsTimeout);
         BeforeOperation(runContext, collections);
+        var waits = false;
         return TryAddToAny(runContext, collections, () =>
         {
-            while (FindRoom(collections, cancellationToken) is { } index)
+            var usable = waits ? WithoutDisposed(collections) : collections;
+            waits = true;
+            while (FindRoom(usable, cancellationToken) is { } index)
             {
                 // .NET only adds the item now. Others may already have used the room, or completed the collection.
                 BeforeOperation(runContext, collections);
-                if (Add(runContext, new[] { collections[index] }, () => collections[index].TryAdd(item) ? index : -1) >= 0)
+                if (Add(runContext, new[] { usable[index] }, () => usable[index].TryAdd(item) ? index : -1) >= 0)
                 {
-                    return index;
+                    return Array.IndexOf(collections, usable[index]);
                 }
             }
+            // If one of the others is completed, that is what matters.
+            var decisive = usable.Any(IsAddingCompleted) ? usable : collections;
             return Add(runContext, collections,
-                () => BlockingCollection<T>.TryAddToAny(collections, item, 0, cancellationToken));
+                () => BlockingCollection<T>.TryAddToAny(decisive, item, 0, cancellationToken));
         }, blockedUntil, cancellationToken);
     }
 
@@ -291,6 +296,11 @@ public static class ControlledBlockingCollection
             {
                 // Now .NET prefers this to an item.
                 cancellationToken.ThrowIfCancellationRequested();
+                if (Array.Find(WithoutDisposed(collections), collection => collection.Count > 0) is { } found &&
+                    found.TryTake(out var first))
+                {
+                    return (Array.IndexOf(collections, found), first);
+                }
             }
             waits = true;
             var index = BlockingCollection<T>.TryTakeFromAny(collections, out var taken, 0, cancellationToken);
@@ -338,6 +348,29 @@ public static class ControlledBlockingCollection
     /// <summary>.NET rejects the others at once.</summary>
     private static bool AreValid<T>(BlockingCollection<T>[] collections) =>
         collections is { Length: > 0 } && Array.IndexOf(collections, null) < 0;
+
+    /// <summary>
+    /// Nobody may dispose of a collection while others use it. But once a thread waits for several of
+    /// them, .NET only notices that if none of the others is of any use.
+    /// </summary>
+    private static BlockingCollection<T>[] WithoutDisposed<T>(BlockingCollection<T>[] collections) =>
+        Array.FindAll(collections, collection => !IsDisposed(collection));
+
+    private static bool IsDisposed<T>(BlockingCollection<T> collection)
+    {
+        try
+        {
+            _ = collection.IsAddingCompleted;
+            return false;
+        }
+        catch (ObjectDisposedException)
+        {
+            return true;
+        }
+    }
+
+    private static bool IsAddingCompleted<T>(BlockingCollection<T> collection) =>
+        !IsDisposed(collection) && collection.IsAddingCompleted;
 
     private static void BeforeOperation<T>(RunContext runContext, BlockingCollection<T>[] collections)
     {

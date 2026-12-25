@@ -14,7 +14,7 @@ if (args[0] == "strip")
             var resolver = new DefaultAssemblyResolver(); foreach (var other in args.Skip(2).Reverse()) resolver.AddSearchDirectory(other); // Both have a WindowsBase.dll, and that of the later one is the real one.
             using var assembly = AssemblyDefinition.ReadAssembly(file, new ReaderParameters { AssemblyResolver = resolver }); var module = assembly.MainModule;
             // The compiler for C++ mixes managed methods with others.
-            if (Path.GetFileName(file) is "DirectWriteForwarder.dll" or "System.Printing.dll") { mixed.Add(file); Directory.CreateDirectory(Path.Combine(args[1], "mixed")); File.Copy(file, Path.Combine(args[1], "mixed", Path.GetFileName(file)), true); continue; }
+            if (Path.GetFileName(file) is "DirectWriteForwarder.dll" or "System.Printing.dll") { mixed.Add(file); Directory.CreateDirectory(Path.Combine(args[1], "mixed")); foreach (var other in Directory.GetFiles(directory, "*_cor3.dll").Append(file)) File.Copy(other, Path.Combine(args[1], "mixed", Path.GetFileName(other)), true); continue; }
             // That of PresentationCore.dll loads native libraries, which are elsewhere. Without them, nothing of it can be compiled.
             if (module.Types[0].Methods.FirstOrDefault(m => m.Name == ".cctor") is { } initializer) { module.Types[0].Methods.Remove(initializer); Console.WriteLine($"   without its module initializer: {Path.GetFileName(file)}"); }
             module.Attributes = (module.Attributes | ModuleAttributes.ILOnly) & ~ModuleAttributes.ILLibrary; module.Architecture = TargetArchitecture.I386;

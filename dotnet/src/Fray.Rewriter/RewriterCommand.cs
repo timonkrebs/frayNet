@@ -30,17 +30,34 @@ public static class RewriterCommand
     /// <returns>The exit code: 0 if every assembly was rewritten.</returns>
     public static int Run(IReadOnlyList<string> arguments, TextWriter output, TextWriter error)
     {
-        var inputs = new List<string>();
-        string? outputPath = null;
-        string? name = null;
-        var inPlace = false;
-        var instrumentMemory = true;
-
         int Fail(string message)
         {
             error.WriteLine($"fray-rewrite : error FRAY000: {message}");
             return 1;
         }
+
+        try
+        {
+            return Run(arguments, output, error, Fail);
+        }
+        catch (Exception e) when (IsExplained(e))
+        {
+            return Fail(e.Message);
+        }
+    }
+
+    /// <summary>Whether the message says everything that a user has to know.</summary>
+    private static bool IsExplained(Exception e) =>
+        e is RewriteException or IOException or UnauthorizedAccessException;
+
+    private static int Run(IReadOnlyList<string> arguments, TextWriter output, TextWriter error,
+        Func<string, int> fail)
+    {
+        var inputs = new List<string>();
+        string? outputPath = null;
+        string? name = null;
+        var inPlace = false;
+        var instrumentMemory = true;
 
         for (var i = 0; i < arguments.Count; i++)
         {
@@ -59,7 +76,7 @@ public static class RewriterCommand
                 case "-o" or "--output" or "--name":
                     if (i + 1 == arguments.Count)
                     {
-                        return Fail($"{argument} needs a value.");
+                        return fail($"{argument} needs a value.");
                     }
                     i++;
                     if (argument == "--name")
@@ -74,7 +91,7 @@ public static class RewriterCommand
                 default:
                     if (argument.StartsWith('-'))
                     {
-                        return Fail($"Unknown option {argument}. See fray-rewrite --help.");
+                        return fail($"Unknown option {argument}. See fray-rewrite --help.");
                     }
                     inputs.Add(argument);
                     break;
@@ -87,18 +104,18 @@ public static class RewriterCommand
         }
         if (inPlace && outputPath != null)
         {
-            return Fail("--in-place and --output exclude each other.");
+            return fail("--in-place and --output exclude each other.");
         }
         foreach (var directory in inputs.Where(Directory.Exists).ToArray())
         {
             if (!inPlace)
             {
-                return Fail("A directory can only be rewritten with --in-place.");
+                return fail("A directory can only be rewritten with --in-place.");
             }
             var assemblies = AssemblyRewriter.FindOwnAssemblies(directory);
             if (assemblies.Count == 0)
             {
-                return Fail($"{directory} contains no assembly that was built from source: no project in a .deps.json " +
+                return fail($"{directory} contains no assembly that was built from source: no project in a .deps.json " +
                     "file and none with symbols (.pdb) next to it. Name the assemblies instead.");
             }
             inputs.Remove(directory);
@@ -106,7 +123,7 @@ public static class RewriterCommand
         }
         if (inputs.Count > 1 && (outputPath ?? name) != null)
         {
-            return Fail("--output and --name can only be used with a single assembly.");
+            return fail("--output and --name can only be used with a single assembly.");
         }
 
         var exitCode = 0;
@@ -125,9 +142,9 @@ public static class RewriterCommand
                 Report(input, result, renamed: name != null, output);
                 rewritten.Add(input);
             }
-            catch (Exception e) when (e is RewriteException or IOException or UnauthorizedAccessException)
+            catch (Exception e) when (IsExplained(e))
             {
-                exitCode = Fail(e.Message);
+                exitCode = fail(e.Message);
             }
         }
         // Only now, so that the order of the assemblies does not matter.

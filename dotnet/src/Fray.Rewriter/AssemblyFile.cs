@@ -19,17 +19,17 @@ internal static class AssemblyFile
         }
         try
         {
-            return Read(path, withSymbols: true);
+            return Insist(() => Read(path, withSymbols: true));
         }
-        catch (Exception e) when (e is not UnauthorizedAccessException)
+        catch (Exception e) when (!IsAccessError(e))
         {
             // Unusable symbols are no reason to give up on the assembly.
         }
         try
         {
-            return Read(path, withSymbols: false);
+            return Insist(() => Read(path, withSymbols: false));
         }
-        catch (Exception e) when (e is not UnauthorizedAccessException)
+        catch (Exception e) when (!IsAccessError(e))
         {
             throw new RewriteException($"{path} is not a valid .NET assembly.", e);
         }
@@ -140,7 +140,11 @@ internal static class AssemblyFile
         }
         finally
         {
-            Insist(() => Directory.Delete(temporaryDirectory, recursive: true));
+            Insist(() =>
+            {
+                Directory.Delete(temporaryDirectory, recursive: true);
+                return true;
+            });
         }
     }
 
@@ -148,7 +152,11 @@ internal static class AssemblyFile
     {
         try
         {
-            Insist(() => File.Move(written, path, overwrite: true));
+            Insist(() =>
+            {
+                File.Move(written, path, overwrite: true);
+                return true;
+            });
         }
         catch (Exception e) when (IsAccessError(e))
         {
@@ -158,24 +166,27 @@ internal static class AssemblyFile
     }
 
     /// <summary>
-    /// On Windows, a file cannot be replaced or deleted while another program uses it. A virus
-    /// scanner often does so for a moment, just after a build has written the file.
+    /// Tries again for a while if another program uses the file. That can be the build of another
+    /// project with the same output directory. On Windows, a virus scanner often looks at a file just
+    /// after a build has written it, and nobody can replace or delete it in the meantime.
     /// </summary>
-    private static void Insist(Action change)
+    public static T Insist<T>(Func<T> access)
     {
         for (var attempt = 1; ; attempt++)
         {
             try
             {
-                change();
-                return;
+                return access();
             }
-            catch (Exception e) when (OperatingSystem.IsWindows() && attempt < MaxAttempts && IsAccessError(e))
+            catch (Exception e) when (attempt < MaxAttempts && IsAccessError(e) &&
+                (OperatingSystem.IsWindows() || e is not UnauthorizedAccessException))
             {
                 Thread.Sleep(RetryDelayMs);
             }
         }
     }
 
-    private static bool IsAccessError(Exception e) => e is IOException or UnauthorizedAccessException;
+    /// <summary>Unlike an error in the content of the file, such as an <see cref="EndOfStreamException"/>.</summary>
+    private static bool IsAccessError(Exception e) =>
+        e is UnauthorizedAccessException or FileLoadException || e.GetType() == typeof(IOException);
 }
