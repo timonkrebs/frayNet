@@ -422,8 +422,9 @@ public sealed class RunContext
     // ---------------------------------------------------------------------
 
     /// <summary>
-    /// For how many processors <see cref="Parallel"/> plans in this execution. That depends on the
-    /// machine in .NET, and with it which iterations of a loop run at the same time.
+    /// For how many processors <see cref="Parallel"/> and others plan in this execution. That depends
+    /// on the machine in .NET, and with it what can run at the same time. A replay has to do the same
+    /// on every machine.
     /// </summary>
     internal int ProcessorCount => _processorCount ??= 2 + (int)((uint)Randomness.NextInt() % 3);
 
@@ -824,7 +825,7 @@ public sealed class RunContext
     // ---------------------------------------------------------------------
 
     private readonly ConditionalWeakTable<WaitHandle, WaitHandleContext> _waitHandleManager = new();
-    private readonly Dictionary<string, (MutexContext Mutex, List<WaitHandle> Instances)> _namedMutexes = new();
+    private readonly Dictionary<string, MutexContext> _namedMutexes = new();
 
     /// <summary>The model of the handle in this execution.</summary>
     internal WaitHandleContext GetWaitHandleContext(WaitHandle waitHandle, Func<RunContext, WaitHandleContext> create) =>
@@ -899,20 +900,20 @@ public sealed class RunContext
         }
     }
 
-    /// <summary>Whether this execution uses a mutex with this name at the moment.</summary>
-    internal bool NamedMutexExists(string name) =>
-        _namedMutexes.TryGetValue(name, out var named) &&
-        named.Instances.Any(instance => !instance.SafeWaitHandle.IsClosed);
+    /// <summary>The mutex with this name, if this execution uses one at the moment.</summary>
+    internal MutexContext? FindNamedMutex(string name) =>
+        _namedMutexes.TryGetValue(name, out var mutex) && mutex.Exists ? mutex : null;
 
     /// <summary>The model that <paramref name="instance"/> shares with all others of the same name.</summary>
-    internal MutexContext GetNamedMutex(string name, WaitHandle instance)
+    internal MutexContext GetNamedMutex(string name, bool isForCurrentUserOnly, WaitHandle instance)
     {
-        if (!NamedMutexExists(name))
+        var mutex = FindNamedMutex(name) ?? new MutexContext(instance)
         {
-            _namedMutexes[name] = (new MutexContext(instance), new List<WaitHandle>());
-        }
-        var (mutex, instances) = _namedMutexes[name];
-        instances.Add(instance);
+            IsNamed = true,
+            IsForCurrentUserOnly = isForCurrentUserOnly,
+        };
+        _namedMutexes[name] = mutex;
+        mutex.AddInstance(instance);
         return mutex;
     }
 

@@ -142,6 +142,43 @@ public static class RendezvousTargets
             });
     }
 
+    /// <summary>A bug: a reset is only for a countdown that nobody else uses.</summary>
+    public static void ASignalDuringTheResetIsLost()
+    {
+        using var countdown = new CountdownEvent(1);
+        Run(
+            () => countdown.Reset(1),
+            () => countdown.Signal());
+        if (countdown.IsSet)
+        {
+            // The reset has not ended before the signal, and yet it has undone the end of the countdown.
+            countdown.Wait();
+        }
+    }
+
+    /// <summary>A bug, too.</summary>
+    public static void ASignalDuringTheResetEndsTheNextWait()
+    {
+        using var countdown = new CountdownEvent(1);
+        var handle = countdown.WaitHandle;
+        Run(
+            () => countdown.Reset(3),
+            () => countdown.Signal());
+        Expect(handle.WaitOne(0) == countdown.Wait(0), "The handle belongs to another event.");
+        Expect(!countdown.Wait(0), $"{countdown.CurrentCount} signals are missing.");
+    }
+
+    /// <summary>A bug, too.</summary>
+    public static void TwoResetsAtTheSameTime()
+    {
+        using var countdown = new CountdownEvent(1);
+        Run(
+            countdown.Reset,
+            () => countdown.Reset(2));
+        Expect(countdown.CurrentCount == countdown.InitialCount,
+            $"It starts with {countdown.CurrentCount}, and then with {countdown.InitialCount}.");
+    }
+
     // -----------------------------------------------------------------
     // Barrier
     // -----------------------------------------------------------------

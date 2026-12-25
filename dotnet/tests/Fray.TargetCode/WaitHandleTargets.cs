@@ -225,27 +225,256 @@ public static class WaitHandleTargets
         Expect(counter == 2, $"Lost update: counter is {counter}.");
     }
 
+    /// <summary>A bug, except on Windows: whoever has waited does not have to be the next one.</summary>
+    public static void AssumesThatNamedMutexesAreFair()
+    {
+        using var mutex = new Mutex(false, UniqueName("fair"));
+        using var isWaiting = new ManualResetEventSlim();
+        var hasBeenThere = false;
+        mutex.WaitOne();
+        var other = new Thread(() =>
+        {
+            isWaiting.Set();
+            mutex.WaitOne();
+            hasBeenThere = true;
+            mutex.ReleaseMutex();
+        });
+        other.Start();
+        isWaiting.Wait();
+        Thread.Sleep(1000);
+        mutex.ReleaseMutex();
+        mutex.WaitOne();
+        Expect(hasBeenThere, "The other one still waits.");
+        mutex.ReleaseMutex();
+        other.Join();
+    }
+
+    /// <summary>An interrupt ends one wait, but it must not keep the others from going on.</summary>
+    public static void EverybodyGetsANamedMutex()
+    {
+        using var mutex = new Mutex(true, UniqueName("everybody"));
+        var count = 0;
+        void Use()
+        {
+            using var own = Mutex.OpenExisting(UniqueName("everybody"));
+            var gotIt = own.WaitOne(TimeSpan.FromMinutes(1));
+            while (!gotIt)
+            {
+                gotIt = own.WaitOne(100);
+            }
+            count++;
+            own.ReleaseMutex();
+        }
+
+        var threads = Enumerable.Range(0, 3).Select(_ => new Thread(Use)).ToList();
+        threads.ForEach(thread => thread.Start());
+        mutex.ReleaseMutex();
+        threads.ForEach(thread => thread.Join());
+        Expect(count == 3, $"Only {count} have had it.");
+    }
+
 #if NET10_0_OR_GREATER
+    /// <summary>It depends on the operating system who can open which mutex.</summary>
     public static void NamedMutexesHaveAScope()
     {
-        var name = UniqueName("scope");
-        var everybody = new NamedWaitHandleOptions { CurrentUserOnly = false };
-        using var mine = new Mutex(name, new NamedWaitHandleOptions());
-        using var own = new Mutex(true, name, new NamedWaitHandleOptions(), out var createdOwn);
-        using var shared = new Mutex(false, name, everybody, out var createdShared);
-        using var plain = new Mutex(false, name, out var createdPlain);
-        Expect(!createdOwn && createdShared && !createdPlain, $"{createdOwn}, {createdShared}, {createdPlain}");
-        Expect(Mutex.TryOpenExisting(name, everybody, out var opened), "Did not find it.");
-        opened!.Dispose();
-        Mutex.OpenExisting(name, new NamedWaitHandleOptions()).Dispose();
-        var machine = new NamedWaitHandleOptions { CurrentSessionOnly = false };
-        Expect(!Mutex.TryOpenExisting(name, machine, out _), "Found it in another session.");
-        Throws<WaitHandleCannotBeOpenedException>(() => Mutex.OpenExisting(name, machine));
-        using var elsewhere = new Mutex(true, @"Global\" + name, machine);
-        Expect(Mutex.TryOpenExisting(name, machine, out opened), "The prefix makes it another one.");
-        opened!.Dispose();
+        const char same = '=', other = '.', denied = 'x';
+        var scopes = new NamedWaitHandleOptions?[]
+        {
+            null,
+            new(),
+            new() { CurrentSessionOnly = false },
+            new() { CurrentUserOnly = false },
+            new() { CurrentUserOnly = false, CurrentSessionOnly = false },
+        };
+        var expected = OperatingSystem.IsWindows()
+            ? new[] { "=x.=.", "==.=.", "..=.=", "=x.=.", "..x.=" }
+            : new[] { "==...", "==...", "..=..", "...=.", "....=" };
+
+        for (var i = 0; i < scopes.Length; i++)
+        {
+            var name = UniqueName($"scope-{i}");
+            using var mutex = Create(true, name, scopes[i], out var created);
+            Expect(created, "It cannot exist yet.");
+            var found = "";
+            foreach (var scope in scopes)
+            {
+                try
+                {
+                    using var again = Create(false, name, scope, out created);
+                    Expect(created == OnAnotherThread(() => again.WaitOne(0)), "It should be held only if it is the same.");
+                    found += created ? other : same;
+                }
+                catch (WaitHandleCannotBeOpenedException)
+                {
+                    found += denied;
+                }
+                if (found.EndsWith(same))
+                {
+                    Open(name, scope).Dispose();
+                }
+                else
+                {
+                    Throws<WaitHandleCannotBeOpenedException>(() => Open(name, scope));
+                }
+                Expect(TryOpen(name, scope, out var opened) == found.EndsWith(same), "There are different answers.");
+                opened?.Dispose();
+            }
+            Expect(found == expected[i], $"Mutex {i} has been found by {found}.");
+        }
     }
+
+    public static void APrefixDecidesAboutTheSession()
+    {
+        var name = UniqueName("prefix");
+        var machine = new NamedWaitHandleOptions { CurrentSessionOnly = false };
+        using var session = new Mutex(@"Local\" + name, new NamedWaitHandleOptions());
+        Expect(!Mutex.TryOpenExisting(name, machine, out _), "Found it in another session.");
+        using var elsewhere = new Mutex(true, @"Global\" + name, machine);
+        Expect(Mutex.TryOpenExisting(name, machine, out var opened), "The prefix makes it another one.");
+        opened!.Dispose();
+
+        Throws<ArgumentException>(() => Mutex.TryOpenExisting(@"Local\" + name, machine, out _));
+        Throws<ArgumentException>(() => Mutex.OpenExisting(@"Global\" + name, new NamedWaitHandleOptions()));
+        Throws<ArgumentException>(() => _ = new Mutex(@"Local\" + name, machine));
+    }
+
+    private static Mutex Create(bool initiallyOwned, string name, NamedWaitHandleOptions? scope, out bool created) =>
+        scope is { } options
+            ? new Mutex(initiallyOwned, name, options, out created)
+            : new Mutex(initiallyOwned, name, out created);
+
+    private static Mutex Open(string name, NamedWaitHandleOptions? scope) =>
+        scope is { } options ? Mutex.OpenExisting(name, options) : Mutex.OpenExisting(name);
+
+    private static bool TryOpen(string name, NamedWaitHandleOptions? scope, out Mutex? mutex) => scope is { } options
+        ? Mutex.TryOpenExisting(name, options, out mutex)
+        : Mutex.TryOpenExisting(name, out mutex);
 #endif
+
+    /// <summary>Whether .NET itself is in charge of named mutexes, and not the operating system.</summary>
+    private static bool ManagesNames => Environment.Version.Major >= 11 && !OperatingSystem.IsWindows();
+
+    public static void NotEveryNameIsValid()
+    {
+        Throws<ArgumentException>(() => Mutex.OpenExisting(""));
+        Throws<ArgumentNullException>(() => Mutex.TryOpenExisting(null!, out _));
+        if (!OperatingSystem.IsWindows())
+        {
+            Throws<IOException>(() => _ = new Mutex(false, UniqueName("a/b")));
+        }
+        if (ManagesNames)
+        {
+            new Mutex(false, UniqueName(@"a\b")).Dispose();
+        }
+        else if (OperatingSystem.IsWindows())
+        {
+            new Mutex(false, UniqueName("a/b")).Dispose();
+            Throws<DirectoryNotFoundException>(() => _ = new Mutex(false, UniqueName(@"a\b")));
+        }
+        else
+        {
+            Throws<IOException>(() => _ = new Mutex(false, UniqueName(@"a\b")));
+        }
+    }
+
+    public static void AHeldMutexMayOutliveItsInstances()
+    {
+        var name = UniqueName("held");
+        var mutex = new Mutex(true, name);
+        mutex.Dispose();
+        Expect(Mutex.TryOpenExisting(name, out var opened) == ManagesNames, $"It exists: {opened != null}.");
+        if (opened == null)
+        {
+            return;
+        }
+        Expect(!OnAnotherThread(() => opened.WaitOne(0)), "It has been released.");
+        opened.ReleaseMutex();
+        opened.Dispose();
+        Expect(!Mutex.TryOpenExisting(name, out _), "It still exists.");
+    }
+
+    public static void WhoeverReleasesAnAbandonedMutexDoesNotOwnIt()
+    {
+        using var mutex = AbandonedMutex();
+        using var signal = new AutoResetEvent(true);
+        if (OperatingSystem.IsWindows())
+        {
+            mutex.ReleaseMutex();
+            var e = Throws<AbandonedMutexException>(() => WaitHandle.SignalAndWait(mutex, signal));
+            Expect(e.MutexIndex == -1 && e.Mutex == null, "It is not the one that it has waited for.");
+        }
+        else
+        {
+            Throws<ApplicationException>(mutex.ReleaseMutex);
+            Throws<ApplicationException>(() => WaitHandle.SignalAndWait(mutex, signal));
+        }
+        Expect(signal.WaitOne(0), "It has waited.");
+        Throws<AbandonedMutexException>(() => mutex.WaitOne());
+        mutex.ReleaseMutex();
+        Throws<ApplicationException>(mutex.ReleaseMutex);
+
+        using var named = AbandonedMutex(UniqueName("abandoned"));
+        if (ManagesNames)
+        {
+            Throws<InvalidOperationException>(named.ReleaseMutex);
+        }
+        Throws<AbandonedMutexException>(() => named.WaitOne());
+        named.ReleaseMutex();
+    }
+
+    /// <summary>Only Windows can wait for it together with something else.</summary>
+    public static void NamedMutexesMayHaveToBeAlone()
+    {
+        using var named = new Mutex(false, UniqueName("alone"));
+        using var set = new ManualResetEvent(true);
+        Expect(WaitHandle.WaitAny(new WaitHandle[] { named }) == 0 && WaitHandle.WaitAll(new WaitHandle[] { named }), "It is free.");
+        named.ReleaseMutex();
+        Expect(WaitHandle.SignalAndWait(named, set) && WaitHandle.SignalAndWait(set, named), "This works everywhere.");
+        if (OperatingSystem.IsWindows())
+        {
+            Expect(WaitHandle.WaitAny(new WaitHandle[] { named, set }) == 0, "It has the lower index.");
+            Expect(WaitHandle.WaitAll(new WaitHandle[] { set, named }), "Both are available.");
+            named.ReleaseMutex();
+            named.ReleaseMutex();
+        }
+        else
+        {
+            Throws<PlatformNotSupportedException>(() => WaitHandle.WaitAny(new WaitHandle[] { named, set }));
+            Throws<PlatformNotSupportedException>(() => WaitHandle.WaitAll(new WaitHandle[] { named, named }, 0));
+        }
+        named.ReleaseMutex();
+        Expect(OnAnotherThread(() => named.WaitOne(0)), "It should be free again.");
+    }
+
+    /// <summary>In such a thread, Windows does not allow every wait. The code of a user interface runs in one.</summary>
+    public static void ApartmentsLimitTheWaits()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+        var thread = new Thread(() =>
+        {
+            Expect(Thread.CurrentThread.GetApartmentState() == ApartmentState.STA, "This thread has no apartment.");
+            using var set = new ManualResetEvent(true);
+            using var other = new ManualResetEvent(true);
+            var many = Enumerable.Repeat<WaitHandle>(set, 64).ToArray();
+            Expect(WaitHandle.WaitAny(many[1..]) == 0 && WaitHandle.WaitAll(many[..1]), "It is set.");
+            Throws<NotSupportedException>(() => WaitHandle.WaitAny(many));
+            Throws<NotSupportedException>(() => WaitHandle.WaitAll(new WaitHandle[] { set, other }));
+            if (Environment.Version.Major < 11)
+            {
+                Throws<NotSupportedException>(() => WaitHandle.SignalAndWait(set, other));
+            }
+            else
+            {
+                Expect(WaitHandle.SignalAndWait(set, other), "Both are set.");
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+    }
 
     // -----------------------------------------------------------------
     // Events
@@ -512,7 +741,8 @@ public static class WaitHandleTargets
         Expect(WaitHandle.SignalAndWait(mutex, signaled, TimeSpan.Zero, true), "Did not wait.");
         Expect(OnAnotherThread(() => mutex.WaitOne(0)), "Did not release the mutex.");
         signal.Set();
-        Throws<ApplicationException>(() => WaitHandle.SignalAndWait(mutex, signal));
+        using var free = new Mutex();
+        Throws<ApplicationException>(() => WaitHandle.SignalAndWait(free, signal));
         using var semaphore = new Semaphore(0, 1);
         WaitHandle.SignalAndWait(semaphore, signaled);
         Throws<InvalidOperationException>(() => WaitHandle.SignalAndWait(semaphore, signal));

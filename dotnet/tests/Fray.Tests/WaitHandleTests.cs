@@ -27,7 +27,14 @@ public class WaitHandleTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("NamedMutexExcludesOthers")]
 #if NET10_0_OR_GREATER
     [InlineData("NamedMutexesHaveAScope")]
+    [InlineData("APrefixDecidesAboutTheSession")]
 #endif
+    [InlineData("NotEveryNameIsValid")]
+    [InlineData("AHeldMutexMayOutliveItsInstances")]
+    [InlineData("WhoeverReleasesAnAbandonedMutexDoesNotOwnIt")]
+    [InlineData("NamedMutexesMayHaveToBeAlone")]
+    [InlineData("EverybodyGetsANamedMutex")]
+    [InlineData("ApartmentsLimitTheWaits")]
     [InlineData("AutoResetEventsPassTheTurn")]
     [InlineData("EventsKeepTheirState")]
     [InlineData("ManualResetEventLetsEverybodyPass")]
@@ -64,6 +71,13 @@ public class WaitHandleTests : IClassFixture<RewrittenAssemblyFixture>
         Assert.IsType<DeadlockException>(result.BugFound);
         // A mutex can only come from another thread of the test, a signal from anywhere.
         Assert.Equal(waitsForSignal, result.ErrorReport!.Contains("false alarm"));
+    }
+
+    [Fact]
+    public void OnlyWindowsHandsNamedMutexesOver()
+    {
+        var result = Explore(Target("AssumesThatNamedMutexesAreFair"));
+        Assert.Equal(OperatingSystem.IsWindows() ? null : "The other one still waits.", result.BugFound?.Message);
     }
 
     [Theory]

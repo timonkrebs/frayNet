@@ -17,27 +17,25 @@ string Model(string kinds, int threads, int[][] steps)
 }
 bool Differs(string kinds, int threads, int[][] steps, out string m, out string r)
 {
-    // .NET 11 has another exception for named mutexes that the thread does not own.
-    string Same(string log) => Environment.Version.Major >= 11 && kinds.Contains('n') ? log.Replace("InvalidOperationException", "ApplicationException") : log;
-    m = Model(kinds, threads, steps); r = Same(real(kinds, threads, steps, 1, false, Name()));
-    foreach (var settle in new[] { 4, 30 }) { if (m == r) return false; retries++; r = Same(real(kinds, threads, steps, settle, false, Name())); }
+    m = Model(kinds, threads, steps); r = real(kinds, threads, steps, 1, false, Name());
+    foreach (var settle in new[] { 4, 30 }) { if (m == r) return false; retries++; r = real(kinds, threads, steps, settle, false, Name()); }
     return m != r;
 }
 while (clock.Elapsed.TotalSeconds < seconds && mismatches < 5)
 {
-    var named = rnd.Next(4) == 0; // without WaitAny/WaitAll/SignalAndWait on Unix, but several instances
+    var named = rnd.Next(3) == 0;
     var kinds = named ? "nn" + "mas"[rnd.Next(3)] : new string(Enumerable.Range(0, rnd.Next(1, 5)).Select(_ => "mmaArRessS"[rnd.Next(10)]).ToArray());
-    var threads = rnd.Next(2, 5);
+    var isFair = !named || OperatingSystem.IsWindows(); // otherwise, any thread can be the next one to get the mutex
+    var threads = isFair ? rnd.Next(2, 5) : 2;
     int[] Step()
     {
-        var t = rnd.Next(threads); var op = rnd.Next(100); var flags = (rnd.Next(5) < 2 ? 1 : 0) | (rnd.Next(12) == 0 && !named ? 2 : 0);
+        var t = rnd.Next(threads); var op = rnd.Next(100); var flags = (rnd.Next(5) < 2 ? 1 : 0) | (rnd.Next(12) == 0 && (!named || OperatingSystem.IsWindows()) ? 2 : 0);
         op = op < 30 ? 0 : op < 42 ? 1 : op < 54 ? 2 : op < 60 ? 3 : op < 84 ? 4 : op < 90 ? 5 : op < 93 ? 6 : 7;
-        if (named && op is 1 or 2 or 3 && named) op = 0; // not supported on Unix
         int[] hs = op switch
         {
             1 => Enumerable.Range(0, rnd.Next(1, 4)).Select(_ => rnd.Next(kinds.Length)).ToArray(),
             2 => Enumerable.Range(0, kinds.Length).OrderBy(_ => rnd.Next()).Take(rnd.Next(1, kinds.Length + 1)).ToArray(),
-            3 => new[] { rnd.Next(kinds.Length), rnd.Next(kinds.Length) },
+            3 => new[] { isFair ? rnd.Next(kinds.Length) : 2, rnd.Next(kinds.Length) },
             6 or 7 => Array.Empty<int>(),
             _ => new[] { rnd.Next(kinds.Length) },
         };

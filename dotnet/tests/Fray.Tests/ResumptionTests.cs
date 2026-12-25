@@ -241,8 +241,8 @@ public class ResumptionTests : IClassFixture<RewrittenAssemblyFixture>
             Assert.All(counts.Take(3), count => Assert.InRange(count, min, max));
         }
 
-        ExpectCount(bytes: 16, min: 250, max: 250);
-        ExpectCount(bytes: 64 * 1024, min: 1, max: 249);
+        ExpectCount(bytes: 16, min: 100, max: 100);
+        ExpectCount(bytes: 64 * 1024, min: 1, max: 99);
     }
 
     [Fact]

@@ -5,7 +5,8 @@ testing framework for the JVM. Fray.NET runs multithreaded .NET code under a
 deterministic, exploration-based scheduler: one controlled thread executes at
 a time, every synchronization operation is a scheduling point, and a pluggable
 scheduler decides which thread runs next. Failing schedules are recorded and
-can be [replayed](#reports-and-replay). It supports .NET 8, 10 and 11.
+can be [replayed](#reports-and-replay), also on another machine. It supports
+.NET 8, 10 and 11 on Linux, Windows and macOS.
 
 ```csharp
 var result = FrayTestRunner.Run(() =>
@@ -298,7 +299,9 @@ scheduling points around memory accesses:
 - `Mutex`, `AutoResetEvent`, `ManualResetEvent`, `EventWaitHandle` and `Semaphore`
   become model operations as well, together with `WaitAny`, `WaitAll` and
   `SignalAndWait`. A mutex with a name is shared within the test, but not with
-  other processes. Events and semaphores with a name are not supported
+  other processes. Who can open it, whether it can be part of a `WaitAll` and what
+  becomes of it if its owner ends without releasing it depends on the operating system
+  and the version, exactly as in .NET. Events and semaphores with a name are not supported
 - `CountdownEvent`, `Barrier` and `ReaderWriterLockSlim` become model operations, too.
   That includes what hardly ever happens in reality: if more threads use a barrier than
   it has participants, for example, one of them can fail
@@ -376,7 +379,7 @@ and 11:
 - For a value task with a source of its own, such as that of an async iterator, it does
   not matter in which context the source completes.
 
-There are two differences. If more than 250 methods go on within each other, the next
+There are two differences. If more than 100 methods go on within each other, the next
 one gets a thread of its own, whereas .NET waits until the stack is almost full. And if a
 library completes a task in another way than at the end of an async method, for example
 with a `TaskCompletionSource`, the test usually goes on elsewhere, because the library may
@@ -473,7 +476,7 @@ dotnet pack -c Release -o "$HOME/fray-packages"
 dotnet nuget add source "$HOME/fray-packages" --name fray
 ```
 
-Use the same version of all three.
+On Windows, these commands need PowerShell. Use the same version of all three packages.
 
 Intentionally not ported: `StampedLock` and `LockSupport.park/unpark` (JVM
 idioms with no BCL counterpart — .NET code uses reader-writer locks and
@@ -491,7 +494,9 @@ dotnet test
 
 This runs the tests on every supported version of .NET that the SDK can build for,
 so all of them have to be installed. `dotnet test --framework net10.0` runs them on
-a single one.
+a single one. `tests/readme.sh net10.0` does what this file says about
+[rewriting](#testing-plain-code-with-the-il-rewriter) and [packages](#packages) in an
+empty directory. CI runs both on Linux, Windows and macOS.
 
 With `TrackTimelineCoverage` enabled, the runner counts distinct
 thread-ordering behaviors across iterations (upstream's timeline coverage):

@@ -540,7 +540,10 @@ public static class ResumptionTargets
         }
 
         var all = Enumerable.Range(0, count).Select(PassOn).ToArray();
-        OnThread.Run(sources[0].SetResult);
+        // This is how much every thread has on Windows and macOS.
+        var thread = new Thread(sources[0].SetResult, maxStackSize: 1536 * 1024);
+        thread.Start();
+        thread.Join();
         Task.WaitAll(all);
         return threads.TakeWhile(thread => thread == threads[0]).Count();
     }

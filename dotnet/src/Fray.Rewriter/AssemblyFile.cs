@@ -51,11 +51,13 @@ internal static class AssemblyFile
         {
             resolver.AddSearchDirectory(directory);
         }
+        var symbols = Path.ChangeExtension(path, ".pdb");
         return AssemblyDefinition.ReadAssembly(path, new ReaderParameters
         {
             AssemblyResolver = resolver,
-            // Closes the file right away: it may be the one to be replaced.
+            // Closes both files right away: they may be the ones to be replaced.
             InMemory = true,
+            SymbolStream = withSymbols && File.Exists(symbols) ? new MemoryStream(File.ReadAllBytes(symbols)) : null,
             ReadSymbols = withSymbols,
             SymbolReaderProvider = withSymbols ? new DefaultSymbolReaderProvider(throwIfNoSymbol: false) : null,
             ThrowIfSymbolsAreNotMatching = false,

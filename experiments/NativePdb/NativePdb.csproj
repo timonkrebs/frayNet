@@ -1,0 +1,2 @@
+<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><RollForward>Major</RollForward></PropertyGroup>
+<ItemGroup><ProjectReference Include="../../dotnet/src/Fray/Fray.csproj" /></ItemGroup></Project>

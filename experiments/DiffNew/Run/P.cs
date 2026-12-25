@@ -12,6 +12,7 @@ string Model(int[] p, int s, int iterations = 6)
     var r = FrayTestRunner.Run(() => { var l = model(p); if (log != null && log != l) throw new Exception($"schedule matters:\n{log}\n{l}"); log = l; }, new FrayConfiguration { Iterations = iterations, Seed = s, IterationTimeoutMs = 5000 });
     return r.BugFound != null ? "BUG " + r.ErrorReport : r.AbortedIterations > 0 ? "ABORTED" : log!;
 }
+HashSet<string> Results(int[] p, int iterations) { var set = new HashSet<string>(); FrayTestRunner.Run(() => { var l = model(p); lock (set) set.Add(l); }, new FrayConfiguration { Iterations = iterations, Seed = 3, IterationTimeoutMs = 5000 }); return set; }
 string Real(int[] p) { var t = Task.Factory.StartNew(() => real(p), TaskCreationOptions.LongRunning); return t.Wait(10_000) ? t.Result : "HANG"; }
 if (args[1] == "program") { var p = args[2].Split(' ').Select(int.Parse).ToArray(); Console.WriteLine($"model {Model(p, 7, 50)}\nreal  {Real(p)}"); return; }
 var seed = int.Parse(args[1]); var seconds = int.Parse(args[2]);
@@ -31,6 +32,7 @@ while (clock.Elapsed.TotalSeconds < seconds && mismatches < 4)
     programs++;
     if (!Differs(p, out var m, out var r)) continue;
     if (Enumerable.Range(0, 5).Any(_ => Real(p) != r)) { timing++; continue; } // depends on the timing without Fray, too
+    if (Results(p, 600).Contains(r)) { timing++; continue; } // or only with Fray, because this machine is slow
     mismatches++;
     for (var i = 1; i + 1 < p.Length && clock.Elapsed.TotalSeconds < seconds + 40;) { var f = p.Where((_, j) => j != i && j != i + 1).ToArray(); if (Differs(f, out var m2, out var r2) && Real(f) == r2) { p = f; m = m2; r = r2; } else i += 2; }
     Console.WriteLine($"MISMATCH {string.Join(' ', p)}\n  model {m}\n  real  {r}");

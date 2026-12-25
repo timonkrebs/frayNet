@@ -35,13 +35,31 @@ internal abstract class WaitHandleContext
 
 internal sealed class MutexContext : WaitHandleContext
 {
+    /// <summary>Since .NET 11, except on Windows, somebody can open a mutex as long as it is held.</summary>
+    private static readonly bool ExistsWhileHeld = Environment.Version.Major >= 11 && !OperatingSystem.IsWindows();
+
+    private readonly List<WaitHandle> _instances = new();
     private ThreadContext? _owner;
     private int _count;
-    private bool _isAbandoned;
 
     public MutexContext(WaitHandle mutex) : base(mutex, ResourceType.Lock)
     {
     }
+
+    public bool IsNamed { get; init; }
+
+    /// <summary>Only matters with a name.</summary>
+    public bool IsForCurrentUserOnly { get; init; }
+
+    /// <summary>Whether the last owner has ended without releasing the mutex, and nobody has taken it since.</summary>
+    public bool IsAbandoned { get; private set; }
+
+    /// <summary>Whether a mutex with a name still exists.</summary>
+    public bool Exists => _instances.Exists(instance => !instance.SafeWaitHandle.IsClosed) ||
+        (ExistsWhileHeld && _owner != null);
+
+    /// <summary>Everybody who opens a mutex with a name gets another object for it.</summary>
+    public void AddInstance(WaitHandle instance) => _instances.Add(instance);
 
     public bool IsHeldBy(ThreadContext thread) => _owner == thread;
 
@@ -55,8 +73,8 @@ internal sealed class MutexContext : WaitHandleContext
             thread.OwnedMutexes.Add(this);
         }
         _count++;
-        var wasAbandoned = _isAbandoned;
-        _isAbandoned = false;
+        var wasAbandoned = IsAbandoned;
+        IsAbandoned = false;
         return wasAbandoned;
     }
 
@@ -73,7 +91,7 @@ internal sealed class MutexContext : WaitHandleContext
     public void Abandon()
     {
         _count = 0;
-        _isAbandoned = true;
+        IsAbandoned = true;
         Free();
     }
 
@@ -81,7 +99,18 @@ internal sealed class MutexContext : WaitHandleContext
     {
         _owner!.OwnedMutexes.Remove(this);
         _owner = null;
-        EndWaits();
+        if (IsNamed && !OperatingSystem.IsWindows())
+        {
+            // There, whoever is fast gets it, even if others have been waiting for a long time.
+            foreach (var wait in Waits.ToArray())
+            {
+                wait.Resume(noTimeout: true);
+            }
+        }
+        else
+        {
+            EndWaits();
+        }
     }
 }
 

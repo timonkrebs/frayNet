@@ -37,13 +37,13 @@ public static class ControlledWaitHandle
     private static readonly ConditionalWeakTable<object, WaitHandle> EventsOfOthers = new();
 
     /// <summary>Makes Fray model an event that <paramref name="owner"/> sets. Returns false if it already does.</summary>
-    internal static bool RegisterEventOf(object owner, WaitHandle eventHandle, Func<bool> isSet)
+    internal static bool RegisterEventOf(object owner, WaitHandle eventHandle, Func<RunContext, bool> isSet)
     {
         if (!EventsOfOthers.TryAdd(owner, eventHandle))
         {
             return false;
         }
-        Register(eventHandle, _ => new EventHandleContext(eventHandle, autoReset: false, isSet()));
+        Register(eventHandle, runContext => new EventHandleContext(eventHandle, autoReset: false, isSet(runContext)));
         return true;
     }
 
@@ -101,6 +101,26 @@ public static class ControlledWaitHandle
         return waitHandles.Any(waitHandle => waitHandle.SafeWaitHandle.IsClosed) ? null : models;
     }
 
+    /// <summary>The same for a wait for several handles, which not every operating system allows.</summary>
+    /// <param name="maxInApartment">How many handles a single-threaded apartment of Windows can wait for.</param>
+    private static WaitHandleContext[]? UseTogether(WaitHandle[] waitHandles, int maxInApartment)
+    {
+        if (waitHandles?.Length > maxInApartment && IsInSingleThreadedApartment)
+        {
+            return null;
+        }
+        var models = Use(waitHandles!);
+        if (models?.Length > 1 && !OperatingSystem.IsWindows() && models.Any(model => model is MutexContext { IsNamed: true }))
+        {
+            throw new PlatformNotSupportedException("Wait operations on multiple wait handles including " +
+                "a named synchronization primitive are not supported on this platform.");
+        }
+        return models;
+    }
+
+    private static bool IsInSingleThreadedApartment =>
+        OperatingSystem.IsWindows() && Thread.CurrentThread.GetApartmentState() == ApartmentState.STA;
+
     // -----------------------------------------------------------------
     // WaitOne
     // -----------------------------------------------------------------
@@ -141,13 +161,10 @@ public static class ControlledWaitHandle
     public static bool WaitAll(WaitHandle[] waitHandles, TimeSpan timeout, bool exitContext) =>
         WaitAll(waitHandles, timeout.ToMilliseconds());
 
-    public static bool WaitAll(WaitHandle[] waitHandles, int millisecondsTimeout)
-    {
-        var isValid = waitHandles?.Distinct().Count() == waitHandles?.Length;
-        return isValid && Use(waitHandles!) is { } models
+    public static bool WaitAll(WaitHandle[] waitHandles, int millisecondsTimeout) =>
+        UseTogether(waitHandles, maxInApartment: 1) is { } models && waitHandles.Distinct().Count() == waitHandles.Length
             ? WaitForAll(models, millisecondsTimeout)
-            : WaitHandle.WaitAll(waitHandles!, millisecondsTimeout);
-    }
+            : WaitHandle.WaitAll(waitHandles, millisecondsTimeout);
 
     private static bool WaitForAll(WaitHandleContext[] models, int millisecondsTimeout)
     {
@@ -172,7 +189,7 @@ public static class ControlledWaitHandle
 
     public static int WaitAny(WaitHandle[] waitHandles, int millisecondsTimeout)
     {
-        if (Use(waitHandles) is not { } models)
+        if (UseTogether(waitHandles, maxInApartment: MaxWaitHandles - 1) is not { } models)
         {
             return WaitHandle.WaitAny(waitHandles, millisecondsTimeout);
         }
@@ -199,7 +216,9 @@ public static class ControlledWaitHandle
     public static bool SignalAndWait(WaitHandle toSignal, WaitHandle toWaitOn, int millisecondsTimeout,
         bool exitContext)
     {
-        if (millisecondsTimeout < Timeout.Infinite || Use(toSignal, toWaitOn) is not [var signaled, var awaited])
+        // Only .NET 11 allows this in every kind of apartment.
+        if (millisecondsTimeout < Timeout.Infinite || (Environment.Version.Major < 11 && IsInSingleThreadedApartment) ||
+            Use(toSignal, toWaitOn) is not [var signaled, var awaited])
         {
             return WaitHandle.SignalAndWait(toSignal, toWaitOn, millisecondsTimeout, exitContext);
         }
@@ -210,9 +229,14 @@ public static class ControlledWaitHandle
             case MutexContext mutex when mutex.IsHeldBy(thread):
                 mutex.Release();
                 break;
-            case MutexContext:
-                // Throws: nobody owns the real mutex.
-                return WaitHandle.SignalAndWait(toSignal, toWaitOn, millisecondsTimeout, exitContext);
+            case MutexContext { IsAbandoned: true } when OperatingSystem.IsWindows():
+                // Windows returns the same as if this was the mutex to wait for.
+                throw new AbandonedMutexException();
+            case MutexContext mutex:
+                using (var free = ControlledMutex.CreateFree(mutex))
+                {
+                    return WaitHandle.SignalAndWait(free, toWaitOn, millisecondsTimeout, exitContext);
+                }
             case EventHandleContext eventHandle:
                 eventHandle.Set();
                 break;

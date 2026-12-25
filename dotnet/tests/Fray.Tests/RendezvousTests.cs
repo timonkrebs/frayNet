@@ -41,6 +41,8 @@ public class RendezvousTests : IClassFixture<RewrittenAssemblyFixture>
 
     [Theory]
     [InlineData("CountsTheOthersTooLate", "of 2 threads are done")]
+    [InlineData("ASignalDuringTheResetEndsTheNextWait", "3 signals are missing.")]
+    [InlineData("TwoResetsAtTheSameTime", ", and then with ")]
     [InlineData("OneThreadTooMany", "exceeded the total number of registered participants")]
     [InlineData("CountsSomebodyWhoGivesUp", "Somebody has arrived.")]
     public void FindsRaces(string method, string failure) =>
@@ -56,6 +58,7 @@ public class RendezvousTests : IClassFixture<RewrittenAssemblyFixture>
 
     [Theory]
     [InlineData("StartsAgainTooEarly", true)]
+    [InlineData("ASignalDuringTheResetIsLost", true)]
     [InlineData("OneThreadLeavesEarly", false)]
     public void FindsDeadlocks(string method, bool waitsForSignal)
     {

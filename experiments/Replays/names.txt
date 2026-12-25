@@ -1,0 +1,263 @@
+SleepsInsteadOfWaiting
+ExpectsATimeout
+ExpectsAPulse
+ExpectsTheTaskToBeCompleted
+ExpectsTheThreadToHaveEnded
+ExpectsTheDelayToBeOver
+ExpectsTheDelayNotToBeOver
+ExpectsDelaysToEndInOrder
+AssumesThatTheCallbackHasRun
+AssumesThatCancelAsyncWaits
+AssumesThatUnregisteringWaits
+AssumesThatNobodyCancelsInBetween
+AssumesThatTheDelayEndsWithTheCancellation
+AssumesThatTheWorkIsFasterThanItsTimeout
+DisposesASourceThatIsStillUsed
+FailsOnATimer
+DisposesARegistrationWithinTheLockOfItsCallback
+NobodyCancels
+NobodyCancelsTheDelay
+LetsInTwo
+AssumesThatACanceledWaitGetsNothing
+AssumesThatACanceledWaitIsOverAtOnce
+AFailureKeepsThePermit
+TakesTwoInAnyOrder
+TakesItsOwnPermitAgain
+WaitsForAnUnattachedChild
+ForgetsToUnwrap
+CountsOnTheThreadPool
+FailsOnTheThreadPool
+RunsTwoTasksAtATime
+WritersRunTogether
+AsyncCodeLeavesItsScheduler
+TwoContinuationsCount
+AssumesThatItRunsElsewhere
+WaitsForAnEventOfTheSameScheduler
+CompletesATaskWithinALock
+AssumesThatOnlyOneThreadCreatesTheValue
+SharesWhatIsNotThreadSafe
+AssumesThatTheValueIsThere
+AssumesThatOnlyOneThreadInitializes
+AssumesThatItIsInitialized
+AssumesThatItIsAlreadyCanceled
+AssumesThatTheCallbackHasEnded
+AssumesThatTheValueIsCreatedAtOnce
+AssumesThatNobodyElseInitializes
+AssumesThatNobodyElseStartsTheTask
+AssumesThatAllHaveCompleted
+TheOthersKeepRunning
+AssumesThatTheFirstOneIsFaster
+AssumesThatTheOrderDecides
+TheTimeoutIsTooShort
+NoneOfThemEverCompletes
+WaitsForNoneOfThem
+OneResultIsMissing
+CountsWithoutALock
+TicksOverlap
+SlowCallbacksOverlap
+AssumesThatDisposeWaits
+AssumesThatChangeWaits
+AssumesThatTimersArePunctual
+FailsInACallback
+WaitsNextToAHeartbeat
+WaitsWithinTheLockOfAHeartbeat
+EndsWithinTheLockOfTheCallback
+PeriodicTimerTargets.NobodyEndsTheLoop
+AsyncVoidTargets.WaitsWithinItsLoop
+ValueTaskSourceTargets.NobodyKeepsThePromise
+Unlocked:sbyte[]
+Unlocked:byte[]
+Unlocked:short[]
+Unlocked:ushort[]
+Unlocked:int[]
+Unlocked:long[]
+Unlocked:nint[]
+Unlocked:float[]
+Unlocked:double[]
+Unlocked:decimal[]
+Unlocked:char[]
+Unlocked:enum[]
+Unlocked:string[]
+Unlocked:int?[]
+Unlocked:read and written on its own
+Unlocked:int[][]
+Unlocked:int[,]
+Unlocked:long[,,]
+Unlocked:array in a list
+Unlocked:static array
+Unlocked:struct in an array
+Unlocked:struct in a struct in an array
+Unlocked:whole struct in an array
+Unlocked:tuple in an array
+Unlocked:struct
+Unlocked:struct in a struct
+Unlocked:static struct
+Unlocked:property of a struct
+Unlocked:method of a struct
+Unlocked:nullable in a method of a struct
+Unlocked:whole struct
+Unlocked:tuple
+Unlocked:nullable
+Unlocked:inline array
+Unlocked:field of a generic class
+Unlocked:text in a generic class
+Unlocked:array in a generic class
+Unlocked:tuple in a generic class
+Unlocked:whole array in a generic class
+Unlocked:whole tuple in a generic class
+Unlocked:property of a generic class
+Unlocked:derived from a generic class
+Unlocked:ref parameter
+Unlocked:ref parameter for an element
+Unlocked:ref result
+Unlocked:ref variable
+Unlocked:out parameter
+Unlocked:Span
+Unlocked:Memory
+Unlocked:pointer
+Unlocked:pinned array
+Unlocked:volatile
+Unlocked:Volatile
+Unlocked:Volatile for an element
+Unlocked:Volatile for a string
+Unlocked:passed to .NET
+Unlocked:static field in a constructor
+Unlocked:class of .NET
+Unlocked:class of another project
+Unlocked:static field of another project
+Unlocked:struct of another project
+Unlocked:class of another project, passed to .NET
+OnlyReads:bool[]
+OnlyReads:struct in an array
+OnlyReads:method of .NET
+OnlyReads:readonly struct
+CountsCallsOf:own code
+CountsCallsOf:interpolated string
+CountsCallsOf:Array.Sort
+CountsCallsOf:HashSet
+CountsCallsOf:LINQ
+CountsInAConstructor:that starts a thread
+CountsInAConstructor:of a base class
+ChecksBeforeItAdds
+CallsAtTheSameTime:List<int>.Add and List<int>.Add
+CallsAtTheSameTime:List<int>.Add and List<int>.Contains
+CallsAtTheSameTime:List<int>.Insert and List<int>.get_Item
+CallsAtTheSameTime:List<int>.Clear and List<int>.set_Item
+CallsAtTheSameTime:List<int>.Sort and List<int>.GetEnumerator
+CallsAtTheSameTime:List<int>.Reverse and List<int>.Enumerator.MoveNext
+CallsAtTheSameTime:List<int>.Add and List<int>.Add (through an interface)
+CallsAtTheSameTime:List<string>.Add and List<string>.Add (in a generic method)
+CallsAtTheSameTime:List<int>.Add and List<int>.Add (of a type parameter)
+CallsAtTheSameTime:List<int>.Add and List<int>.Add (as a delegate)
+CallsAtTheSameTime:List<int>.Add and List<int>.Add (as a delegate of an interface)
+CallsAtTheSameTime:List<int>.Clear and List<int>.Clear (as the start of a thread)
+CallsAtTheSameTime:ArrayList.Add and ArrayList.get_Item
+CallsAtTheSameTime:LinkedList<int>.RemoveFirst and LinkedList<int>.get_Last
+CallsAtTheSameTime:LinkedList<int>.RemoveFirst and LinkedListNode<int>.get_Next
+CallsAtTheSameTime:Collection<int>.Add and List<int>.Add
+CallsAtTheSameTime:ObservableCollection<int>.Add and ObservableCollection<int>.Contains
+CallsAtTheSameTime:List<int>.Add and ReadOnlyCollection<int>.get_Item
+CallsAtTheSameTime:StringCollection.Add and StringCollection.Contains
+CallsAtTheSameTime:ImmutableList<int>.Builder.Add and ImmutableList<int>.Builder.Add
+CallsAtTheSameTime:CollectionTargets.Names.Add and CollectionTargets.Names.Add
+CallsAtTheSameTime:CollectionTargets.Positives.InsertItem and CollectionTargets.Positives.InsertItem
+CallsAtTheSameTime:Dictionary<int, int>.TryAdd and Dictionary<int, int>.TryGetValue
+CallsAtTheSameTime:Dictionary<int, int>.set_Item and Dictionary<int, int>.set_Item
+CallsAtTheSameTime:Dictionary<int, int>.set_Item and Dictionary<int, int>.Remove
+CallsAtTheSameTime:Dictionary<int, int>.set_Item and Dictionary<int, int>.ContainsKey (through interfaces)
+CallsAtTheSameTime:Dictionary<int, int>.Remove and Dictionary<int, int>.KeyCollection.GetEnumerator
+CallsAtTheSameTime:Dictionary<int, int>.Remove and Enumerable.Sum
+CallsAtTheSameTime:Dictionary<int, int>.Clear and CollectionExtensions.GetValueOrDefault
+CallsAtTheSameTime:Dictionary<int, int>.Add and ReadOnlyDictionary<int, int>.ContainsKey
+CallsAtTheSameTime:SortedDictionary<int, int>.Add and SortedDictionary<int, int>.KeyCollection.GetEnumerator
+CallsAtTheSameTime:SortedList<int, int>.Add and SortedList<int, int>.IndexOfKey
+CallsAtTheSameTime:Hashtable.set_Item and Hashtable.set_Item
+CallsAtTheSameTime:NameValueCollection.set_Item and NameValueCollection.get_Item
+CallsAtTheSameTime:StringDictionary.Add and StringDictionary.Remove
+CallsAtTheSameTime:OrderedDictionary.Add and OrderedDictionary.Contains
+CallsAtTheSameTime:HybridDictionary.Add and HybridDictionary.get_Item
+CallsAtTheSameTime:ImmutableDictionary<int, int>.Builder.set_Item and ImmutableDictionary<int, int>.Builder.set_Item
+CallsAtTheSameTime:CollectionTargets.Registry.set_Item and CollectionTargets.Registry.set_Item
+CallsAtTheSameTime:OrderedDictionary<int, int>.Add and OrderedDictionary<int, int>.IndexOf
+CallsAtTheSameTime:Dictionary<string, int>.AlternateLookup<ReadOnlySpan<char>>.set_Item and Dictionary<string, int>.ContainsKey
+CallsAtTheSameTime:HashSet<int>.Add and HashSet<int>.Contains
+CallsAtTheSameTime:HashSet<int>.Add and HashSet.UnionWith
+CallsAtTheSameTime:SortedSet<int>.Add and SortedSet<int>.TreeSubSet.Contains
+CallsAtTheSameTime:Queue<int>.Enqueue and Queue<int>.TryDequeue
+CallsAtTheSameTime:Stack<int>.Push and Stack<int>.Pop
+CallsAtTheSameTime:PriorityQueue<string, int>.Enqueue and PriorityQueue<string, int>.UnorderedItemsCollection.GetEnumerator
+CallsAtTheSameTime:Queue.Enqueue and Queue.Contains
+CallsAtTheSameTime:BitArray.set_Item and BitArray.Set
+CallsAtTheSameTime:List<Task>.Add and Task.WhenAll
+CallsAtTheSameTime:List<int>.Add and Enumerable.ToList
+CallsAtTheSameTime:List<int>.Add and Enumerable.Count
+CallsAtTheSameTime:List<int>.Add and Enumerable.ToArray
+CallsAtTheSameTime:List<int>.Add and IEnumerable<int>.GetEnumerator
+CallsAtTheSameTime:List<int>.Add and IEnumerator<int>.MoveNext
+CallsAtTheSameTime:List<int>.Add and String.Join
+CallsAtTheSameTime:List<int>.Add and new List
+CallsAtTheSameTime:List<int>.Add and List.AddRange
+CallsAtTheSameTime:List<int>.Add and JsonSerializer.Serialize
+CallsAtTheSameTime:List<int>.Add and CollectionsMarshal.AsSpan
+ChecksBeforeItActs:ConcurrentDictionary
+ChecksBeforeItActs:ConcurrentQueue
+ChecksBeforeItActs:ConcurrentStack
+ChecksBeforeItActs:ConcurrentBag
+ChecksBeforeItActs:IProducerConsumerCollection
+ChecksBeforeItActs:Hashtable.Synchronized
+ChecksBeforeItActs:a list with a lock for each call
+ChecksBeforeItActs:a whole array
+ChecksBeforeItActs:the factory of GetOrAdd
+ChecksBeforeItActs:the factory of AddOrUpdate
+ForgetsTheLock
+AddsTwice
+AddsAsADelegate
+RendezvousTargets.CountsTheOthersTooLate
+RendezvousTargets.OneThreadTooMany
+RendezvousTargets.StartsAgainTooEarly
+RendezvousTargets.OneThreadLeavesEarly
+ReaderWriterLockTargets.AddsWhatWasMissingBefore
+ReaderWriterLockTargets.AReaderWaitsForAnotherOne
+ReaderWriterLockTargets.UpgradesAReadLock
+BlockingCollectionTargets.ChecksBeforeTaking
+BlockingCollectionTargets.TheFirstProducerCompletes
+ChannelTargets.NobodyClosesTheChannel
+ChannelTargets.IgnoresThatTheChannelIsFull
+ChannelTargets.WaitsBeforeReading
+ChannelTargets.AwaitsAReadTwice
+ChannelTargets.PromisesASingleReader
+ParallelTargets.SumsUpWithoutALock
+ParallelTargets.SumsUpAsyncWithoutALock
+ParallelTargets.ChecksBeforeActing
+ParallelTargets.ReliesOnTheOrder
+ParallelTargets.CollectsInAList
+ParallelTargets.ChangesWhatItGoesThrough
+ParallelTargets.HoldsTheLockOfTheBody
+TaskStartTargets.AssumesThatTheTaskHasStarted
+AsyncStreamTargets.LoopsShareAVariable
+AsyncStreamTargets.TwoReadTheSameItem
+AsyncStreamTargets.AssumesThatTheItemIsThere
+AsyncStreamTargets.AssumesThatNothingIsMissing
+AsyncVoidTargets.AssumesThatTheHandlersHaveEnded
+AsyncVoidTargets.HandlersOverlap
+AsyncVoidTargets.TriesToCatchTheException
+AsyncVoidTargets.TriesToCatchAnEarlyException
+AsyncVoidTargets.FailsWithinAContext
+AsyncVoidTargets.EndsWithinABrokenContext
+ValueTaskSourceTargets.FailsInAnAwaiter
+ValueTaskSourceTargets.AssumesThatAContinuationIsFaster
+PeriodicTimerTargets.CountsWithoutALock
+PeriodicTimerTargets.AssumesThatDisposeWaits
+TimersTimerTargets.CountsWithoutALock
+TimersTimerTargets.HandlersOverlap
+TimersTimerTargets.AssumesThatStopWaits
+TimersTimerTargets.AssumesThatTheHandlerIsOver
+TimersTimerTargets.FailsInAnAsyncHandler
+WhenEachTargets.AssumesTheOrderOfTheArguments
+WhenEachTargets.AssumesThatTheCauseComesFirst
+WhenEachTargets.EnumeratesTwice
+TimersTimerTargets.WaitsNextToAHeartbeat
+WhenEachTargets.WaitsForATaskThatNeverCompletes
+AsyncStreamTargets.TwoWantTheNextItem
+AsyncStreamTargets.WaitsForTheEndOfTheLoop
+WhenEachTargets.AssumesThatNoTaskIsLate

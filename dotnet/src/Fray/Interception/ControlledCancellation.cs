@@ -530,7 +530,7 @@ internal static class CancellationCallbacks
     {
         var waitHandle = token.WaitHandle;
         var source = SourceOf(token);
-        if (ControlledWaitHandle.RegisterEventOf(source, waitHandle, () => token.IsCancellationRequested))
+        if (ControlledWaitHandle.RegisterEventOf(source, waitHandle, _ => token.IsCancellationRequested))
         {
             FrayRuntime.ControlledContext()?.ForeignTimeouts.LookAt(token);
             // For a source that other code cancels, such as a linked one. Another

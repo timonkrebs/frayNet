@@ -231,6 +231,11 @@ public static class FrayTestRunner
                 IsBackground = true,
                 Name = $"fray-iteration-{iteration}",
             };
+            if (OperatingSystem.IsWindows() && Thread.CurrentThread.GetApartmentState() == ApartmentState.STA)
+            {
+                // The code of a user interface does not work without.
+                iterationThread.SetApartmentState(ApartmentState.STA);
+            }
             // Not left to the thread itself: if it got to run only after the
             // timeout, it would replace the context of a later run.
             FrayRuntime.Install(context);
