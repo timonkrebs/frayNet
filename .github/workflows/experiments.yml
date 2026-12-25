@@ -8,6 +8,7 @@ on:
 
 jobs:
   readme:
+    if: false
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -25,6 +26,29 @@ jobs:
       - name: README
         shell: bash
         run: experiments/readme.sh net10.0
+  real:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+            11.0.x
+      - name: Real behaviour
+        shell: bash
+        run: experiments/real.sh 8 10 11
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: real-${{ matrix.os }}
+          path: experiments/out
   compare:
     if: false
     runs-on: ${{ matrix.os }}
