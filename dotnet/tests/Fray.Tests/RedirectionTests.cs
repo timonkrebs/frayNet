@@ -1,4 +1,12 @@
+using System.CodeDom.Compiler;
+using System.IO.Compression;
+using System.IO.Pipes;
+using System.Net.Security;
+using System.Net.Sockets;
 using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
+using Fray.Interception;
 using Fray.Rewriter;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
@@ -42,16 +50,7 @@ public sealed class RedirectionTests : IDisposable
                 foreach (var member in closed.GetMembers(BindingFlags.Public | BindingFlags.Static |
                     BindingFlags.Instance | BindingFlags.DeclaredOnly).OfType<MethodBase>())
                 {
-                    var reference = module.ImportReference(member);
-                    if (member.IsGenericMethodDefinition)
-                    {
-                        var instance = new GenericInstanceMethod(reference);
-                        for (var i = 0; i < reference.GenericParameters.Count; i++)
-                        {
-                            instance.GenericArguments.Add(module.TypeSystem.String);
-                        }
-                        reference = instance;
-                    }
+                    var reference = Import(module, member);
                     il.Emit(member.IsConstructor ? OpCodes.Newobj :
                         member.IsStatic || type.IsValueType ? OpCodes.Call : OpCodes.Callvirt, reference);
                     if (member.IsVirtual)
@@ -75,6 +74,57 @@ public sealed class RedirectionTests : IDisposable
 #endif
             .Select(method => method.FullName);
         Assert.Equal(Array.Empty<string>(), unused);
+    }
+
+    /// <summary>
+    /// The others do not matter to other threads: they only return something that never changes,
+    /// for example. This also tells when a new version of .NET has more of them.
+    /// </summary>
+    [Fact]
+    public void KnowsAllMethodsOfObjectsThatAreNotThreadSafe()
+    {
+        var types = new[]
+        {
+            typeof(StringBuilder), typeof(StringBuilder.AppendInterpolatedStringHandler), typeof(StringBuilder.ChunkEnumerator),
+            typeof(Random), typeof(Stream), typeof(MemoryStream), typeof(UnmanagedMemoryStream), typeof(FileStream),
+            typeof(BufferedStream), typeof(CryptoStream), typeof(DeflateStream), typeof(GZipStream), typeof(ZLibStream),
+            typeof(BrotliStream), typeof(PipeStream), typeof(NetworkStream), typeof(TextReader), typeof(StreamReader),
+            typeof(StringReader), typeof(TextWriter), typeof(StreamWriter), typeof(StringWriter), typeof(IndentedTextWriter),
+            typeof(BinaryReader), typeof(BinaryWriter),
+        };
+
+        var result = Rewrite((module, il) =>
+        {
+            foreach (var type in types)
+            {
+                foreach (var method in type.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly))
+                {
+                    il.Emit(type.IsValueType ? OpCodes.Call : OpCodes.Callvirt, Import(module, method));
+                }
+            }
+        });
+
+        var others = new SortedSet<string>(StringComparer.Ordinal);
+        var known = new HashSet<string>();
+        MethodReference? previous = null;
+        foreach (var call in CallsOf(result))
+        {
+            if (call.DeclaringType.Namespace != "Fray.Interception")
+            {
+                (previous?.DeclaringType.Name == nameof(UnsafeObjectHooks) ? known : (ISet<string>)others).Add(call.Name);
+            }
+            previous = call;
+        }
+        Assert.Equal(new[]
+        {
+            "EndRead", "EndWrite", "GetEnumerator", "GetStringBuilder", "Lock", "Unlock", "WaitForPipeDrain", "get_AutoFlush",
+            "get_BufferSize", "get_CanRead", "get_CanSeek", "get_CanTimeout", "get_CanWrite", "get_Current", "get_CurrentEncoding",
+            "get_Encoding", "get_FormatProvider", "get_HasFlushedFinalBlock", "get_InBufferSize", "get_Indent", "get_InnerWriter",
+            "get_IsAsync", "get_IsConnected", "get_IsMessageComplete", "get_MaxCapacity", "get_Name", "get_NewLine",
+            "get_OutBufferSize", "get_ReadMode", "get_ReadTimeout", "get_SafePipeHandle", "get_Socket", "get_TransmissionMode",
+            "get_UnderlyingStream", "get_WriteTimeout", "set_Indent", "set_NewLine", "set_ReadMode", "set_ReadTimeout",
+            "set_WriteTimeout",
+        }, others.Except(known));
     }
 
     /// <summary>The compiler calls the interfaces of a struct like this, for example at the end of a using block.</summary>
@@ -236,7 +286,22 @@ public sealed class RedirectionTests : IDisposable
         using var assembly = AssemblyDefinition.ReadAssembly(result);
         var body = assembly.MainModule.GetType("Type").Methods.Single().Body;
         Assert.DoesNotContain(body.Instructions, instruction => instruction.OpCode.Code == Code.Tail);
-        Assert.Equal(new[] { "FlushAsync", "OnTask" }, CallsOf(result).Select(call => call.Name));
+        Assert.Equal(new[] { "OnCall", "FlushAsync", "OnTask" }, CallsOf(result).Select(call => call.Name));
+    }
+
+    private static MethodReference Import(ModuleDefinition module, MethodBase member)
+    {
+        var reference = module.ImportReference(member);
+        if (!member.IsGenericMethodDefinition)
+        {
+            return reference;
+        }
+        var instance = new GenericInstanceMethod(reference);
+        for (var i = 0; i < reference.GenericParameters.Count; i++)
+        {
+            instance.GenericArguments.Add(module.TypeSystem.String);
+        }
+        return instance;
     }
 
     /// <summary>Creates an assembly with a single method and rewrites it.</summary>

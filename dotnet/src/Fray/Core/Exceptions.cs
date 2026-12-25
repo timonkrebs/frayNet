@@ -29,8 +29,8 @@ public sealed class LivenessException : TargetTerminateException
 }
 
 /// <summary>
-/// Two threads use a collection at the same time that does not support this (see
-/// <see cref="FrayConfiguration.AllowCollectionRaces"/>).
+/// Two threads use a collection, or something like a <c>StringBuilder</c> or a stream, at the
+/// same time that does not support this (see <see cref="FrayConfiguration.AllowCollectionRaces"/>).
 /// </summary>
 public sealed class CollectionRaceException : Exception
 {

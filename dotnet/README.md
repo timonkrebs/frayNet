@@ -331,6 +331,8 @@ scheduling points around memory accesses:
   whether two threads use a collection at the same time that is not thread-safe (see
   [below](#collections)). `GetOrAdd` and `AddOrUpdate` of a `ConcurrentDictionary` run
   your code like .NET does: without a lock, so another thread can be faster
+- calls on a `StringBuilder`, a `Random`, a stream, or a reader or writer get
+  `UnsafeObjectHooks` for the same reason (see [below](#stringbuilder-random-and-streams))
 - release builds run without optimizations, like debug builds: Fray recognizes
   places in the code by their stack traces, where inlined methods would be missing
 - static constructors are marked, because the runtime blocks every other thread
@@ -401,13 +403,13 @@ Fray can switch threads before every access to memory that threads may share:
 - what `ref` parameters, `Span<T>`, `Memory<T>` and pointers refer to
 
 What only a single thread can access is left out: local variables that no lambda uses,
-arrays and collections that never leave the method that creates them, and new objects
-until their constructor passes them on.
+arrays, collections, streams and the like that never leave the method that creates them,
+and new objects until their constructor passes them on.
 
 Each of these accesses is a step. A test that works through large shared arrays or
 collections therefore takes longer, and may need a higher
 [`MaxScheduledSteps`](#endless-loops). `--no-memory` leaves out the accesses to memory
-and the calls on collections that are not thread-safe.
+and the calls on collections and other objects that are not thread-safe.
 
 ### Collections
 
@@ -442,18 +444,54 @@ Fray does not complain about what works in .NET nevertheless:
 If such calls do not matter for a test, set `AllowCollectionRaces`: Fray then runs one
 after the other. `[FrayFact]` has this property, too.
 
+### StringBuilder, Random and streams
+
+The same goes for a `StringBuilder`, a `Random`, a stream such as `MemoryStream` or
+`FileStream`, and a reader or writer such as `StreamReader` or `StringWriter`. Each call
+is a step, and a test fails if two threads can get in each other's way:
+
+```
+Two threads use the same StringBuilder at the same time, although it is not thread-safe:
+one calls StringBuilder.Append, and the other one calls StringBuilder.ToString.
+```
+
+Fray does not complain about what works in .NET nevertheless:
+
+- Several threads may read a `StringBuilder`, and replace different characters of it.
+- They may use `Random.Shared`, and what `Stream.Synchronized`, `TextReader.Synchronized`
+  and `TextWriter.Synchronized` return, such as `Console.Out`.
+- One of them may read from a connection, such as a `NetworkStream`, an `SslStream` or a
+  pipe, while another one writes to it.
+- They may ask for the `Length` and `Position` of a `MemoryStream` at any time, and copy
+  its content as long as nobody writes to it.
+- They may call the async methods of a `FileStream`, `BufferedStream` or `CryptoStream`,
+  which wait for each other. The other methods do not.
+
+A class of yours that is derived from one of these may use a lock, for example. Fray
+looks into the methods that it overrides.
+
+A reader or writer uses the stream behind it, so another thread must not use that at the
+same time. Fray knows that a `StreamWriter` writes to its stream when you call `Flush` or
+`Dispose`, or after each call if `AutoFlush` is set, but not that its buffer is full. And a
+`StreamReader` reads from its stream if there is nothing left in its buffer, but Fray does
+not know whether the rest is enough.
+
+`AllowCollectionRaces` permits these calls as well.
+
 ### Races that can be missed
 
 `fray-rewrite` does not report any of these:
 
-- Whatever happens within .NET is a single step, such as `Array.Copy`. Only for
-  collections, Fray knows whether others can get in the way of that. It does not notice
-  that two threads use the same `StringBuilder`, `Random` or `Stream`, for example.
+- Whatever happens within .NET is a single step, such as `Array.Copy`. Fray only knows
+  whether others can get in the way of that for collections, and for a `StringBuilder`, a
+  `Random`, streams, readers and writers. It does not notice that two threads use the same
+  `HashAlgorithm`, `XmlWriter` or `Utf8JsonWriter`, for example.
 - Assigning an element of a list makes a `foreach` loop of another thread fail, but Fray
   does not find that out if the loop is within .NET, as in `string.Join(", ", list)`.
-- If you pass a collection to a library that was not rewritten, Fray does not know that
-  the library uses it. The same goes for collections that a lambda returns to .NET, as
-  in `orders.SelectMany(order => order.Items).ToList()`.
+- If you pass a collection or a stream to a library that was not rewritten, Fray does not
+  know that the library uses it. The same goes for what an object of .NET does with a
+  stream later on, such as a `ZipArchive`, and for collections that a lambda returns to
+  .NET, as in `orders.SelectMany(order => order.Items).ToList()`.
 - `Equals`, `GetHashCode`, `Compare`, `CompareTo`, `ToString` and `TryFormat` are a
   single step as well if whoever calls them may hold a lock. That goes for the keys of
   a `ConcurrentDictionary`, for `Console.WriteLine(item)` and for calls by libraries.

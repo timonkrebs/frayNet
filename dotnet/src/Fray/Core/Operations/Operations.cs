@@ -125,6 +125,9 @@ internal interface IUnsafeOperation
 
     /// <summary>What the two threads do, although they must not.</summary>
     string DescribeConflictWith(IUnsafeOperation other);
+
+    /// <summary>What can happen then.</summary>
+    string Consequences { get; }
 }
 
 /// <summary>What a method does with a collection.</summary>
@@ -217,6 +220,8 @@ internal sealed class CollectionOperation : RacingOperation, IUnsafeOperation
         return $"Two threads use the same {TypeNames.Of(type)} at the same time, although it is not thread-safe";
     }
 
+    public string Consequences => "elements can get lost, and this call or a later one can fail or never return";
+
     private bool ContainsKey()
     {
         // The test may have its own comparer.
@@ -230,6 +235,77 @@ internal sealed class CollectionOperation : RacingOperation, IUnsafeOperation
             return false;
         }
     }
+}
+
+/// <summary>The parts of an object that is not thread-safe, such as a stream.</summary>
+[Flags]
+internal enum ObjectParts
+{
+    None = 0,
+
+    /// <summary>Its data or text. A connection writes there, but reads somewhere else.</summary>
+    Content = 1,
+
+    /// <summary>Where it goes on.</summary>
+    Position = 2,
+
+    /// <summary>Where the content is. That changes when it grows.</summary>
+    Memory = 4,
+
+    All = Content | Position | Memory,
+}
+
+/// <summary>What a method does with an object that is not thread-safe, unlike with a collection.</summary>
+/// <param name="IsWrite">Whether it matters to others if this comes first.</param>
+/// <param name="Needs">What nobody else may change until it returns.</param>
+/// <param name="Changes">What nobody else may even look at until it returns.</param>
+/// <param name="TakesTurns">Whether it waits for other methods with this property.</param>
+internal readonly record struct ObjectUse(bool IsWrite, ObjectParts Needs = ObjectParts.None,
+    ObjectParts Changes = ObjectParts.None, bool TakesTurns = false)
+{
+    public bool ConflictsWith(ObjectUse other) =>
+        !(TakesTurns && other.TakesTurns) &&
+        ((Changes & (other.Needs | other.Changes)) | (other.Changes & Needs)) != ObjectParts.None;
+}
+
+/// <summary>The thread is about to use a <c>StringBuilder</c>, a <c>Random</c> or a stream, for example.</summary>
+internal sealed class UnsafeObjectOperation : RacingOperation, IUnsafeOperation
+{
+    private readonly object _object;
+    private readonly object _used;
+    private readonly ObjectUse _use;
+
+    /// <param name="obj">The object that the method reads or changes in the end.</param>
+    /// <param name="used">What leads to it, such as a <c>BinaryWriter</c>. Usually the same object.</param>
+    /// <param name="use">What happens to it.</param>
+    /// <param name="method">For reports.</param>
+    public UnsafeObjectOperation(object obj, object used, ObjectUse use, string method)
+        : base(ObjectIds.Of(obj), use.IsWrite ? MemoryOpType.MemoryWrite : MemoryOpType.MemoryRead)
+    {
+        _object = obj;
+        _used = used;
+        _use = use;
+        Method = method;
+    }
+
+    public string Method { get; }
+
+    public override bool IsRacing(Operation op) =>
+        op is UnsafeObjectOperation other && other._object == _object &&
+        (Type == MemoryOpType.MemoryWrite || other.Type == MemoryOpType.MemoryWrite);
+
+    public bool ConflictsWith(IUnsafeOperation operation) =>
+        operation is UnsafeObjectOperation other && other._object == _object && _use.ConflictsWith(other._use);
+
+    public string DescribeConflictWith(IUnsafeOperation operation)
+    {
+        // Two threads that share a StringWriter do not know its StringBuilder.
+        var used = UnsafeObjectType.ChainOf(((UnsafeObjectOperation)operation)._used).ToList();
+        var shared = UnsafeObjectType.ChainOf(_used).FirstOrDefault(obj => used.Any(other => ReferenceEquals(obj, other))) ?? _object;
+        return $"Two threads use the same {TypeNames.Of(shared.GetType())} at the same time, although it is not thread-safe";
+    }
+
+    public string Consequences => UnsafeObjectType.ConsequencesOf(_object);
 }
 
 /// <summary>The thread is about to acquire a lock.</summary>
@@ -290,6 +366,8 @@ internal sealed class SingleReaderOperation : ObjectOperation, IUnsafeOperation
 
     public string DescribeConflictWith(IUnsafeOperation other) =>
         "Two threads read from the same channel at the same time, although it was created with SingleReader = true";
+
+    public string Consequences => "elements can get lost, and this call or a later one can fail or never return";
 }
 
 /// <summary>The thread is about to use wait handles, such as a mutex or an event.</summary>

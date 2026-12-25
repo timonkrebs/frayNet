@@ -5,9 +5,9 @@ using Mono.Cecil.Rocks;
 namespace Fray.Rewriter;
 
 /// <summary>
-/// Finds data that no other thread can access: arrays and collections that a method
-/// creates and keeps to itself, such as the threads that a test starts and joins, and
-/// the object that a constructor initializes.
+/// Finds data that no other thread can access: arrays, collections and objects like a
+/// <c>StringBuilder</c> that a method creates and keeps to itself, such as the threads that a
+/// test starts and joins, and the object that a constructor initializes.
 /// </summary>
 internal sealed class PrivateData
 {
@@ -27,10 +27,13 @@ internal sealed class PrivateData
     /// </summary>
     private readonly bool _knowsFields;
 
+    private readonly bool _isAsyncMethod;
+
     public PrivateData(MethodBody body, Operands operands)
     {
         _body = body;
         _operands = operands;
+        _isAsyncMethod = body.Method.DeclaringType.IsAsyncMethod();
         foreach (var instruction in body.Instructions)
         {
             _indices[instruction] = _indices.Count;
@@ -51,7 +54,7 @@ internal sealed class PrivateData
     public bool IsNewObject(Instruction? origin) => IsThis(origin) && _indices[origin!] < _newObjectUntil;
 
     /// <summary>
-    /// Whether the operand is an array or a collection that no other thread can know, at
+    /// Whether the operand is an array, a collection or the like that no other thread can know, at
     /// least until <paramref name="user"/> gets it. It can also be the new object itself.
     /// </summary>
     public bool IsPrivate(Instruction user, int operand) => _operands.OriginOf(user, operand) is { } origin &&
@@ -111,10 +114,13 @@ internal sealed class PrivateData
         use is { Operand: 0, User: { OpCode.Code: Code.Call, Operand: MethodReference { Name: ".ctor" } } };
 
     // -----------------------------------------------------------------
-    // Arrays and collections
+    // Arrays, collections and others
     // -----------------------------------------------------------------
 
-    /// <summary>What the instruction loads from or stores to: a variable, or a field of an object that stays private.</summary>
+    /// <summary>
+    /// What the instruction loads from or stores to: a variable, or a field of an object that
+    /// stays private.
+    /// </summary>
     private object? PlaceOf(Instruction instruction)
     {
         switch (instruction.OpCode.Code)
@@ -122,10 +128,10 @@ internal sealed class PrivateData
             case Code.Ldloc or Code.Stloc or Code.Ldloca:
                 var variable = (VariableDefinition)instruction.Operand;
                 return CanBePrivate(variable.VariableType) ? variable : null;
-            case Code.Ldfld or Code.Stfld or Code.Ldflda when _knowsFields:
+            case Code.Ldfld or Code.Stfld or Code.Ldflda:
                 var field = (FieldReference)instruction.Operand;
-                return CanBePrivate(field.FieldType) && IsOwnClass(field.DeclaringType) &&
-                    IsThis(_operands.OriginOf(instruction, 0))
+                return (_knowsFields || IsVariableOfAsyncMethod(field)) && CanBePrivate(field.FieldType) &&
+                    IsOwnClass(field.DeclaringType) && IsThis(_operands.OriginOf(instruction, 0))
                         ? field.FullName
                         : null;
             default:
@@ -133,9 +139,16 @@ internal sealed class PrivateData
         }
     }
 
+    /// <summary>
+    /// Whether an async method keeps a variable there while it waits. Nobody else knows the
+    /// field, unlike those for its parameters and for the current item of an iterator.
+    /// </summary>
+    private bool IsVariableOfAsyncMethod(FieldReference field) =>
+        _isAsyncMethod && new[] { ">5__", ">7__wrap", ">s__" }.Any(field.Name.Contains);
+
     /// <summary>Also an enumerator, for example. It is as private as the collection that it belongs to.</summary>
     private static bool CanBePrivate(TypeReference type) =>
-        type.WithoutModifiers() is ArrayType || CollectionCalls.IsCollection(type);
+        type.WithoutModifiers() is ArrayType || CollectionCalls.IsCollection(type) || UnsafeObjectCalls.IsUnsafeObject(type);
 
     private bool IsOwnClass(TypeReference type) => type.GetElementType().FullName == _body.Method.DeclaringType.FullName;
 
@@ -144,7 +157,7 @@ internal sealed class PrivateData
         switch (access.OpCode.Code)
         {
             // The methods of a struct, such as most enumerators, get a reference to the variable.
-            case Code.Ldloc or Code.Ldfld or Code.Ldloca:
+            case Code.Ldloc or Code.Ldloca or Code.Ldfld or Code.Ldflda:
                 return IsUsedHarmlessly(access);
             case Code.Stloc or Code.Stfld:
                 var value = _operands.OriginOf(access, access.OpCode.Code == Code.Stloc ? 0 : 1);
@@ -152,14 +165,15 @@ internal sealed class PrivateData
                     (value.OpCode.Code == Code.Ldnull ||
                      (PlaceOf(value) is { } place ? _places.Contains(place) : IsNew(value) && IsUsedHarmlessly(value)));
             default:
-                return false; // A reference to the field
+                return false;
         }
     }
 
-    /// <summary>Whether the instruction creates an array or a collection, or something that only refers to private ones.</summary>
+    /// <summary>Whether the instruction creates an array or a collection, for example, or something that only refers to private ones.</summary>
     private bool IsNew(Instruction instruction)
     {
-        if (instruction.OpCode.Code == Code.Newarr || CollectionCalls.CreatesCollection(instruction))
+        if (instruction.OpCode.Code == Code.Newarr || CollectionCalls.CreatesCollection(instruction) ||
+            UnsafeObjectCalls.CreatesObject(instruction))
         {
             return true;
         }
@@ -168,7 +182,7 @@ internal sealed class PrivateData
             return false;
         }
         var sources = Enumerable.Range(0, _operands.CountOf(instruction))
-            .Where(operand => CollectionCalls.LifetimeOf(instruction, operand) == CollectionCalls.Lifetime.Result).ToList();
+            .Where(operand => LifetimeOf(instruction, operand) == Lifetime.Result).ToList();
         return sources.Count > 0 && sources.All(operand => IsPrivate(instruction, operand));
     }
 
@@ -186,10 +200,22 @@ internal sealed class PrivateData
         _ => false,
     };
 
-    private bool IsHarmlessCall(Instruction call, int operand) => CollectionCalls.LifetimeOf(call, operand) switch
+    private bool IsHarmlessCall(Instruction call, int operand)
     {
-        CollectionCalls.Lifetime.Call => true,
-        CollectionCalls.Lifetime.Result => IsUsedHarmlessly(call),
-        _ => false,
-    };
+        if (operand == 0 && UnsafeObjectCalls.StartsInterpolatedString(call))
+        {
+            return IsPrivate(call, 3); // The StringBuilder that gets the string.
+        }
+        return LifetimeOf(call, operand) switch
+        {
+            Lifetime.Call => true,
+            Lifetime.Result => IsUsedHarmlessly(call),
+            _ => false,
+        };
+    }
+
+    private Lifetime LifetimeOf(Instruction call, int operand) =>
+        CollectionCalls.LifetimeOf(call, operand) is not Lifetime.Unknown and var lifetime
+            ? lifetime
+            : UnsafeObjectCalls.LifetimeOf(call, operand, _operands);
 }

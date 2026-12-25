@@ -23,7 +23,7 @@ public sealed class RewriterOptions
 
     /// <summary>
     /// Insert scheduling points before accesses to memory that threads can share, and before
-    /// calls on collections that are not thread-safe.
+    /// calls on collections and other objects that are not thread-safe.
     /// </summary>
     public bool InstrumentMemoryAccesses { get; init; } = true;
 }
@@ -352,7 +352,7 @@ public static class AssemblyRewriter
     private static int InstrumentAccesses(InstrumentedMethod method, MethodBody body, bool instrumentMemory)
     {
         var memory = new MemoryInstrumenter(method);
-        var collections = new CollectionInstrumenter(method);
+        var calls = new CallInstrumenter(method);
         var returned = new ReturnInstrumenter(method);
         var count = 0;
         foreach (var instruction in body.Instructions.ToList())
@@ -362,7 +362,7 @@ public static class AssemblyRewriter
                 // A thread-safe collection is there to be shared, like a lock.
                 (instrumentMemory || CollectionCalls.IsConcurrent((MethodReference)instruction.Operand)))
             {
-                isInstrumented |= collections.TryInstrument(instruction);
+                isInstrumented |= calls.TryInstrument(instruction);
             }
             if (instruction.OpCode.Code is Code.Call or Code.Callvirt)
             {

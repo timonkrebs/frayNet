@@ -13,19 +13,6 @@ namespace Fray.Rewriter;
 /// </summary>
 internal static class CollectionCalls
 {
-    /// <summary>For how long a method uses an object.</summary>
-    public enum Lifetime
-    {
-        /// <summary>It might keep it.</summary>
-        Unknown,
-
-        /// <summary>Until it returns.</summary>
-        Call,
-
-        /// <summary>As long as somebody uses its result, such as an enumerator or a LINQ query.</summary>
-        Result,
-    }
-
     private const string Namespace = "System.Collections";
     private const string Linq = "System.Linq";
 
@@ -81,9 +68,9 @@ internal static class CollectionCalls
         {
             return instruction.OpCode.Code == Code.Newobj;
         }
-        return IsPartOfNet(method.DeclaringType) && (instruction.OpCode.Code == Code.Newobj
+        return method.DeclaringType.IsPartOfNet() && (instruction.OpCode.Code == Code.Newobj
             ? IsCollection(method.DeclaringType) && !IsWrapper(method)
-            : StartsWithOneOf(method.Name, Copies) && (method.ReturnType is ArrayType || IsCollection(method.ReturnType)));
+            : method.Name.StartsWithOneOf(Copies) && (method.ReturnType is ArrayType || IsCollection(method.ReturnType)));
     }
 
     /// <summary>Whether the type is a collection, or belongs to one like its enumerator.</summary>
@@ -152,7 +139,7 @@ internal static class CollectionCalls
             };
         }
         // An event passes the object on.
-        if (!IsPartOfNet(type) || !IsCollection(type) || StartsWithOneOf(method.Name, "add_", "remove_"))
+        if (!type.IsPartOfNet() || !IsCollection(type) || method.Name.StartsWithOneOf("add_", "remove_"))
         {
             return (null, Lifetime.Unknown);
         }
@@ -187,8 +174,8 @@ internal static class CollectionCalls
                 "get_UnorderedItems" or "get_Value" or "get_ValueComparer" or "get_ValueRef":
                 return null;
             default:
-                return StartsWithOneOf(method.Name, Changes) ? CollectionUse.Write
-                    : StartsWithOneOf(method.Name, "On") ? null
+                return method.Name.StartsWithOneOf(Changes) ? CollectionUse.Write
+                    : method.Name.StartsWithOneOf("On") ? null
                     : CollectionUse.Read;
         }
     }
@@ -229,7 +216,7 @@ internal static class CollectionCalls
             };
         }
         var isReader = Readers.Contains(type.FullName) || type.Namespace == "Fray.Interception" ||
-            (IsPartOfNet(type) && NamespaceOf(type).StartsWith(Namespace, StringComparison.Ordinal));
+            (type.IsPartOfNet() && NamespaceOf(type).StartsWith(Namespace, StringComparison.Ordinal));
         if (!isReader || method.Name.EndsWith("Async", StringComparison.Ordinal))
         {
             // Such as the buffer for a file: anything can happen to it.
@@ -253,7 +240,7 @@ internal static class CollectionCalls
     {
         var result = method.ReturnType.WithoutModifiers();
         return method.Name == "get_SyncRoot" ||
-            (!StartsWithOneOf(method.Name, Copies) &&
+            (!method.Name.StartsWithOneOf(Copies) &&
              (IsCollection(result) || IsPartOfArray(method)));
     }
 
@@ -271,10 +258,6 @@ internal static class CollectionCalls
         (method.Name == ".ctor" ? method.DeclaringType : method.ReturnType).WithoutModifiers().GetElementType().Name is
             "ArraySegment`1" or "Memory`1" or "ReadOnlyMemory`1" or "ReadOnlySpan`1" or "Span`1";
 
-    private static bool IsPartOfNet(TypeReference type) =>
-        type.GetElementType().Scope.Name is var scope &&
-        (scope.StartsWith("System.", StringComparison.Ordinal) || scope is "mscorlib" or "netstandard");
-
     private static string NamespaceOf(TypeReference type)
     {
         type = type.GetElementType();
@@ -284,7 +267,4 @@ internal static class CollectionCalls
         }
         return type.Namespace;
     }
-
-    private static bool StartsWithOneOf(string name, params string[] beginnings) =>
-        beginnings.Any(beginning => name.StartsWith(beginning, StringComparison.Ordinal));
 }

@@ -943,7 +943,7 @@ public sealed class RunContext
     // ---------------------------------------------------------------------
 
     /// <summary>
-    /// A scheduling point: the current thread is about to use a collection, for example. If
+    /// A scheduling point: the current thread is about to use a collection or a stream, for example. If
     /// another one is as well, nothing keeps them from doing so at the same time.
     /// </summary>
     internal void UnsafeOperation<TOperation>(TOperation operation) where TOperation : Operation, IUnsafeOperation
@@ -982,7 +982,7 @@ public sealed class RunContext
     private static CollectionRaceException CreateCollectionRace(IUnsafeOperation operation, IUnsafeOperation earlier) =>
         new($"{operation.DescribeConflictWith(earlier)}: " +
             $"one calls {operation.Method}, and the other one calls {earlier.Method}. " +
-            "In reality, elements can get lost, and this call or a later one can fail or never return. " +
+            $"In reality, {operation.Consequences}. " +
             "If this does not matter for the test, set AllowCollectionRaces to true.",
             TestStackTrace.OfCurrentThread());
 
