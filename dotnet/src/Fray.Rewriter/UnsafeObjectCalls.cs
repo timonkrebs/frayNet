@@ -176,7 +176,7 @@ internal static class UnsafeObjectCalls
             case ChunkEnumerator or RuneEnumerator:
                 return method.Name == "MoveNext" ? (method.Name, Lifetime.Call) : (null, Lifetime.Result);
             case "System.Random":
-                return (isIrrelevant || method.Name == nameof(ToString) ? null : method.Name, Lifetime.Call);
+                return (isIrrelevant ? null : method.Name, Lifetime.Call);
             default:
                 var isUse = method.Name.StartsWithOneOf(MethodsOfStreams) ||
                     // This one writes to the stream what it still has.

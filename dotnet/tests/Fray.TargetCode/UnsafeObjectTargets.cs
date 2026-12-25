@@ -1,10 +1,13 @@
 using System.CodeDom.Compiler;
+using System.Data.Common;
 using System.IO.Compression;
 using System.IO.Pipes;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Xml;
 using System.Xml.Linq;
+using Fray.TargetLibrary;
 using static Fray.TargetCode.Check;
 
 namespace Fray.TargetCode;
@@ -44,6 +47,20 @@ public static class UnsafeObjectTargets
         }
     }
 
+    private static void WithInput(string text, Action use)
+    {
+        var input = Console.In;
+        Console.SetIn(new StringReader(text));
+        try
+        {
+            use();
+        }
+        finally
+        {
+            Console.SetIn(input);
+        }
+    }
+
     /// <summary>It is fine if the other thread was faster.</summary>
     private static void UnlessClosed(Action use)
     {
@@ -74,6 +91,7 @@ public static class UnsafeObjectTargets
         var other = new StringBuilder();
         var writer = new StringWriter(text);
         var utf8Writer = new Utf8Writer();
+        var chunks = text.GetChunks();
         var number = 5;
         return calls switch
         {
@@ -87,11 +105,19 @@ public static class UnsafeObjectTargets
             "StringBuilder.Append and StringBuilder.ToString (in a sum)" => (() => text.Append("a"), () => _ = "Text: " + text),
             "StringBuilder.Append and StringBuilder.Append (of the other one)" =>
                 (() => text.Append("a"), () => other.Append(text)),
+            "StringBuilder.Append and StringBuilder.Equals" => (() => text.Append("a"), () => text.Equals(other)),
+            "StringBuilder.ToString and DbConnectionStringBuilder.AppendKeyValuePair" =>
+                (() => text.ToString(), () => DbConnectionStringBuilder.AppendKeyValuePair(text, "a", "b")),
             "StringBuilder.Remove and StringBuilder.get_Chars" => (() => text.Remove(0, 2), () => _ = text[1]),
             "StringBuilder.Replace and StringBuilder.set_Chars" => (() => text.Replace("ex", "aaa"), () => text[1] = 'a'),
             "StringBuilder.EnsureCapacity and StringBuilder.set_Chars" => (() => text.EnsureCapacity(100), () => text[1] = 'a'),
             "StringBuilder.set_Length and StringBuilder.GetChunks" => (() => text.Length = 1, () => text.GetChunks()),
+            "StringBuilder.set_Length and StringBuilder.GetChunks (which goes on)" => (() => text.Length = 1, () => chunks.MoveNext()),
             "StringBuilder.Clear and StringBuilder.Clear (as a delegate)" => (() => Call(text.Clear), () => Call(text.Clear)),
+#if NET11_0_OR_GREATER
+            "StringBuilder.MoveChunks and StringBuilder.ToString" =>
+                (() => StringBuilder.MoveChunks(text), () => text.ToString()),
+#endif
             "StringWriter.WriteLine and StringWriter.ToString" => (() => writer.WriteLine("a"), () => writer.ToString()),
             "StringWriter.Write and StringBuilder.ToString" => (() => writer.Write('a'), () => text.ToString()),
             "StringWriter.WriteLine and StringWriter.WriteLine (as a delegate)" =>
@@ -140,6 +166,7 @@ public static class UnsafeObjectTargets
         stream.Write(new byte[] { 1, 2, 3, 4 });
         stream.Position = 0;
         var counting = new CountingStream();
+        var buffer = new LockedBuffer();
         return calls switch
         {
             "MemoryStream.Write and MemoryStream.WriteByte" => (() => stream.Write(new byte[2], 0, 2), () => stream.WriteByte(5)),
@@ -153,6 +180,8 @@ public static class UnsafeObjectTargets
                 (() => stream.Seek(1, SeekOrigin.Current), () => stream.CopyTo(new MemoryStream())),
             "MemoryStream.SetLength and MemoryStream.Read" => (() => stream.SetLength(0), () => stream.Read(new byte[2])),
             "MemoryStream.set_Capacity and MemoryStream.Write" => (() => stream.Capacity = 100, () => stream.Write(new byte[2])),
+            "MemoryStream.Write and MemoryStream.Dispose" => (() => UnlessClosed(() => stream.Write(new byte[2])), stream.Dispose),
+            "MemoryStream.Write and MemoryStream.Close" => (() => UnlessClosed(() => stream.Write(new byte[2])), stream.Close),
             "MemoryStream.Write and Stream.CopyTo" =>
                 (() => stream.Write(new byte[2]), () => new MemoryStream(new byte[2]).CopyTo(stream)),
             "MemoryStream.Write and MemoryStream.WriteTo" =>
@@ -164,6 +193,7 @@ public static class UnsafeObjectTargets
                 (() => stream.Write(new byte[2]), () => new XElement("a").Save(stream)),
             "UnsafeObjectTargets.CountingStream.Write and UnsafeObjectTargets.CountingStream.ToArray" =>
                 (() => counting.Write(new byte[2], 0, 2), () => counting.ToArray()),
+            "LockedBuffer.SetLength and LockedBuffer.Read" => (() => buffer.SetLength(2), () => _ = buffer.Read(new byte[2])),
             _ => null,
         };
     }
@@ -197,6 +227,8 @@ public static class UnsafeObjectTargets
                 reader.Peek();
                 reader.ReadToEnd();
             }, () => stream.Position = 0),
+            "StreamReader.Dispose and MemoryStream.Write" =>
+                (reader.Dispose, () => UnlessClosed(() => stream.Write(new byte[2]))),
             "StreamReader.ReadLineAsync and StreamReader.ReadToEndAsync" =>
                 (() => reader.ReadLineAsync().Wait(), () => reader.ReadToEndAsync().Wait()),
             "StringReader.ReadLine and StringReader.ReadToEnd" => (() => text.ReadLine(), () => text.ReadToEnd()),
@@ -260,7 +292,7 @@ public static class UnsafeObjectTargets
                 var pipe = new AnonymousPipeServerStream(PipeDirection.Out);
                 return (() => pipe.Write(new byte[2]), () => pipe.WriteByte(1));
             default:
-                if (!calls.StartsWith("FileStream."))
+                if (!calls.Contains("FileStream."))
                 {
                     return null;
                 }
@@ -273,6 +305,8 @@ public static class UnsafeObjectTargets
                     "FileStream.ReadByte and FileStream.get_Position" => (() => file.ReadByte(), () => _ = file.Position),
                     "FileStream.Write and FileStream.Close" => (() => UnlessClosed(() => file.Write(new byte[2])), file.Close),
                     "FileStream.ReadByte and FileStream.CopyTo" => (() => file.ReadByte(), () => file.CopyTo(Stream.Null)),
+                    "BinaryWriter.get_BaseStream and FileStream.Write" =>
+                        (() => _ = new BinaryWriter(file).BaseStream, () => file.Write(new byte[2])),
                     _ => null,
                 };
         }
@@ -354,8 +388,14 @@ public static class UnsafeObjectTargets
                 Run(() => Random.Shared.Next(), () => Random.Shared.NextBytes(new byte[2]));
                 break;
             case "readers of a text":
-                Run(() => Expect(text.ToString() == "abcd" && text.Length == 4, "text"),
-                    () => Expect($"{text}" == "abcd" && text[0] == 'a', "text"));
+                Run(() => Expect(text.ToString() == "abcd" && text.Length == 4, "text"), () =>
+                {
+                    Expect($"{text}" == "abcd" && text[0] == 'a', "text");
+                    foreach (var chunk in text.GetChunks())
+                    {
+                        Expect(chunk.Length == 4, "text");
+                    }
+                });
                 break;
             case "different characters":
                 Run(() => text[0] = 'x', () => text[1] = 'y');
@@ -373,20 +413,35 @@ public static class UnsafeObjectTargets
             case "the length of a stream while another one writes":
                 Run(() => stream.Write(new byte[4]), () => Expect(stream.Length is 4 or 8 && stream.Position is 4 or 8, "length"));
                 break;
-            case "a stream that ignores Flush":
+            case "streams and writers that ignore Flush":
                 Run(() => stream.Write(new byte[4]), stream.Flush);
+                var crypto = new CryptoStream(stream, new ToBase64Transform(), CryptoStreamMode.Write);
+                Run(() => crypto.Write(new byte[4]), crypto.Flush);
+                var indented = new IndentedTextWriter(new StringWriter(text));
+                Run(() => indented.Write("e"), indented.Flush);
+                Expect(text.ToString() == "abcde", $"{text}");
+                break;
+            case "the next character of a reader":
+                var line = new StringReader("ab");
+                Run(() => Expect(line.Peek() is 'a' or 'b', "text"), () => Expect(line.Read() == 'a', "text"));
                 break;
             case "async methods of a file":
                 using (var file = OpenFile())
                 {
                     Run(() => file.WriteAsync(new byte[] { 1, 2 }).AsTask().Wait(), () => file.WriteAsync(new byte[] { 3 }).AsTask().Wait());
                     Expect(file.Length == 3, $"{file.Length}");
+                    file.Position = 0;
+                    file.ReadByte(); // The others are in its buffer from now on.
+                    Action read = () => Expect(file.ReadAsync(new byte[1]).AsTask().Result == 1, "data");
+                    Run(read, read);
                 }
                 break;
             case "the length of a file that nobody writes to":
                 using (var file = File.OpenRead(typeof(UnsafeObjectTargets).Assembly.Location))
                 {
-                    Run(() => file.ReadByte(), () => Expect(file.Length > 100, "length"));
+                    Action read = () => Expect(file.Length > 100, "length");
+                    Run(() => file.ReadByte(), read);
+                    Run(() => file.Seek(5, SeekOrigin.Begin), read);
                 }
                 break;
             case "a pipe with a reader and a writer":
@@ -395,6 +450,18 @@ public static class UnsafeObjectTargets
                 {
                     client.WriteByte(1);
                     Run(() => client.WriteByte(2), () => Expect(server.ReadByte() == 1, "data"));
+                }
+                break;
+            case "a connection with a reader and a writer":
+                var name = $"fray-{Guid.NewGuid():N}"[..16];
+                using (var server = new NamedPipeServerStream(name, PipeDirection.InOut))
+                using (var client = new NamedPipeClientStream(".", name, PipeDirection.InOut))
+                {
+                    client.Connect();
+                    server.WaitForConnection();
+                    client.WriteByte(1);
+                    Run(() => server.WriteByte(2), () => Expect(server.ReadByte() == 1, "data"));
+                    Expect(client.ReadByte() == 2, "data");
                 }
                 break;
             case "synchronized writers":
@@ -461,13 +528,13 @@ public static class UnsafeObjectTargets
                 break;
             case "a synchronized stream of the test":
                 var counted = new CountingStream();
-                var synchronizedStream = Stream.Synchronized(counted);
-                Run(() => synchronizedStream.Write(new byte[2], 0, 2), () =>
-                {
-                    using var writer = new StreamWriter(synchronizedStream, leaveOpen: true);
-                    writer.Write("a");
-                });
+                WriteTwice(Stream.Synchronized(counted));
                 Expect(counted.Count == 2, $"{counted.Count}");
+                break;
+            case "a synchronized stream with a lock of its own":
+                var locked = new LockedStream();
+                WriteTwice(Stream.Synchronized(locked));
+                Expect(locked.Length == 3, $"{locked.Length}");
                 break;
             case "the console with a writer of the test":
                 counter = new CharacterCounter();
@@ -492,19 +559,13 @@ public static class UnsafeObjectTargets
                 Expect(log.ToString().Contains("xy") && log.ToString().Contains('z'), $"{log}");
                 break;
             case "the input of the console":
-                var input = Console.In;
-                Console.SetIn(new StringReader("1\n2\n"));
-                try
+                sum = 0;
+                WithInput("1\n2\n", () =>
                 {
-                    sum = 0;
                     Action add = () => Interlocked.Add(ref sum, int.Parse(Console.ReadLine()!));
                     Run(add, add);
-                    Expect(sum == 1 + 2, $"{sum}");
-                }
-                finally
-                {
-                    Console.SetIn(input);
-                }
+                });
+                Expect(sum == 1 + 2, $"{sum}");
                 break;
             case "null objects":
                 Run(() =>
@@ -534,7 +595,7 @@ public static class UnsafeObjectTargets
                     });
                 }
                 break;
-            case "writers that leave the stream open":
+            case "readers and writers that leave the stream open":
                 Action write = () =>
                 {
                     using var writer = new StreamWriter(stream, leaveOpen: true);
@@ -546,11 +607,24 @@ public static class UnsafeObjectTargets
                 };
                 Run(write, write);
                 Expect(stream.Length == 6, $"{stream.Length}");
+                Run(() => stream.WriteByte(1), () => new BinaryReader(stream, Encoding.UTF8, leaveOpen: true).Dispose(),
+                    () => new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true).Dispose(),
+                    () => new StreamReader(stream, leaveOpen: true).Dispose());
                 break;
             case "a class with a lock":
-                var locked = new LockedStream();
+                locked = new LockedStream();
                 Run(() => locked.Write(new byte[2], 0, 2), () => locked.Write(new byte[2], 0, 2));
                 Expect(locked.Length == 4, $"{locked.Length}");
+                break;
+            case "a writer with a lock":
+                var lockedWriter = new LockedWriter();
+                Run(() => lockedWriter.Write("a"), () => lockedWriter.Write("b"));
+                Expect(lockedWriter.ToString().Length == 2, $"{lockedWriter}");
+                break;
+            case "a class of a library with a lock":
+                var buffer = new LockedBuffer();
+                Run(() => buffer.Write(new byte[2], 0, 2), () => buffer.Write(new byte[2], 0, 2));
+                Expect(buffer.Length == 4, $"{buffer.Length}");
                 break;
             case "a class with a lock behind two writers":
                 locked = new LockedStream();
@@ -560,7 +634,7 @@ public static class UnsafeObjectTargets
                 break;
             case "a Random with a lock":
                 var random = new LockedRandom();
-                Run(() => random.Next(), () => random.NextDouble());
+                Run(() => random.Next(), () => random.NextDouble(), () => random.Shuffle(new[] { 1, 2, 3 }));
                 break;
             case "a class of its own":
                 var own = new Counter();
@@ -580,6 +654,13 @@ public static class UnsafeObjectTargets
                 throw new ArgumentOutOfRangeException(nameof(how), how, null);
         }
     }
+
+    /// <summary>The constructor of the writer asks for the position. .NET takes the lock for that as well.</summary>
+    private static void WriteTwice(Stream stream) => Run(() => stream.Write(new byte[2], 0, 2), () =>
+    {
+        using var writer = new StreamWriter(stream, leaveOpen: true);
+        writer.Write("a");
+    });
 
     /// <summary>It would count wrong if two threads used it at the same time.</summary>
     private sealed class CharacterCounter : TextWriter
@@ -641,6 +722,17 @@ public static class UnsafeObjectTargets
             lock (this)
             {
                 base.Write(buffer, offset, count);
+            }
+        }
+    }
+
+    private sealed class LockedWriter : StringWriter
+    {
+        public override void Write(string? value)
+        {
+            lock (this)
+            {
+                base.Write(value);
             }
         }
     }
@@ -848,17 +940,21 @@ public static class UnsafeObjectTargets
             case "encoding": Expect(writer.Encoding != null, how); break;
             case "text behind a writer": Expect(writer.GetStringBuilder() == text, how); break;
             case "synchronized writer": TextWriter.Synchronized(writer).Write("a"); break;
+            case "name of a synchronized writer": Expect(TextWriter.Synchronized(writer).ToString() != "text", how); break;
             case "synchronized writer of the test": TextWriter.Synchronized(Share(new CharacterCounter())).Write('a'); break;
             case "console":
                 Console.Out.Write("");
                 Console.Write("");
                 break;
             case "console that writes to a text": WithConsole(writer, () => Console.WriteLine("a")); break;
+            case "console that reads a text": WithInput("a", () => Expect(Console.ReadLine() == "a", "input")); break;
             case "console that ignores the text": WithConsole(TextWriter.Null, () => Console.WriteLine("a")); break;
             case "argument": new MemoryStream(new byte[2]).CopyTo(stream); break;
             case "argument of the test": Expect(LengthOf(stream) == 0, how); break;
             case "delegate": new List<string> { "a", "b" }.ForEach(writer.Write); break;
             case "stream of the test": Share(new Counter()).Write(new byte[2], 0, 2); break;
+            case "writer of a library": Share(new CountingWriter()).Write('a'); break;
+            case "stream behind a writer": Expect(Share(new BinaryWriter(stream)).BaseStream == stream, how); break;
             default: throw new ArgumentOutOfRangeException(nameof(how), how, null);
         }
     }
@@ -1119,6 +1215,12 @@ public static class UnsafeObjectTargets
                 Share(new StringWriter(text));
                 text.Append('a');
             },
+            "in an XML writer" => () =>
+            {
+                var text = new StringBuilder();
+                Share(XmlWriter.Create(text));
+                text.Append('a');
+            },
             "with one of its methods" => () =>
             {
                 var writer = new StringWriter();
@@ -1132,6 +1234,25 @@ public static class UnsafeObjectTargets
                 {
                     Share(stream.GetBuffer());
                 }
+            },
+            "through an enumerator" => () =>
+            {
+                var text = new StringBuilder();
+                Share(text.GetChunks().GetEnumerator());
+                text.Append('a');
+            },
+            "through a part of its buffer" => () =>
+            {
+                var stream = new MemoryStream();
+                stream.TryGetBuffer(out var buffer);
+                Share(buffer);
+                stream.WriteByte(1);
+            },
+            "to an async stream" => () =>
+            {
+                var stream = new MemoryStream();
+                Share(JsonSerializer.DeserializeAsyncEnumerable<int>(stream));
+                stream.WriteByte(1);
             },
             "to another object" => () =>
             {

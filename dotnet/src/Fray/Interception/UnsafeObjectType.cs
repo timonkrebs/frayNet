@@ -90,20 +90,17 @@ internal sealed class UnsafeObjectType
     /// <summary>Where it refers to another object that it uses, such as the stream behind a <see cref="StreamWriter"/>.</summary>
     private readonly FieldInfo? _inner;
 
-    /// <summary>Which methods a class of the test has replaced. See <see cref="GroupOf"/>.</summary>
+    /// <summary>Which methods a class of the test, or of a library, has replaced. See <see cref="GroupOf"/>.</summary>
     private readonly HashSet<string> _overridden = new();
 
     private UnsafeObjectType(Type type)
     {
+        var isRewritten = !IsPartOfNet(type);
         for (var ancestor = type; ancestor != null; ancestor = ancestor.BaseType)
         {
             if (!IsPartOfNet(ancestor))
             {
-                if (!CallbackHooks.IsRewritten(ancestor.Assembly))
-                {
-                    _kind = Kind.ThreadSafe;
-                    return;
-                }
+                isRewritten &= CallbackHooks.IsRewritten(ancestor.Assembly);
                 _overridden.UnionWith(ancestor.GetMethods(OwnMembers)
                     .Where(method => method.IsVirtual && method.GetBaseDefinition().DeclaringType != ancestor)
                     .Select(method => GroupOf(method.Name)));
@@ -122,8 +119,8 @@ internal sealed class UnsafeObjectType
             }
             return;
         }
-        // It is derived from an abstract class.
-        _kind = IsPartOfNet(type) ? Kind.ThreadSafe : Kind.Irrelevant;
+        // It is derived from an abstract class. The hooks in the code of the test find out what that does.
+        _kind = isRewritten ? Kind.Irrelevant : Kind.ThreadSafe;
     }
 
     private static bool TryGetKind(Type type, out Kind kind)
@@ -259,7 +256,7 @@ internal sealed class UnsafeObjectType
                     _ => null,
                 };
             default:
-                return method;
+                return method == nameof(ToString) ? null : method;
         }
     }
 
@@ -324,7 +321,7 @@ internal sealed class UnsafeObjectType
                     "Seek" => new ObjectUse(IsWrite: true, Changes: position),
                     "set_Position" or "set_PositionPointer" => new ObjectUse(IsWrite: true, Needs: position),
                     "SetLength" => new ObjectUse(IsWrite: true, Needs: position, Changes: memory),
-                    "set_Capacity" => new ObjectUse(IsWrite: true, Needs: content, Changes: memory),
+                    "set_Capacity" => new ObjectUse(IsWrite: true, Changes: memory),
                     "Dispose" => new ObjectUse(IsWrite: true, Needs: memory),
                     "ToArray" or "TryGetBuffer" or "WriteTo" => new ObjectUse(IsWrite: false, Needs: content),
                     _ => new ObjectUse(IsWrite: false), // Such as its length
