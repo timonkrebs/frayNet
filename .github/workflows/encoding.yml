@@ -1,0 +1,26 @@
+name: encoding
+
+on:
+  push:
+    paths: ['trial/**', '.github/workflows/encoding.yml']
+
+jobs:
+  encoding:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - shell: bash
+        run: |
+          sed '/^echo "Without rewriting/,/^expect/d; /^for build in/,$d' dotnet/tests/readme.sh > dotnet/tests/encoding.sh
+          cat trial/measure.sh >> dotnet/tests/encoding.sh
+          bash dotnet/tests/encoding.sh net10.0
