@@ -158,6 +158,52 @@ public class UncontrolledThreadTests : IClassFixture<RewrittenAssemblyFixture>
         Assert.Equal(uncontrolledThread, result.ErrorReport!.Contains("ran on 1 thread(s)"));
     }
 
+    /// <summary>What is left of the test goes on without Fray. But its threads still wait until it is their turn.</summary>
+    [Fact]
+    public void ATestDoesNoHarmAfterItsTimeLimit()
+    {
+        using var release = new ManualResetEventSlim();
+        Thread? leftBehind = null;
+        var lends = Target<Action<Action<Thread>>>("LendsAThread");
+        var result = FrayTestRunner.Run(() => lends(thread =>
+        {
+            leftBehind = thread;
+            release.Wait();
+        }), new FrayConfiguration { Iterations = 1, IterationTimeoutMs = 500 });
+        Assert.IsType<FrayInternalException>(result.BugFound);
+        Assert.True(leftBehind!.IsBackground, "It would keep the process from ending.");
+
+        // An exception that nobody catches would end the process.
+        for (var i = 0; i < 3; i++)
+        {
+            leftBehind.Interrupt();
+            Assert.False(leftBehind.Join(50));
+        }
+        release.Set();
+        Assert.True(leftBehind.Join(10_000));
+    }
+
+    /// <summary>This call is not under Fray's control. Nobody could repeat at which moment it interrupts the other thread.</summary>
+    [Fact]
+    public void ReportOfADeadlockNamesInterruptsFromElsewhere()
+    {
+        var waits = Target<Action<Action<Thread>>>("WaitsForAnInterrupt");
+        static void Interrupt(Thread thread)
+        {
+            // Fray only notices it if the thread is waiting for its turn by then.
+            for (var i = 0; i < 3; i++)
+            {
+                Thread.Sleep(30);
+                thread.Interrupt();
+            }
+        }
+        var result = FrayTestRunner.Run(() => waits(Interrupt), new FrayConfiguration { Seed = 42 });
+        Assert.IsType<DeadlockException>(result.BugFound);
+        Assert.Contains("Code that Fray does not control has called Thread.Interrupt().", result.ErrorReport);
+
+        WithoutFray.Run(() => waits(Interrupt));
+    }
+
     /// <summary>It blocks in the lock, but one in an assembly that was not rewritten would look the same.</summary>
     [Fact]
     public void ReportOfAHangNamesAllPossibleReasons()

@@ -35,6 +35,7 @@ internal sealed class UncontrolledCode
     private readonly ConcurrentDictionary<string, bool> _apis = new();
     private volatile string? _rejection;
     private volatile bool _hasForeignCancellation;
+    private volatile bool _hasForeignInterrupt;
 
     /// <param name="allowThreads">Whether it does not matter what other threads do.</param>
     public UncontrolledCode(bool allowThreads) => _allowThreads = allowThreads;
@@ -73,6 +74,9 @@ internal sealed class UncontrolledCode
     /// not notice that, because it happens at some moment that nobody could repeat.
     /// </summary>
     public void OnForeignCancellation() => _hasForeignCancellation = true;
+
+    /// <summary>The same for <see cref="Thread.Interrupt"/> if Fray does not control the call.</summary>
+    public void OnForeignInterrupt() => _hasForeignInterrupt = true;
 
     /// <summary>
     /// Returns the exception to throw if the test asks for something that Fray cannot do. In
@@ -163,6 +167,11 @@ internal sealed class UncontrolledCode
         {
             description += "A thread that Fray does not control has canceled a CancellationToken. Threads that wait for " +
                 "this do not notice it.\n";
+        }
+        if (_hasForeignInterrupt)
+        {
+            description += "Code that Fray does not control has called Thread.Interrupt(). The interrupted thread does not " +
+                "notice it.\n";
         }
         if (Threads is { IsEmpty: false } threads)
         {

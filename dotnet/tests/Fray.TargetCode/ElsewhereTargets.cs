@@ -29,6 +29,25 @@ public static class ElsewhereTargets
         Expect(signal.WaitOne(10_000), "There was no signal.");
     }
 
+    /// <param name="use">Gets a thread that has just been started. Another one has already ended.</param>
+    public static void LendsAThread(Action<Thread> use)
+    {
+        var first = new Thread(() => { });
+        first.Start();
+        first.Join();
+        var thread = new Thread(() => Thread.Sleep(100));
+        thread.Start();
+        use(thread);
+    }
+
+    public static void WaitsForAnInterrupt(Action<Thread> interrupt)
+    {
+        var thread = new Thread(() => Throws<ThreadInterruptedException>(() => Thread.Sleep(Timeout.Infinite)));
+        thread.Start();
+        interrupt(thread);
+        thread.Join();
+    }
+
     /// <summary>A thread can have to wait for the other one.</summary>
     public static void SharesALock()
     {
