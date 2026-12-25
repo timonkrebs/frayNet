@@ -517,8 +517,9 @@ public static class ResumptionTargets
 
     /// <summary>Each of them completes the task of the next one. .NET does not let the stack overflow.</summary>
     /// <param name="bytes">How much of the stack each of them needs for itself.</param>
+    /// <param name="stackSize">Of the thread that begins; 0 is what every thread has.</param>
     /// <returns>How many the first thread has run.</returns>
-    public static int ManyMethodsRunWithinEachOther(int bytes)
+    public static int ManyMethodsRunWithinEachOther(int bytes, int stackSize)
     {
         const int count = 2000;
         var sources = Enumerable.Range(0, count).Select(_ => new TaskCompletionSource()).ToArray();
@@ -540,7 +541,9 @@ public static class ResumptionTargets
         }
 
         var all = Enumerable.Range(0, count).Select(PassOn).ToArray();
-        OnThread.Run(sources[0].SetResult);
+        var thread = stackSize == 0 ? new Thread(sources[0].SetResult) : new Thread(sources[0].SetResult, stackSize);
+        thread.Start();
+        thread.Join();
         Task.WaitAll(all);
         return threads.TakeWhile(thread => thread == threads[0]).Count();
     }

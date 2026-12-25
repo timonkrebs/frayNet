@@ -72,7 +72,7 @@ internal static class ControlledCarrier
         var started = new ManualResetEventSlim(false);
         ThreadContext? context = null;
         var thread = new Thread(() => ControlledThreadLifecycle.RunControlledBody(
-            runContext, context!, started, body, completed: null))
+            runContext, context!, started, body, completed: null), ControlledThreadLifecycle.StackSize)
         {
             IsBackground = true,
             Name = name,

@@ -230,7 +230,7 @@ public sealed class RunContext
         else
         {
             report.Append($"Thread: {FrayRuntime.CurrentThreadContext?.Name ?? Thread.CurrentThread.Name ?? "<unknown>"}\n");
-            report.Append(e.ToString());
+            report.Append(e.ToString().WithUnixLineEndings());
             report.Append('\n');
         }
         ErrorReport = report.ToString();
@@ -422,8 +422,9 @@ public sealed class RunContext
     // ---------------------------------------------------------------------
 
     /// <summary>
-    /// For how many processors <see cref="Parallel"/> plans in this execution. That depends on the
-    /// machine in .NET, and with it which iterations of a loop run at the same time.
+    /// For how many processors <see cref="Parallel"/> and others plan in this execution. That depends
+    /// on the machine in .NET, and with it what can run at the same time. A replay has to do the same
+    /// on every machine.
     /// </summary>
     internal int ProcessorCount => _processorCount ??= 2 + (int)((uint)Randomness.NextInt() % 3);
 

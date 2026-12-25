@@ -246,6 +246,26 @@ public class RobustnessTests
     }
 
     [Fact]
+    public void TheTestRunsInTheApartmentOfItsCaller()
+    {
+        // Code of a user interface needs a single-threaded one, which exists on Windows only.
+        foreach (var state in OperatingSystem.IsWindows()
+                     ? new[] { ApartmentState.STA, ApartmentState.MTA }
+                     : new[] { ApartmentState.Unknown })
+        {
+            ApartmentState? stateOfTest = null;
+            FrayResult? result = null;
+            var caller = new Thread(() => result = FrayTestRunner.Run(
+                () => stateOfTest = Thread.CurrentThread.GetApartmentState(), new FrayConfiguration { Iterations = 1 }));
+            caller.TrySetApartmentState(state);
+            caller.Start();
+            caller.Join();
+            Assert.True(result!.BugFound == null, result.ErrorReport);
+            Assert.Equal(state, stateOfTest);
+        }
+    }
+
+    [Fact]
     public void ExploreModeRunsAllIterationsAndKeepsFirstBug()
     {
         var result = FrayTestRunner.Run(() =>

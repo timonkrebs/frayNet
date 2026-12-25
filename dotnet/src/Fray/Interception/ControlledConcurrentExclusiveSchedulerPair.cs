@@ -10,8 +10,9 @@ public static class ControlledConcurrentExclusiveSchedulerPair
 {
     public static ConcurrentExclusiveSchedulerPair Create() => Create(TaskScheduler.Default);
 
+    /// <summary>By default, as many tasks as the machine has processors can run at the same time.</summary>
     public static ConcurrentExclusiveSchedulerPair Create(TaskScheduler taskScheduler) =>
-        Create(taskScheduler, Environment.ProcessorCount);
+        Create(taskScheduler, FrayRuntime.ControlledContext()?.ProcessorCount ?? Environment.ProcessorCount);
 
     public static ConcurrentExclusiveSchedulerPair Create(TaskScheduler taskScheduler, int maxConcurrencyLevel) =>
         new(InsteadOf(taskScheduler), maxConcurrencyLevel);

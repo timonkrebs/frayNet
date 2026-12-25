@@ -233,16 +233,16 @@ public class ResumptionTests : IClassFixture<RewrittenAssemblyFixture>
     [Fact]
     public void OnlySomeMethodsRunWithinEachOther()
     {
-        var target = Target<Func<int, int>>("ManyMethodsRunWithinEachOther");
-        void ExpectCount(int bytes, int min, int max)
+        var target = Target<Func<int, int, int>>("ManyMethodsRunWithinEachOther");
+        void ExpectCount(int bytes, int stackSize, int min, int max)
         {
             var counts = new List<int>();
-            BehavesLikeInDotNet(() => counts.Add(target(bytes)), iterations: 3);
+            BehavesLikeInDotNet(() => counts.Add(target(bytes, stackSize)), iterations: 3);
             Assert.All(counts.Take(3), count => Assert.InRange(count, min, max));
         }
 
-        ExpectCount(bytes: 16, min: 500, max: 500);
-        ExpectCount(bytes: 32 * 1024, min: 1, max: 499);
+        ExpectCount(bytes: 16, stackSize: 0, min: 100, max: 100);
+        ExpectCount(bytes: 64 * 1024, stackSize: 1536 * 1024, min: 1, max: 99);
     }
 
     [Fact]

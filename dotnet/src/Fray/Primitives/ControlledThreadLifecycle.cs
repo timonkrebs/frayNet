@@ -12,6 +12,13 @@ namespace Fray;
 internal static class ControlledThreadLifecycle
 {
     /// <summary>
+    /// For threads that do not ask for another size; 0 is the default. With .NET 8, that is only 512 KB
+    /// on macOS, a third of what it is with .NET 10, and Fray needs a part of it for itself.
+    /// </summary>
+    internal static readonly int StackSize =
+        OperatingSystem.IsMacOS() && Environment.Version.Major < 10 ? 1536 * 1024 : 0;
+
+    /// <summary>
     /// Whether nobody can join a thread before others can have the mutexes that it has not released. Even
     /// then, it no longer seems to be alive before.
     /// </summary>

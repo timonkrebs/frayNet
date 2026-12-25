@@ -27,9 +27,10 @@ internal sealed class Resumption
 {
     /// <summary>
     /// How many may run within each other on one thread. .NET only stops when the stack is almost full. That
-    /// is the case after about a thousand, but a replay must not depend on the machine.
+    /// is the case after about a thousand, but a replay must not depend on the machine. A thread has
+    /// 1.5 MB on Windows and macOS, for example, but usually 8 MB or more on Linux.
     /// </summary>
-    private const int MaxDepth = 500;
+    private const int MaxDepth = 100;
 
     private readonly Action _code;
     private readonly ExecutionContext? _locals;

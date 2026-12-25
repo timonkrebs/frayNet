@@ -30,14 +30,7 @@ public static class ControlledThread
             ? context.IsPoolThread
             : thread.IsThreadPoolThread;
 
-    public static Thread Create(ThreadStart start)
-    {
-        var entry = new Entry();
-        Thread thread = null!;
-        thread = new Thread(() => RunBody(thread, entry, () => start()));
-        Entries.Add(thread, entry);
-        return thread;
-    }
+    public static Thread Create(ThreadStart start) => Create(start, ControlledThreadLifecycle.StackSize);
 
     public static Thread Create(ThreadStart start, int maxStackSize)
     {
@@ -48,14 +41,8 @@ public static class ControlledThread
         return thread;
     }
 
-    public static Thread Create(ParameterizedThreadStart start)
-    {
-        var entry = new Entry();
-        Thread thread = null!;
-        thread = new Thread(parameter => RunBody(thread, entry, () => start(parameter)));
-        Entries.Add(thread, entry);
-        return thread;
-    }
+    public static Thread Create(ParameterizedThreadStart start) =>
+        Create(start, ControlledThreadLifecycle.StackSize);
 
     public static Thread Create(ParameterizedThreadStart start, int maxStackSize)
     {

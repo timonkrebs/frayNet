@@ -83,6 +83,19 @@ public class ParallelTests : IClassFixture<RewrittenAssemblyFixture>
         Assert.DoesNotContain(24, first);
     }
 
+    /// <summary>Otherwise, a failure could not be replayed on another machine.</summary>
+    [Fact]
+    public void SchedulersDoNotAskTheMachineEither()
+    {
+        var levels = new HashSet<int>();
+        var result = FrayTestRunner.Run(
+            () => levels.Add(ControlledConcurrentExclusiveSchedulerPair.Create().ConcurrentScheduler
+                .MaximumConcurrencyLevel),
+            new FrayConfiguration { Iterations = 50, Seed = 42 });
+        Assert.Null(result.BugFound);
+        Assert.Equal(new HashSet<int> { 2, 3, 4 }, levels);
+    }
+
     /// <summary>This assembly is not rewritten, just like a library.</summary>
     [Fact]
     public void AsyncLoopsWaitForTasksOfLibraries()

@@ -383,7 +383,7 @@ and 11:
 - For a value task with a source of its own, such as that of an async iterator, it does
   not matter in which context the source completes.
 
-There are two differences. If more than 500 methods go on within each other, the next
+There are two differences. If more than 100 methods go on within each other, the next
 one gets a thread of its own, whereas .NET waits until the stack is almost full. And if a
 library completes a task in another way than at the end of an async method, for example
 with a `TaskCompletionSource`, the test usually goes on elsewhere, because the library may
@@ -604,7 +604,8 @@ Five things to know when a replay diverges:
   therefore diverge when it is replayed in a new process. Setting `Seed` instead
   avoids that, because it starts over with the first iteration.
 - What the test reads from files or the network has to be the same again. It does not
-  matter whether that takes more or less time.
+  matter whether that takes more or less time. On another machine, the same goes for what
+  the test learns about it, such as `Environment.ProcessorCount`.
 - `SchedulerKind.Surw` recognizes places in the code by their stack traces, which
   change when .NET optimizes the code. It does not do that with rewritten code and
   debug builds. Release builds that only use the wrappers can diverge.
