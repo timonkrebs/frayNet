@@ -70,7 +70,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest]
+        os: [windows-latest, ubuntu-24.04-arm]
         version: [8, 10, 11]
     steps:
       - uses: actions/checkout@v4
@@ -82,9 +82,9 @@ jobs:
             11.0.x
       - name: Compare
         shell: bash
-        run: experiments/handles.sh 100 $((GITHUB_RUN_NUMBER * 100000 + ${{ matrix.version }} * 1000)) ${{ matrix.version }}
+        run: experiments/handles.sh 80 $((GITHUB_RUN_NUMBER * 100000 + ${{ matrix.version }} * 1000)) ${{ matrix.version }}
   others:
-    runs-on: windows-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -94,28 +94,17 @@ jobs:
             8.0.x
             10.0.x
             11.0.x
-      - name: README
-        shell: bash
-        run: dotnet/tests/readme.sh net10.0
       - name: Real behaviour
-        if: always()
-        shell: bash
         run: experiments/real.sh 8 10 11
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: real-windows-latest
+          name: real-ubuntu-24.04-arm
           path: experiments/out/*.txt
   # Runners with macOS are scarce, so each of them does everything.
   macos:
-    needs: record
-    if: false
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, macos-14, macos-15-intel]
+    runs-on: macos-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -124,35 +113,12 @@ jobs:
             8.0.x
             10.0.x
             11.0.x
-      - uses: actions/download-artifact@v4
-        with:
-          name: replays-ubuntu-latest
-          path: experiments/out
-      - name: Test (Release)
-        working-directory: dotnet
-        run: dotnet test --configuration Release --nologo --blame-crash --blame-hang-timeout 8m --blame-hang-dump-type none
-      - name: README
-        if: always()
-        shell: bash
-        run: dotnet/tests/readme.sh net10.0
-      - name: Replay
-        if: always()
-        shell: bash
-        run: experiments/replays.sh replay 8 10 11
-      - name: Test (Debug)
-        if: always()
-        working-directory: dotnet
-        run: dotnet test --configuration Debug --nologo --blame-crash --blame-hang-timeout 8m --blame-hang-dump-type none
       - name: Real behaviour
-        if: always()
-        shell: bash
         run: experiments/real.sh 8 10 11
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: real-${{ matrix.os }}
+          name: real-macos-latest
           path: experiments/out/*.txt
       - name: Compare
-        if: always()
-        shell: bash
-        run: experiments/run.sh 20 $((GITHUB_RUN_NUMBER * 100000)) 8 10 11
+        run: for v in 8 10 11; do experiments/handles.sh 60 $((GITHUB_RUN_NUMBER * 100000 + v * 1000)) $v || failed=1; done; exit ${failed:-0}

@@ -24,7 +24,7 @@ public sealed class FrayThread
     {
         _body = body;
         Name = name ?? $"fray-thread-{Interlocked.Increment(ref _nextId)}";
-        _thread = new Thread(RunBody) { IsBackground = true, Name = Name };
+        _thread = new Thread(RunBody, ControlledThreadLifecycle.StackSize) { IsBackground = true, Name = Name };
     }
 
     public static FrayThread StartNew(Action body, string? name = null)

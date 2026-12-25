@@ -176,14 +176,16 @@ public static class ControlledWaitHandle
         if (models.Distinct().Count() < models.Length)
         {
             // Two instances for a mutex with a name. That is what Windows has to say about it.
+            FrayRuntime.CurrentThreadContext!.CheckInterrupt();
             throw new ArgumentException();
         }
         return WaitForAll(models, millisecondsTimeout);
     }
 
-    private static bool WaitForAll(WaitHandleContext[] models, int millisecondsTimeout)
+    private static bool WaitForAll(WaitHandleContext[] models, int millisecondsTimeout, bool ignoresInterrupts = false)
     {
-        var wait = FrayRuntime.ControlledContext()!.WaitForHandles(models, all: true, millisecondsTimeout);
+        var wait = FrayRuntime.ControlledContext()!.WaitForHandles(models, all: true, millisecondsTimeout,
+            ignoresInterrupts);
         return wait is { TookAbandonedMutex: true } ? throw new AbandonedMutexException() : wait != null;
     }
 
@@ -259,6 +261,8 @@ public static class ControlledWaitHandle
                 throw new InvalidOperationException(
                     "The WaitHandle cannot be signaled because it would exceed its maximum count.");
         }
-        return WaitForAll(new[] { awaited }, millisecondsTimeout);
+        // Since .NET 11, Windows signals and waits in one go, and nothing else can end that.
+        return WaitForAll(new[] { awaited }, millisecondsTimeout,
+            ignoresInterrupts: Environment.Version.Major >= 11 && OperatingSystem.IsWindows());
     }
 }

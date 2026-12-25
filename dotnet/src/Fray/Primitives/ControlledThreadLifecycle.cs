@@ -11,6 +11,13 @@ namespace Fray;
 /// </summary>
 internal static class ControlledThreadLifecycle
 {
+    /// <summary>
+    /// For threads that do not ask for another size; 0 is the default. With .NET 8, that is only 512 KB
+    /// on macOS, a third of what it is with .NET 10, and Fray needs a part of it for itself.
+    /// </summary>
+    internal static readonly int StackSize =
+        OperatingSystem.IsMacOS() && Environment.Version.Major < 10 ? 1536 * 1024 : 0;
+
     /// <param name="body">
     /// Must call its argument first, which waits until it is the turn of the thread.
     /// </param>

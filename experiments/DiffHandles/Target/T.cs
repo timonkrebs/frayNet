@@ -42,8 +42,8 @@ public static class T
         var logs = Enumerable.Range(0, threads).Select(_ => new List<string>()).ToArray();
         var never = new SemaphoreSlim(0);
         var workers = new Thread[threads];
-        // On Unix, .NET cannot interrupt a thread that waits for a named mutex.
-        bool WaitsForName(int[] step) => !Windows && step[1] switch { 3 => kinds[step[4]] == 'n', 6 => false, _ => step.Length == 4 && kinds[step[3]] == 'n' };
+        // Some waits do not end with an interrupt: on Windows those of SignalAndWait since .NET 11, elsewhere those for a named mutex.
+        bool GoesOn(int[] step) => Windows ? step[1] == 3 && Environment.Version.Major >= 11 : step[1] switch { 3 => kinds[step[4]] == 'n', 6 => false, _ => step.Length == 4 && kinds[step[3]] == 'n' };
         for (var i = 0; i < threads; i++)
         {
             var me = i;
@@ -69,9 +69,9 @@ public static class T
             {
                 Thread.Sleep(settleMs > 1 ? 1 : 0); Thread.SpinWait(3000);
                 var ok = true;
-                // .NET 11 does not show the wait for a named mutex in the state of the thread.
-                for (var i = 0; i < threads; i++) if (Volatile.Read(ref busy[i]) == 1 && !ended[i] && WaitsForName(current[i])) Thread.Sleep(2);
-                for (var i = 0; i < threads; i++) if (Volatile.Read(ref busy[i]) == 1 && (ended[i] || !WaitsForName(current[i])) && (workers[i].ThreadState & (ThreadState.WaitSleepJoin | ThreadState.Stopped)) == 0) ok = false;
+                // .NET 11 does not always show such a wait in the state of the thread.
+                for (var i = 0; i < threads; i++) if (Volatile.Read(ref busy[i]) == 1 && !ended[i] && GoesOn(current[i])) Thread.Sleep(2);
+                for (var i = 0; i < threads; i++) if (Volatile.Read(ref busy[i]) == 1 && (ended[i] || !GoesOn(current[i])) && (workers[i].ThreadState & (ThreadState.WaitSleepJoin | ThreadState.Stopped)) == 0) ok = false;
                 calm = ok ? calm + 1 : 0;
             }
         }
@@ -96,7 +96,15 @@ public static class T
         var waiting = string.Join("", busy.Select(b => b.ToString()));
         for (var round = 0; ended.Contains(false) && round < 20; round++)
         {
-            for (var i = 0; i < threads; i++) if (busy[i] == 1 && !ended[i] && !WaitsForName(current[i])) { workers[i].Interrupt(); Settle(); }
+            for (var i = 0; i < threads; i++)
+            {
+                if (busy[i] == 0 || ended[i]) continue;
+                if (!GoesOn(current[i])) workers[i].Interrupt();
+                else if (handles[current[i][^1]] is EventWaitHandle e) e.Set();
+                else if (handles[current[i][^1]] is Semaphore s) { try { s.Release(); } catch (SemaphoreFullException) { } }
+                else continue; // The mutex becomes free when its owner ends.
+                Settle();
+            }
             for (var i = 0; i < threads; i++) if (busy[i] == 0 && !ended[i]) { ended[i] = true; current[i] = new[] { i, 6, 0 }; busy[i] = 1; go[i].Release(); workers[i].Join(); Settle(); }
         }
         if (ended.Contains(false)) return "STUCK";

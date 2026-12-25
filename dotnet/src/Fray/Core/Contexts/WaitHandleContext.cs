@@ -180,27 +180,29 @@ internal sealed class HandleWait
     private readonly ThreadContext _thread;
     private readonly IReadOnlyList<WaitHandleContext> _handles;
     private readonly bool _all;
+    private readonly bool _isForNameOnUnix;
     private bool _isBlocked;
     private bool _looksAgain;
 
-    public HandleWait(ThreadContext thread, IReadOnlyList<WaitHandleContext> handles, bool all)
+    public HandleWait(ThreadContext thread, IReadOnlyList<WaitHandleContext> handles, bool all, bool ignoresInterrupts)
     {
         _thread = thread;
         _handles = handles;
         _all = all;
-        IsForNameOnUnix = !OperatingSystem.IsWindows() && handles.Any(handle => handle is MutexContext { IsNamed: true });
+        _isForNameOnUnix = !OperatingSystem.IsWindows() && handles.Any(handle => handle is MutexContext { IsNamed: true });
+        IgnoresInterrupts = ignoresInterrupts || _isForNameOnUnix;
     }
 
     public ResourceInfo ResourceInfo => _handles[0].ResourceInfo;
 
-    /// <summary>Whether the thread waits for a mutex with a name on another system than Windows, which has its own rules.</summary>
-    public bool IsForNameOnUnix { get; }
+    /// <summary>Whether an interrupt during the wait only ends the next one.</summary>
+    public bool IgnoresInterrupts { get; }
 
     /// <summary>
     /// Whether nobody hands the handles over to the thread, so that others can be faster even if they have
     /// not waited at all. For several handles, Windows does not do so either.
     /// </summary>
-    public bool TakesHandlesItself => IsForNameOnUnix || (_all && _handles.Count > 1 && OperatingSystem.IsWindows());
+    public bool TakesHandlesItself => _isForNameOnUnix || (_all && _handles.Count > 1 && OperatingSystem.IsWindows());
 
     public bool HasEnded { get; private set; }
 
@@ -247,7 +249,7 @@ internal sealed class HandleWait
     }
 
     /// <summary>Whether an interrupt ends the wait right now, and not only the next one.</summary>
-    public bool CanBeInterrupted => !HasEnded && !_looksAgain && !IsForNameOnUnix;
+    public bool CanBeInterrupted => !HasEnded && !_looksAgain && !IgnoresInterrupts;
 
     /// <summary>Lets the thread find out whether the handles are still available.</summary>
     public void LookAgain()

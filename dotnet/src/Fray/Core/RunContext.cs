@@ -844,12 +844,13 @@ public sealed class RunContext
     /// Waits for one or for all of the handles. This is no scheduling point
     /// unless the thread has to block. Returns null if it took too long.
     /// </summary>
-    internal HandleWait? WaitForHandles(IReadOnlyList<WaitHandleContext> handles, bool all, int millisecondsTimeout)
+    internal HandleWait? WaitForHandles(IReadOnlyList<WaitHandleContext> handles, bool all, int millisecondsTimeout,
+        bool ignoresInterrupts = false)
     {
         var context = CurrentThread();
         var blockedUntil = DeadlineFor(millisecondsTimeout);
         context.CheckInterrupt();
-        var wait = new HandleWait(context, handles, all);
+        var wait = new HandleWait(context, handles, all, ignoresInterrupts);
         while (!wait.TryEnd())
         {
             if (_clock.HasPassed(blockedUntil))
@@ -859,7 +860,7 @@ public sealed class RunContext
             }
             // Unlike Block, because a signal that has arrived must not get lost:
             // an interrupt that came too late stays pending.
-            if (!wait.IsForNameOnUnix)
+            if (!wait.IgnoresInterrupts)
             {
                 context.CheckInterrupt();
             }

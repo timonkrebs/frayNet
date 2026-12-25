@@ -256,33 +256,54 @@ public static class WaitHandleTargets
         mutex.ReleaseMutex();
     }
 
-    /// <summary>Only Windows can interrupt a thread that waits for a mutex with a name.</summary>
+    /// <summary>Some waits go on in spite of an interrupt, which then ends the next one.</summary>
     public static void AnInterruptMayHaveToWait()
     {
         using var mutex = new Mutex(true, UniqueName("interrupted"));
-        var isInterrupted = false;
+        InterruptDuring(() =>
+        {
+            mutex.WaitOne();
+            mutex.ReleaseMutex();
+        }, endsWait: OperatingSystem.IsWindows(), () =>
+        {
+            mutex.ReleaseMutex();
+            // The thread may have to wait once more.
+            mutex.WaitOne();
+            mutex.ReleaseMutex();
+        });
+
+        using var set = new ManualResetEvent(true);
+        using var signal = new AutoResetEvent(false);
+        InterruptDuring(() => WaitHandle.SignalAndWait(set, signal),
+            endsWait: Environment.Version.Major < 11 || !OperatingSystem.IsWindows(), () => signal.Set());
+    }
+
+    private static void InterruptDuring(Action wait, bool endsWait, Action signal)
+    {
+        using var isRunning = new ManualResetEvent(false);
+        var wasInterrupted = false;
         var thread = new Thread(() =>
         {
+            isRunning.Set();
             try
             {
-                mutex.WaitOne();
-                mutex.ReleaseMutex();
+                wait();
             }
             catch (ThreadInterruptedException)
             {
-                isInterrupted = true;
+                wasInterrupted = true;
                 return;
             }
             Throws<ThreadInterruptedException>(() => Thread.Sleep(0));
         });
         thread.Start();
+        isRunning.WaitOne();
         Thread.Sleep(600);
-        Expect(thread.ThreadState.HasFlag(ThreadState.WaitSleepJoin) != ManagesNames, $"It is {thread.ThreadState}.");
         thread.Interrupt();
-        Expect(thread.Join(600) == OperatingSystem.IsWindows(), "The interrupt has not done the same as in .NET.");
-        mutex.ReleaseMutex();
+        Expect(thread.Join(600) == endsWait, endsWait ? "It still waits." : "It no longer waits.");
+        signal();
         thread.Join();
-        Expect(isInterrupted == OperatingSystem.IsWindows(), "The interrupt has not done the same as in .NET.");
+        Expect(wasInterrupted == endsWait, "The interrupt has not done the same as in .NET.");
     }
 
     /// <summary>Only Windows prefers those that do not wait for anything else.</summary>

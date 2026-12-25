@@ -193,6 +193,87 @@ public static class RendezvousTargets
             });
     }
 
+    /// <summary>A bug, too: it may also have looked up the new one.</summary>
+    public static void AResetForgetsASignal()
+    {
+        using var countdown = new CountdownEvent(1);
+        var isResetting = false;
+        Run(
+            () =>
+            {
+                // Otherwise the other thread could also run before the access to the variable.
+                var ownReference = countdown;
+                isResetting = true;
+                ownReference.Reset();
+            },
+            () =>
+            {
+                while (!isResetting)
+                {
+                    Thread.Yield();
+                }
+                countdown.Reset(2);
+                countdown.Signal();
+            });
+        Expect(countdown.CurrentCount < 2, "The signal has been forgotten.");
+    }
+
+    /// <summary>A bug, too: this takes more than one step.</summary>
+    public static void ReadsBothCountsDuringAReset()
+    {
+        using var countdown = new CountdownEvent(1);
+        Run(
+            () => countdown.Reset(2),
+            () =>
+            {
+                if (countdown.CurrentCount == 2)
+                {
+                    Expect(countdown.InitialCount == 2, "The next reset would bring back the old count.");
+                }
+            });
+    }
+
+    /// <summary>A bug, too: the last thing that changes is whether others have to wait.</summary>
+    public static void WaitsDuringAReset()
+    {
+        using var countdown = new CountdownEvent(1);
+        countdown.Signal();
+        Run(
+            countdown.Reset,
+            () =>
+            {
+                if (countdown.CurrentCount == 1)
+                {
+                    Expect(!countdown.Wait(0), "It did not wait for the signal.");
+                }
+            });
+    }
+
+    /// <summary>A bug: the same goes for the last signal.</summary>
+    public static void WaitsDuringTheLastSignal()
+    {
+        using var countdown = new CountdownEvent(1);
+        Run(
+            () => countdown.Signal(),
+            () =>
+            {
+                if (countdown.IsSet)
+                {
+                    Expect(countdown.Wait(0), "It is over, and yet others have to wait.");
+                }
+            });
+    }
+
+    /// <param name="signal">Sends a signal from a thread that Fray does not control.</param>
+    public static void SomebodyElseSendsTheLastSignal(Action<CountdownEvent> signal)
+    {
+        using var countdown = new CountdownEvent(1);
+        countdown.Signal();
+        countdown.Reset();
+        signal(countdown);
+        countdown.Wait();
+    }
+
     // -----------------------------------------------------------------
     // Barrier
     // -----------------------------------------------------------------

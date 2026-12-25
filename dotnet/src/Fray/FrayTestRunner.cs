@@ -226,7 +226,7 @@ public static class FrayTestRunner
                     FrayRuntime.Uninstall(context);
                     FrayRuntime.CurrentThreadContext = null;
                 }
-            })
+            }, ControlledThreadLifecycle.StackSize)
             {
                 IsBackground = true,
                 Name = $"fray-iteration-{iteration}",
