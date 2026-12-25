@@ -18,6 +18,13 @@ internal static class ControlledThreadLifecycle
     internal static readonly int StackSize =
         OperatingSystem.IsMacOS() && Environment.Version.Major < 10 ? 1536 * 1024 : 0;
 
+    /// <summary>
+    /// Whether nobody can join a thread before others can have the mutexes that it has not released. Even
+    /// then, it no longer seems to be alive before.
+    /// </summary>
+    private static readonly bool JoinWaitsForMutexes =
+        Environment.Version.Major >= 11 && !OperatingSystem.IsWindows();
+
     /// <param name="body">
     /// Must call its argument first, which waits until it is the turn of the thread.
     /// </param>
@@ -44,8 +51,18 @@ internal static class ControlledThreadLifecycle
         finally
         {
             context.IsExiting = true;
-            completed?.Invoke();
-            runContext.AbandonMutexes(context);
+            if (JoinWaitsForMutexes && context.OwnedMutexes.Count > 0)
+            {
+                runContext.BeforeObjectOperation(context.Thread, MemoryOpType.MemoryWrite);
+                context.HasStopped = true;
+                runContext.AbandonMutexes(context);
+                completed?.Invoke();
+            }
+            else
+            {
+                completed?.Invoke();
+                runContext.AbandonMutexes(context);
+            }
             runContext.ThreadCompleted(context);
         }
     }

@@ -288,6 +288,11 @@ scheduling points around memory accesses:
   methods of `System.Linq.AsyncEnumerable`, and of the older package `System.Linq.Async`
   except for `ToEnumerable`, do not have to be rewritten, because they never use a thread
   of their own
+- two loops that one thread starts over the same async iterator can get in each other's
+  way in .NET itself: C# uses the object of the first one again as soon as it has reached
+  its end, even if it is not over yet. Fray finds that, usually as a
+  `NotSupportedException` or an `InvalidOperationException` of the iterator. Call the
+  method once for each loop
 - an `IValueTaskSource` or an awaiter that you implement yourself decides, as in .NET,
   when and where the code goes on. If it uses `ManualResetValueTaskSourceCore`, that
   does the same as in .NET, with a controlled thread instead of one of the thread pool
@@ -602,7 +607,8 @@ Five things to know when a replay diverges:
   therefore diverge when it is replayed in a new process. Setting `Seed` instead
   avoids that, because it starts over with the first iteration.
 - What the test reads from files or the network has to be the same again. It does not
-  matter whether that takes more or less time.
+  matter whether that takes more or less time. On another machine, the same goes for what
+  the test learns about it, such as `Environment.ProcessorCount`.
 - `SchedulerKind.Surw` recognizes places in the code by their stack traces, which
   change when .NET optimizes the code. It does not do that with rewritten code and
   debug builds. Release builds that only use the wrappers can diverge.

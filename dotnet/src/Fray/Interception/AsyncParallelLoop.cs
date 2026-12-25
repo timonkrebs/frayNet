@@ -152,7 +152,7 @@ internal sealed class AsyncParallelLoop<TItem>
         try
         {
             ControlledCancellationTokenRegistration.Dispose(ref _registration);
-            await PendingValueTask.Await(_items.DisposeAsync());
+            await PendingValueTask.Await(ControlledAsyncDisposable.DisposeAsync(_items));
         }
         catch (Exception e) when (e is not TargetTerminateException)
         {

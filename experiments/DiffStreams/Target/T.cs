@@ -311,7 +311,7 @@ public static class T
         var go = Enumerable.Range(0, threads).Select(_ => new SemaphoreSlim(0)).ToArray();
         var current = new int[threads][]; var busy = new int[threads]; var ended = new bool[threads];
         var logs = Enumerable.Range(0, threads).Select(_ => new List<string>()).ToArray();
-        var never = new SemaphoreSlim(0); var log = new List<string>(); var start = new ManualResetEventSlim();
+        var isOver = false; var never = new SemaphoreSlim(0); var log = new List<string>(); var start = new ManualResetEventSlim();
         string Perform(int i) { var s = steps[i]; var r = subject.Perform(i, s[1], s[2], s[3]); return $"{i}:{r}"; }
         var workers = new Thread[threads];
         for (var i = 0; i < threads; i++)
@@ -327,6 +327,7 @@ public static class T
                     else start.Wait();
                     foreach (var (k, op, a, b) in my)
                     {
+                        if (Volatile.Read(ref isOver)) break;
                         if (!controlled) Thread.SpinWait(random.Next(delay));
                         mine.Add($"{k}:{subject.Perform(k, op, a, b)}");
                     }
@@ -383,6 +384,8 @@ public static class T
             current[t] = step; busy[t] = 1; go[t].Release(); Settle(); Log("");
         }
         log.Add("waiting " + string.Join("", busy));
+        // Whoever has been interrupted must not go on with the next step: it could ask an iterator for the next item that is still busy with the last one.
+        Volatile.Write(ref isOver, true);
         for (var round = 0; round < 40 && busy.Contains(1); round++) for (var i = 0; i < threads; i++) if (Volatile.Read(ref busy[i]) == 1) { workers[i].Interrupt(); Settle(); }
         if (!free) for (var i = 0; i < threads; i++) if (busy[i] == 0) { current[i] = null; busy[i] = 1; go[i].Release(); workers[i].Join(); }
         return string.Join("\n    ", log);

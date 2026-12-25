@@ -90,6 +90,11 @@ public static class ControlledCountdownEvent
 
         runContext.BeforeObjectOperation(countdown, MemoryOpType.MemoryWrite);
         model.InitialCount = count == countdown.InitialCount ? null : count;
+        if (count > 0)
+        {
+            // Throws if somebody has disposed the event by now.
+            countdown.Wait(0);
+        }
         SetEvent(runContext, countdown, count == 0);
     }
 

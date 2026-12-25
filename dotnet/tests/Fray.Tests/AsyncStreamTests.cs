@@ -66,6 +66,31 @@ public class AsyncStreamTests : IClassFixture<RewrittenAssemblyFixture>
         Assert.Contains("The stream has not ended yet.", Explore(() => target(fails)).BugFound?.Message);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FindsLoopsThatShareAnIterator(bool leaveEarly)
+    {
+        var target = Target<Action<bool>>(_fixture.Assembly, "OneThreadStartsTwoLoops");
+        Assert.NotNull(Explore(() => target(leaveEarly)).BugFound);
+    }
+
+    /// <summary>These need rare schedules, and usually there is an exception instead.</summary>
+    [Theory]
+    [InlineData("AssumesThatBothLoopsGetTheItem", "A loop has missed the item.")]
+    [InlineData("AssumesThatBothLoopsEnd", "Deadlock")]
+    public void FindsWhatGoesWrongWithoutAnException(string method, string message)
+    {
+        var result = FrayTestRunner.Run(Target(method), new FrayConfiguration
+        {
+            Iterations = 5000,
+            Seed = 42,
+            Scheduler = SchedulerKind.Pct,
+            IgnoreUnhandledExceptions = true,
+        });
+        Assert.Contains(message, result.BugFound?.Message);
+    }
+
     [Fact]
     public void FindsASecondCallerOfAnEnumerator() => Assert.NotNull(Explore(Target("TwoWantTheNextItem")).BugFound);
 

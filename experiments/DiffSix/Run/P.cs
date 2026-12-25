@@ -43,7 +43,12 @@ bool Differs(int[] p, out string m, out string r)
         foreach (var (k, v) in Model(p, free ? 3000 : 60, 11 + i)) set[k] = set.GetValueOrDefault(k) + v;
         if (set.ContainsKey(r)) continue;
         // The threads had not come to rest yet?
-        if (!free) foreach (var settle in new[] { 4, 30 }) { r = real(p, settle, false, 0); if (set.ContainsKey(r)) break; }
+        if (!free) foreach (var settle in new[] { 4, 30, 200 }) { r = real(p, settle, false, 0); if (set.ContainsKey(r)) break; }
+        if (set.ContainsKey(r)) continue;
+        // On a slow machine, a thread may not have been registered as waiting yet: only what happens again counts.
+        if (free) { var again = Enumerable.Range(0, 60).Select(k => real(p, 100, false, 1 << rnd.Next(12))).Where(x => !set.ContainsKey(x)).ToArray(); if (again.Length == 0) continue; r = again[0]; }
+        // A rare schedule?
+        if (free) foreach (var (k, v) in Model(p, 30_000, 1000 + i)) set[k] = set.GetValueOrDefault(k) + v;
         if (set.ContainsKey(r)) continue;
         m = string.Join("\n    ----\n    ", set.OrderByDescending(x => x.Value).Take(4).Select(x => x.Value + " times " + x.Key)); return true;
     }

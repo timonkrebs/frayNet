@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Fray.Core.Operations;
 
 namespace Fray.Core.Contexts;
@@ -177,6 +178,14 @@ internal sealed class SemaphoreHandleContext : WaitHandleContext
 /// <summary>A thread waits for one or for all of some handles.</summary>
 internal sealed class HandleWait
 {
+    /// <summary>
+    /// Except on Windows, .NET leaves a mutex with a name to the operating system, which does not know
+    /// interrupts. Since .NET 11, it only does so on Linux, and not with an ARM processor.
+    /// </summary>
+    private static readonly bool NamesIgnoreInterrupts = !OperatingSystem.IsWindows() &&
+        (Environment.Version.Major < 11 || (OperatingSystem.IsLinux() &&
+            RuntimeInformation.ProcessArchitecture is not (Architecture.Arm or Architecture.Arm64)));
+
     private readonly ThreadContext _thread;
     private readonly IReadOnlyList<WaitHandleContext> _handles;
     private readonly bool _all;
@@ -190,7 +199,7 @@ internal sealed class HandleWait
         _handles = handles;
         _all = all;
         _isForNameOnUnix = !OperatingSystem.IsWindows() && handles.Any(handle => handle is MutexContext { IsNamed: true });
-        IgnoresInterrupts = ignoresInterrupts || _isForNameOnUnix;
+        IgnoresInterrupts = ignoresInterrupts || (_isForNameOnUnix && NamesIgnoreInterrupts);
     }
 
     public ResourceInfo ResourceInfo => _handles[0].ResourceInfo;

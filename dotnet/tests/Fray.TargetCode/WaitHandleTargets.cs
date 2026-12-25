@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using static Fray.TargetCode.Check;
 
 namespace Fray.TargetCode;
@@ -237,13 +238,24 @@ public static class WaitHandleTargets
         Expect(counter == 2, $"Lost update: counter is {counter}.");
     }
 
-    /// <summary>A bug: a thread can seem to have ended although it still owns the mutex.</summary>
-    public static void AssumesThatJoinWaitsForTheMutex()
+    /// <summary>A bug, except with .NET 11 on other systems than Windows: the end of a thread takes several steps.</summary>
+    public static void AssumesThatJoinWaitsForTheMutex() => AssumesThatTheMutexIsAbandonedAfter(owner => owner.Join());
+
+    /// <summary>A bug everywhere.</summary>
+    public static void AssumesThatADeadThreadOwnsNothing() => AssumesThatTheMutexIsAbandonedAfter(owner =>
+    {
+        while (owner.IsAlive)
+        {
+            Thread.Yield();
+        }
+    });
+
+    private static void AssumesThatTheMutexIsAbandonedAfter(Action<Thread> wait)
     {
         using var mutex = new Mutex();
         var owner = new Thread(() => mutex.WaitOne());
         owner.Start();
-        owner.Join();
+        wait(owner);
         var isAvailable = true;
         try
         {
@@ -264,7 +276,7 @@ public static class WaitHandleTargets
         {
             mutex.WaitOne();
             mutex.ReleaseMutex();
-        }, endsWait: OperatingSystem.IsWindows(), () =>
+        }, endsWait: CanInterruptNames, () =>
         {
             mutex.ReleaseMutex();
             // The thread may have to wait once more.
@@ -463,6 +475,10 @@ public static class WaitHandleTargets
         ? Mutex.TryOpenExisting(name, options, out mutex)
         : Mutex.TryOpenExisting(name, out mutex);
 #endif
+
+    /// <summary>Whether an interrupt ends the wait for a mutex with a name.</summary>
+    private static bool CanInterruptNames => OperatingSystem.IsWindows() || (Environment.Version.Major >= 11 &&
+        !(OperatingSystem.IsLinux() && RuntimeInformation.ProcessArchitecture == Architecture.X64));
 
     /// <summary>Whether .NET itself is in charge of named mutexes, and not the operating system.</summary>
     private static bool ManagesNames => Environment.Version.Major >= 11 && !OperatingSystem.IsWindows();
@@ -1005,6 +1021,21 @@ public static class WaitHandleTargets
         try
         {
             Expect(mutex.WaitOne(0), "The owner still has it.");
+        }
+        catch (AbandonedMutexException)
+        {
+        }
+    }
+
+    /// <summary>The same goes for the thread itself.</summary>
+    public static void AssumesThatTheOwnerIsDead()
+    {
+        using var mutex = new Mutex();
+        var owner = new Thread(() => mutex.WaitOne());
+        owner.Start();
+        try
+        {
+            Expect(mutex.WaitOne(0) || !owner.IsAlive, "The owner is still alive.");
         }
         catch (AbandonedMutexException)
         {

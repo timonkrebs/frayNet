@@ -294,6 +294,7 @@ public static class ControlledParallel
     public static Task ForEachAsync<TSource>(IAsyncEnumerable<TSource> source, ParallelOptions parallelOptions,
         Func<TSource, CancellationToken, ValueTask> body) =>
         IsControlled(source, parallelOptions, body)
-            ? AsyncParallelLoop<TSource>.Start(parallelOptions, needsLock: true, source.GetAsyncEnumerator, body)
+            ? AsyncParallelLoop<TSource>.Start(parallelOptions, needsLock: true,
+                token => ControlledAsyncEnumerable.GetAsyncEnumerator(source, token), body)
             : Parallel.ForEachAsync(source, parallelOptions, body);
 }

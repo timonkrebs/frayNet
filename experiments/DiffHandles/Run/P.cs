@@ -8,7 +8,16 @@ var model = Load(o); var real = Load(dll);
 var name = "fray-diff-" + Environment.ProcessId;
 var runs = 0; string Name() => $"{name}-{runs++}"; // .NET 11 keeps a mutex as long as its owner lives
 var rnd = new Random(seed); var clock = System.Diagnostics.Stopwatch.StartNew();
-int programs = 0, retries = 0, mismatches = 0; var outcomes = new SortedDictionary<string, int>();
+int programs = 0, retries = 0, mismatches = 0, races = 0; var outcomes = new SortedDictionary<string, int>();
+// On Windows, it is not certain which of several WaitAll gets the handles first.
+bool MayRace(int[][] steps) => OperatingSystem.IsWindows() && steps.Count(s => s[1] == 2 && (s[2] & 1) == 0 && s.Length > 4) > 1;
+bool IsPossible(string kinds, int threads, int[][] steps, string result)
+{
+    var isPossible = false;
+    FrayTestRunner.Run(() => isPossible |= model(kinds, threads, steps, 0, true, Name()) == result, new FrayConfiguration { Iterations = 500, Seed = 7, MaxScheduledSteps = 1_000_000 });
+    if (isPossible) races++;
+    return isPossible;
+}
 string Model(string kinds, int threads, int[][] steps)
 {
     string? log = null;
@@ -19,7 +28,7 @@ bool Differs(string kinds, int threads, int[][] steps, out string m, out string 
 {
     m = Model(kinds, threads, steps); r = real(kinds, threads, steps, 1, false, Name());
     foreach (var settle in new[] { 4, 30 }) { if (m == r) return false; retries++; r = real(kinds, threads, steps, settle, false, Name()); }
-    return m != r;
+    return m != r && !(MayRace(steps) && IsPossible(kinds, threads, steps, r));
 }
 while (clock.Elapsed.TotalSeconds < seconds && mismatches < 5)
 {
@@ -53,5 +62,5 @@ while (clock.Elapsed.TotalSeconds < seconds && mismatches < 5)
     for (var i = 0; i < steps.Length;) { var fewer = steps.Where((_, j) => j != i).ToArray(); if (Differs(kinds, threads, fewer, out var m2, out var r2)) { steps = fewer; m = m2; r = r2; } else i++; }
     Console.WriteLine($"MISMATCH kinds={kinds} threads={threads}\n  steps {string.Join(" ; ", steps.Select(s => string.Join(' ', s)))}\n  model {m}\n  real  {r}");
 }
-Console.WriteLine($"{System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription} seed {seed}: {programs} programs, {retries} retries, {mismatches} mismatches; {string.Join(", ", outcomes.Select(o => o.Key + " " + o.Value))}");
+Console.WriteLine($"{System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription} seed {seed}: {programs} programs, {retries} retries, {races} races, {mismatches} mismatches; {string.Join(", ", outcomes.Select(o => o.Key + " " + o.Value))}");
 Environment.Exit(mismatches == 0 ? 0 : 1);

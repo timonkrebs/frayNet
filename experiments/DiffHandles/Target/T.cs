@@ -42,8 +42,8 @@ public static class T
         var logs = Enumerable.Range(0, threads).Select(_ => new List<string>()).ToArray();
         var never = new SemaphoreSlim(0);
         var workers = new Thread[threads];
-        // Some waits do not end with an interrupt: on Windows those of SignalAndWait since .NET 11, elsewhere those for a named mutex.
-        bool GoesOn(int[] step) => Windows ? step[1] == 3 && Environment.Version.Major >= 11 : step[1] switch { 3 => kinds[step[4]] == 'n', 6 => false, _ => step.Length == 4 && kinds[step[3]] == 'n' };
+        // Some waits do not end with an interrupt: on Windows those of SignalAndWait since .NET 11, elsewhere those for a named mutex, since .NET 11 only on Linux with x64.
+        bool GoesOn(int[] step) => Windows ? step[1] == 3 && Environment.Version.Major >= 11 : !(Environment.Version.Major >= 11 && !(OperatingSystem.IsLinux() && System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture == System.Runtime.InteropServices.Architecture.X64)) && step[1] switch { 3 => kinds[step[4]] == 'n', 6 => false, _ => step.Length == 4 && kinds[step[3]] == 'n' };
         for (var i = 0; i < threads; i++)
         {
             var me = i;

@@ -50,6 +50,7 @@ public class RendezvousTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("ReadsBothCountsDuringAReset", "The next reset would bring back the old count.")]
     [InlineData("WaitsDuringAReset", "It did not wait for the signal.")]
     [InlineData("WaitsDuringTheLastSignal", "It is over, and yet others have to wait.")]
+    [InlineData("DisposesTheCountdownDuringAReset", "It has failed, and yet it has changed the count.")]
     [InlineData("OneThreadTooMany", "exceeded the total number of registered participants")]
     [InlineData("CountsSomebodyWhoGivesUp", "Somebody has arrived.")]
     public void FindsRaces(string method, string failure) =>

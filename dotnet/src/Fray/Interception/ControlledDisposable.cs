@@ -40,13 +40,20 @@ public static class ControlledDisposable
 [Replaces(typeof(IAsyncDisposable))]
 public static class ControlledAsyncDisposable
 {
-    public static ValueTask DisposeAsync(IAsyncDisposable disposable) => disposable switch
+    public static ValueTask DisposeAsync(IAsyncDisposable disposable)
     {
-        Timer timer => ControlledTimer.DisposeAsync(timer),
-        CancellationTokenRegistration registration =>
-            ControlledCancellationTokenRegistration.DisposeAsync(ref registration),
-        _ => TaskHooks.OnValueTask(disposable.DisposeAsync()),
-    };
+        switch (disposable)
+        {
+            case Timer timer:
+                return ControlledTimer.DisposeAsync(timer);
+            case CancellationTokenRegistration registration:
+                return ControlledCancellationTokenRegistration.DisposeAsync(ref registration);
+            case IAsyncStateMachine:
+                AsyncIteratorHooks.OnSharedUse(disposable);
+                break;
+        }
+        return TaskHooks.OnValueTask(disposable.DisposeAsync());
+    }
 }
 
 /// <summary>

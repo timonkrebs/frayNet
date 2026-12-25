@@ -76,6 +76,26 @@ public class WaitHandleTests : IClassFixture<RewrittenAssemblyFixture>
     }
 
     [Fact]
+    public void FindsThatADeadThreadMayOwnAMutex() =>
+        Assert.Contains("It has not been abandoned yet.", Explore(Target("AssumesThatADeadThreadOwnsNothing")).BugFound?.Message);
+
+    [Fact]
+    public void JoinMayWaitForTheMutexes()
+    {
+        var target = Target("AssumesThatJoinWaitsForTheMutex");
+        var message = Explore(target, SchedulerKind.Pct).BugFound?.Message;
+        if (Environment.Version.Major >= 11 && !OperatingSystem.IsWindows())
+        {
+            Assert.Null(message);
+            WithoutFray.Run(target);
+        }
+        else
+        {
+            Assert.Contains("It has not been abandoned yet.", message);
+        }
+    }
+
+    [Fact]
     public void OnlyWindowsHandsNamedMutexesOver()
     {
         var result = Explore(Target("AssumesThatNamedMutexesAreFair"));
@@ -84,8 +104,8 @@ public class WaitHandleTests : IClassFixture<RewrittenAssemblyFixture>
 
     [Theory]
     [InlineData("AssumesThatAPollSucceeds", "Somebody else has it.")]
-    [InlineData("AssumesThatJoinWaitsForTheMutex", "It has not been abandoned yet.")]
     [InlineData("AssumesThatTheOwnerHasEnded", "The owner still has it.")]
+    [InlineData("AssumesThatTheOwnerIsDead", "The owner is still alive.")]
     [InlineData("SemaphoreOfTwoAsMutex", "Lost update")]
     [InlineData("SignalComesLate", "There was a signal, but no item.")]
     public void FindsRaces(string method, string message) =>

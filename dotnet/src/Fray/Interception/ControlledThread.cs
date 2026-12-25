@@ -126,7 +126,7 @@ public static class ControlledThread
         runContext.BeforeObjectOperation(thread, MemoryOpType.MemoryRead);
         // A loop can wait until the thread has ended, for example.
         runContext.Polled(false);
-        if (Entries.TryGetValue(thread, out var entry) && entry.Completed)
+        if (Entries.TryGetValue(thread, out var entry) && (entry.Completed || entry.Context is { HasStopped: true }))
         {
             // The real thread may need a moment longer.
             return ThreadState.Stopped;

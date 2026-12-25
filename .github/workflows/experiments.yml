@@ -13,7 +13,6 @@ env:
 jobs:
   # Failures that are found on one system are replayed on the others.
   record:
-    if: false
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     strategy:
@@ -38,7 +37,7 @@ jobs:
           path: experiments/out/replays.tar.gz
   replay:
     needs: record
-    if: false
+    if: always()
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     strategy:
@@ -82,29 +81,17 @@ jobs:
             11.0.x
       - name: Compare
         shell: bash
-        run: experiments/handles.sh 80 $((GITHUB_RUN_NUMBER * 100000 + ${{ matrix.version }} * 1000)) ${{ matrix.version }}
-  others:
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: |
-            8.0.x
-            10.0.x
-            11.0.x
-      - name: Real behaviour
-        run: experiments/real.sh 8 10 11
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: real-ubuntu-24.04-arm
-          path: experiments/out/*.txt
+        run: |
+          seed=$((GITHUB_RUN_NUMBER * 100000 + ${{ matrix.version }} * 1000))
+          experiments/handles.sh 80 $seed ${{ matrix.version }} || failed=1
+          experiments/run.sh 20 $((seed + 100)) ${{ matrix.version }} || failed=1
+          exit ${failed:-0}
   # Runners with macOS are scarce, so each of them does everything.
   macos:
+    needs: record
+    if: always()
     runs-on: macos-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -113,12 +100,15 @@ jobs:
             8.0.x
             10.0.x
             11.0.x
-      - name: Real behaviour
-        run: experiments/real.sh 8 10 11
-      - uses: actions/upload-artifact@v4
-        if: always()
+      - uses: actions/download-artifact@v4
         with:
-          name: real-macos-latest
-          path: experiments/out/*.txt
+          name: replays-ubuntu-latest
+          path: experiments/out
+      - name: Replay
+        run: experiments/replays.sh replay 8 10 11
       - name: Compare
-        run: for v in 8 10 11; do experiments/handles.sh 60 $((GITHUB_RUN_NUMBER * 100000 + v * 1000)) $v || failed=1; done; exit ${failed:-0}
+        if: always()
+        run: |
+          for v in 8 10 11; do experiments/handles.sh 60 $((GITHUB_RUN_NUMBER * 100000 + v * 1000)) $v || failed=1; done
+          experiments/run.sh 15 $((GITHUB_RUN_NUMBER * 100000 + 500)) 8 10 11 || failed=1
+          exit ${failed:-0}

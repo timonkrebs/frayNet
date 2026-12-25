@@ -249,7 +249,28 @@ public static class RendezvousTargets
             });
     }
 
-    /// <summary>A bug: the same goes for the last signal.</summary>
+    /// <summary>A bug: a reset that fails may have changed the count nevertheless.</summary>
+    public static void DisposesTheCountdownDuringAReset()
+    {
+        var countdown = new CountdownEvent(1);
+        var hasFailed = false;
+        Run(
+            () =>
+            {
+                try
+                {
+                    countdown.Reset(2);
+                }
+                catch (ObjectDisposedException)
+                {
+                    hasFailed = true;
+                }
+            },
+            countdown.Dispose);
+        Expect(!hasFailed || countdown.CurrentCount == 1, "It has failed, and yet it has changed the count.");
+    }
+
+    /// <summary>A bug: the last signal takes two steps, too.</summary>
     public static void WaitsDuringTheLastSignal()
     {
         using var countdown = new CountdownEvent(1);

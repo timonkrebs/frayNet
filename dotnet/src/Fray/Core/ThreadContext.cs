@@ -51,6 +51,9 @@ public sealed class ThreadContext
     public bool InterruptSignaled { get; set; }
     public bool IsExiting { get; set; }
 
+    /// <summary>Set if the thread no longer seems to be alive, but cannot be joined yet.</summary>
+    internal bool HasStopped { get; set; }
+
     /// <summary>When the thread was woken. By the time it continues, the <see cref="Clock"/> has got there.</summary>
     internal long WakesAt { get; set; }
 
