@@ -1,3 +1,5 @@
+using System.Reflection;
+using System.Reflection.Emit;
 using System.Text.RegularExpressions;
 using Fray.Core;
 using Fray.Core.Operations;
@@ -126,10 +128,40 @@ public class FrayFactOutcomeTests
         }
         finally
         {
-            if (Directory.Exists(FrayFactTargets.Reports))
-            {
-                Directory.Delete(FrayFactTargets.Reports, recursive: true);
-            }
+            DeleteReports();
+        }
+    }
+
+    [Fact]
+    public async Task AnyNameWillDoToSaveAFailure()
+    {
+        const string name = "works for 1/2?";
+        var type = AssemblyBuilder.DefineDynamicAssembly(new AssemblyName("Dynamic"), AssemblyBuilderAccess.Run)
+            .DefineDynamicModule("Dynamic").DefineType("Dynamic.Tests", TypeAttributes.Public);
+        var method = type.DefineMethod(name, MethodAttributes.Public);
+        method.GetILGenerator().ThrowException(typeof(InvalidOperationException));
+        var fact = typeof(FrayFactAttribute);
+        method.SetCustomAttribute(new CustomAttributeBuilder(fact.GetConstructor(Type.EmptyTypes)!, Array.Empty<object>(),
+            new[] { fact.GetProperty(nameof(FrayFactAttribute.ReportDirectory))! }, new object[] { FrayFactTargets.Reports }));
+        try
+        {
+            var failure = Assert.IsAssignableFrom<ITestFailed>(await Run(Discover(type.CreateType(), name)));
+
+            var report = Assert.Single(Directory.GetDirectories(FrayFactTargets.Reports));
+            Assert.StartsWith("Dynamic.Tests.works for 1_2", Path.GetFileName(report));
+            Assert.Contains(Path.GetFullPath(Path.Combine(report, "recording_0")), failure.Messages[0]);
+        }
+        finally
+        {
+            DeleteReports();
+        }
+    }
+
+    private static void DeleteReports()
+    {
+        if (Directory.Exists(FrayFactTargets.Reports))
+        {
+            Directory.Delete(FrayFactTargets.Reports, recursive: true);
         }
     }
 
@@ -146,18 +178,23 @@ public class FrayFactOutcomeTests
         return (ITestPassed)result;
     }
 
-    private static async Task<ITestResultMessage> Run(string target)
+    /// <summary>Some runners hand over discovered tests in serialized form.</summary>
+    private static Task<ITestResultMessage> Run(string target) => Run(SerializationHelper.Deserialize<IXunitTestCase>(
+        SerializationHelper.Serialize(Discover(typeof(FrayFactTargets), target))));
+
+    private static IXunitTestCase Discover(Type targets, string target)
     {
-        var type = Reflector.Wrap(typeof(FrayFactTargets));
+        var type = Reflector.Wrap(targets);
         var testClass = new TestClass(new TestCollection(new TestAssembly(type.Assembly), null, "targets"), type);
         var testMethod = new TestMethod(testClass, type.GetMethod(target, includePrivateMethod: false));
         var attribute = testMethod.Method.GetCustomAttributes(typeof(FrayFactAttribute)).Single();
-        var discovered = new FrayFactDiscoverer(new NullMessageSink())
+        return new FrayFactDiscoverer(new NullMessageSink())
             .Discover(new DefaultOptions(), testMethod, attribute)
             .Single();
-        // Some runners hand over discovered tests in serialized form.
-        var testCase = SerializationHelper.Deserialize<IXunitTestCase>(SerializationHelper.Serialize(discovered));
+    }
 
+    private static async Task<ITestResultMessage> Run(IXunitTestCase testCase)
+    {
         using var results = new ResultRecorder();
         await testCase.RunAsync(new NullMessageSink(), results, Array.Empty<object>(),
             new ExceptionAggregator(), new CancellationTokenSource());

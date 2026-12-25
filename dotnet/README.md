@@ -126,13 +126,15 @@ Then let the test project run it after every build:
 
 ```xml
 <Target Name="RewriteForFray" AfterTargets="CopyFilesToOutputDirectory">
-  <Exec Command="dotnet fray-rewrite --in-place ." WorkingDirectory="$(OutDir)" />
+  <Exec Command="dotnet fray-rewrite --in-place ." WorkingDirectory="$(OutDir)" UseUtf8Encoding="Always" />
 </Target>
 ```
 
 This rewrites the copies of the test project and of all projects it uses in the
 output directory of the tests. Packages and the output of the other projects stay
-as they are. The tests, and the code they test, can then use plain .NET:
+as they are. `UseUtf8Encoding` only matters on Windows, for warnings about files with
+an umlaut in their path, for example. The tests, and the code they test, can then use
+plain .NET:
 
 ```csharp
 [FrayFact]

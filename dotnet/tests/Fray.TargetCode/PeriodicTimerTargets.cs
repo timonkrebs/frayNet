@@ -243,10 +243,50 @@ public static class PeriodicTimerTargets
 
     public static PeriodicTimer Create() => new(Soon);
 
+    /// <param name="deliver">Gets every tick.</param>
+    public static PeriodicTimer CreateWithSlowTicks(Action<Action> deliver) => new(Soon, new SlowTicks(deliver));
+
+    private sealed class SlowTicks : TimeProvider
+    {
+        private readonly Action<Action> _deliver;
+
+        public SlowTicks(Action<Action> deliver) => _deliver = deliver;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
+            base.CreateTimer(tick => _deliver(() => callback(tick)), state, dueTime, period);
+    }
+
     public static bool WaitsFor(PeriodicTimer timer)
     {
         async Task<bool> Wait() => await timer.WaitForNextTickAsync();
         return Wait().Result;
+    }
+
+    public static bool TicksAgain(PeriodicTimer timer)
+    {
+        timer.Period = Soon;
+        // There can be a tick that nobody has waited for.
+        return WaitsFor(timer) && WaitsFor(timer);
+    }
+
+    /// <summary>Whoever waits for a tick goes on right there.</summary>
+    public static void OnTheNextTick(PeriodicTimer timer, Action goOn)
+    {
+        var tick = timer.WaitForNextTickAsync().GetAwaiter();
+        tick.UnsafeOnCompleted(() =>
+        {
+            tick.GetResult();
+            goOn();
+        });
+    }
+
+    public static void WaitsWhile(PeriodicTimer timer, Action somethingHappens)
+    {
+        // There can be a tick that nobody has waited for.
+        WaitsFor(timer);
+        Run(
+            () => Expect(WaitsFor(timer) && WaitsFor(timer), "It has stopped."),
+            () => somethingHappens());
     }
 
     // -----------------------------------------------------------------

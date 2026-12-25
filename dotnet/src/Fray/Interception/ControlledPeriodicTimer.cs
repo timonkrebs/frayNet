@@ -19,7 +19,12 @@ public static class ControlledPeriodicTimer
     /// <summary>Where a <see cref="PeriodicTimer"/> gets the timer from that causes its ticks.</summary>
     private sealed class Time : TimeProvider
     {
+        /// <summary>How long to wait for a real tick to end. Whoever has waited for it may go on within it.</summary>
+        private const int MaxTickMs = 1000;
+
         private readonly TimeProvider _source;
+        private volatile bool _ticksForReal;
+        private int _realTicks;
 
         public Time(TimeProvider source) => _source = source;
 
@@ -28,20 +33,74 @@ public static class ControlledPeriodicTimer
 
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
-            var timer = ControlledTimeProvider.CreateTimer(_source, callback, state, dueTime, period);
+            NoticeStart();
+            var timer = ControlledTimeProvider.CreateTimer(_source, s => Tick(callback, s), state, dueTime, period);
             Timer = timer as Timer;
-            return Timer == null ? timer : new TimerOfSystem(Timer);
+            return Timer == null ? timer : new TimerOfSystem(this, Timer);
+        }
+
+        /// <summary>To be called before the timer is started.</summary>
+        public void NoticeStart() => _ticksForReal |= FrayRuntime.ControlledContext() == null;
+
+        /// <summary>
+        /// Real ticks can come late, when the timer already belongs to an execution. Fray would
+        /// not notice that somebody can go on, and later ticks have no effect then.
+        /// </summary>
+        private void Tick(TimerCallback callback, object? state)
+        {
+            if (FrayRuntime.CurrentThreadContext != null || Timer == null)
+            {
+                callback(state);
+                return;
+            }
+            Interlocked.Increment(ref _realTicks);
+            try
+            {
+                if (_ticksForReal)
+                {
+                    callback(state);
+                }
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _realTicks);
+            }
+        }
+
+        /// <summary>From now on, the execution decides when the timer ticks.</summary>
+        public void TakeOver(RunContext runContext, long period)
+        {
+            if (Timer == null)
+            {
+                return;
+            }
+            ControlledTimer.TakeOver(runContext, Timer, period, period);
+            if (_ticksForReal)
+            {
+                _ticksForReal = false;
+                Interlocked.MemoryBarrier();
+                SpinWait.SpinUntil(() => Volatile.Read(ref _realTicks) == 0, MaxTickMs);
+            }
         }
     }
 
     /// <summary>Redirects the calls that .NET makes itself.</summary>
     private sealed class TimerOfSystem : ITimer
     {
+        private readonly Time _time;
         private readonly Timer _timer;
 
-        public TimerOfSystem(Timer timer) => _timer = timer;
+        public TimerOfSystem(Time time, Timer timer)
+        {
+            _time = time;
+            _timer = timer;
+        }
 
-        public bool Change(TimeSpan dueTime, TimeSpan period) => ControlledTimer.Change(_timer, dueTime, period);
+        public bool Change(TimeSpan dueTime, TimeSpan period)
+        {
+            _time.NoticeStart();
+            return ControlledTimer.Change(_timer, dueTime, period);
+        }
 
         public void Dispose() => ControlledTimer.Dispose(_timer);
 
@@ -112,11 +171,7 @@ public static class ControlledPeriodicTimer
         {
             return TaskHooks.OnValueTaskWithResult(timer.WaitForNextTickAsync(cancellationToken));
         }
-        if (time.Timer != null)
-        {
-            var period = (long)timer.Period.TotalMilliseconds;
-            ControlledTimer.TakeOver(runContext, time.Timer, period, period);
-        }
+        time.TakeOver(runContext, (long)timer.Period.TotalMilliseconds);
         var tick = timer.WaitForNextTickAsync(cancellationToken);
         return tick.IsCompleted ? tick : new ValueTask<bool>(new Tick(tick), 0);
     }

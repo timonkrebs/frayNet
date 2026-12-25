@@ -99,9 +99,12 @@ public class FrayTestCase : XunitTestCase
         // Tests may share a directory without overwriting each other's reports.
         ReportDirectory = _reportDirectory == null
             ? null
-            : Path.Combine(_reportDirectory, $"{TestMethod.TestClass.Class.Name}.{TestMethod.Method.Name}"),
+            : Path.Combine(_reportDirectory, ToFileName($"{TestMethod.TestClass.Class.Name}.{TestMethod.Method.Name}")),
         ReplayFrom = _replay,
     };
+
+    /// <summary>In F#, a test can have a name such as <c>works for 1/2?</c>.</summary>
+    private static string ToFileName(string name) => string.Join('_', name.Split(Path.GetInvalidFileNameChars()));
 }
 
 public class FrayTestCaseRunner : XunitTestCaseRunner
