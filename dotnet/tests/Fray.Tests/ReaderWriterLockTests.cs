@@ -57,6 +57,7 @@ public class ReaderWriterLockTests : IClassFixture<RewrittenAssemblyFixture>
 
     [Theory]
     [InlineData("AddsWhatWasMissingBefore", typeof(InvalidOperationException))]
+    [InlineData("DisposesTheLockTooEarly", typeof(InvalidOperationException))]
     [InlineData("AReaderWaitsForAnotherOne", typeof(DeadlockException))]
     [InlineData("UpgradesAReadLock", typeof(LockRecursionException))]
     public void FindsBugs(string method, Type type) => Assert.IsType(type, Explore(Target(method)).BugFound);

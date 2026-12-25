@@ -10,8 +10,10 @@ public class RendezvousTests : IClassFixture<RewrittenAssemblyFixture>
 
     public RendezvousTests(RewrittenAssemblyFixture fixture) => _fixture = fixture;
 
-    private Action Target(string method) => _fixture.Assembly.GetType("Fray.TargetCode.RendezvousTargets")!
-        .GetMethod(method)!.CreateDelegate<Action>();
+    private Action Target(string method) => Target<Action>(method);
+
+    private T Target<T>(string method) where T : Delegate =>
+        _fixture.Assembly.GetType("Fray.TargetCode.RendezvousTargets")!.GetMethod(method)!.CreateDelegate<T>();
 
     private static FrayResult Explore(Action target) =>
         FrayTestRunner.Run(target, new FrayConfiguration { Iterations = 300, Seed = 42 });
@@ -41,10 +43,31 @@ public class RendezvousTests : IClassFixture<RewrittenAssemblyFixture>
 
     [Theory]
     [InlineData("CountsTheOthersTooLate", "of 2 threads are done")]
+    [InlineData("ASignalDuringTheResetEndsTheNextWait", "3 signals are missing.")]
+    [InlineData("TwoResetsAtTheSameTime", ", and then with ")]
+    [InlineData("AResetBringsBackTheOldCount", "It was reset once more.")]
+    [InlineData("AResetForgetsASignal", "The signal has been forgotten.")]
+    [InlineData("ReadsBothCountsDuringAReset", "The next reset would bring back the old count.")]
+    [InlineData("WaitsDuringAReset", "It did not wait for the signal.")]
+    [InlineData("WaitsDuringTheLastSignal", "It is over, and yet others have to wait.")]
+    [InlineData("DisposesTheCountdownDuringAReset", "It has failed, and yet it has changed the count.")]
     [InlineData("OneThreadTooMany", "exceeded the total number of registered participants")]
     [InlineData("CountsSomebodyWhoGivesUp", "Somebody has arrived.")]
     public void FindsRaces(string method, string failure) =>
         Assert.Contains(failure, Explore(Target(method)).BugFound?.Message);
+
+    [Fact]
+    public void AnyThreadCanSendTheLastSignal()
+    {
+        var target = Target<Action<Action<CountdownEvent>>>("SomebodyElseSendsTheLastSignal");
+        var result = FrayTestRunner.Run(() => target(countdown =>
+        {
+            var thread = new Thread(() => countdown.Signal());
+            thread.Start();
+            thread.Join();
+        }), new FrayConfiguration { Iterations = 10, AllowUncontrolledThreads = true });
+        Assert.True(result.BugFound == null, result.ErrorReport);
+    }
 
     [Fact]
     public void FindsAnActionThatNeverEnds()
@@ -56,6 +79,7 @@ public class RendezvousTests : IClassFixture<RewrittenAssemblyFixture>
 
     [Theory]
     [InlineData("StartsAgainTooEarly", true)]
+    [InlineData("ASignalDuringTheResetIsLost", true)]
     [InlineData("OneThreadLeavesEarly", false)]
     public void FindsDeadlocks(string method, bool waitsForSignal)
     {

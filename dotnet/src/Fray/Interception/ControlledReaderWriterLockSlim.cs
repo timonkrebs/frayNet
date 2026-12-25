@@ -109,11 +109,16 @@ public static class ControlledReaderWriterLockSlim
                 _users.Values.All(other => other.WaitsFor != Mode.Write),
         };
 
-        public bool TryEnter(User user, Mode mode, bool wasInside)
+        public bool HasToWait(User user, Mode mode, bool wasInside)
         {
             // A thread that is already inside only has to wait for an upgrade.
             var isUpgrade = mode == Mode.Write && _writer != user;
-            if ((!wasInside || isUpgrade) && !CanEnter(user, mode))
+            return (!wasInside || isUpgrade) && !CanEnter(user, mode);
+        }
+
+        public bool TryEnter(User user, Mode mode, bool wasInside)
+        {
+            if (HasToWait(user, mode, wasInside))
             {
                 user.WaitsFor = mode;
                 return false;
@@ -210,6 +215,12 @@ public static class ControlledReaderWriterLockSlim
         var hasEntered = false;
         try
         {
+            if (millisecondsTimeout != 0 && model.HasToWait(user, mode, wasInside))
+            {
+                // .NET tries again for a moment before it counts the thread among those that wait.
+                // Until then, somebody can dispose the lock.
+                runContext.BeforeObjectOperation(rwLock, MemoryOpType.MemoryWrite);
+            }
             hasEntered = runContext.WaitUntil(rwLock, ResourceType.ReaderWriterLock,
                 () => model.TryEnter(user, mode, wasInside), blockedUntil);
         }
@@ -304,13 +315,22 @@ public static class ControlledReaderWriterLockSlim
                 return;
             }
             var model = GetModel(runContext, rwLock);
-            var user = model.Current;
-            if (model.HasWaiting && !user.IsInside)
+            if (model.HasWaiting)
             {
-                user.Enter(Mode.Read);
+                // Throws. .NET has the same exception for this as for a thread that is still inside.
+                using var used = new ReaderWriterLockSlim();
+                used.EnterReadLock();
+                try
+                {
+                    used.Dispose();
+                }
+                finally
+                {
+                    used.ExitReadLock();
+                }
             }
             // Throws if the thread is still inside.
-            user.Holds.Dispose();
+            model.Current.Holds.Dispose();
         }
         rwLock.Dispose();
     }

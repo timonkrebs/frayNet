@@ -37,13 +37,13 @@ public static class ControlledWaitHandle
     private static readonly ConditionalWeakTable<object, WaitHandle> EventsOfOthers = new();
 
     /// <summary>Makes Fray model an event that <paramref name="owner"/> sets. Returns false if it already does.</summary>
-    internal static bool RegisterEventOf(object owner, WaitHandle eventHandle, Func<bool> isSet)
+    internal static bool RegisterEventOf(object owner, WaitHandle eventHandle, Func<RunContext, bool> isSet)
     {
         if (!EventsOfOthers.TryAdd(owner, eventHandle))
         {
             return false;
         }
-        Register(eventHandle, _ => new EventHandleContext(eventHandle, autoReset: false, isSet()));
+        Register(eventHandle, runContext => new EventHandleContext(eventHandle, autoReset: false, isSet(runContext)));
         return true;
     }
 

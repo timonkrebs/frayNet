@@ -6,11 +6,29 @@ namespace Fray.Interception;
 /// <summary>
 /// Replacements for the members of <see cref="CountdownEvent"/>, used by the IL
 /// rewriter. The real object counts; only the threads that wait for it do so in
-/// the model.
+/// the model. They wait for an event that .NET sets and resets in a step of its
+/// own. No other thread should use the countdown during a reset; one that does
+/// can make threads wait although the count is zero, or the other way round.
 /// </summary>
 [Replaces(typeof(CountdownEvent))]
 public static class ControlledCountdownEvent
 {
+    /// <summary>What differs from the real object, which always changes as a whole.</summary>
+    private sealed class Model
+    {
+        /// <summary>Whether the event is set. Null: if the count is zero.</summary>
+        public bool? IsSet;
+
+        /// <summary>Null: that of the real object.</summary>
+        public int? InitialCount;
+    }
+
+    private static Model ModelOf(RunContext runContext, CountdownEvent countdown) =>
+        runContext.StateOf(countdown, () => new Model());
+
+    private static bool IsEventSet(RunContext runContext, CountdownEvent countdown) =>
+        ModelOf(runContext, countdown).IsSet ?? countdown.IsSet;
+
     public static void Wait(CountdownEvent countdown) => Wait(countdown, Timeout.Infinite, CancellationToken.None);
 
     public static void Wait(CountdownEvent countdown, CancellationToken cancellationToken) =>
@@ -35,8 +53,8 @@ public static class ControlledCountdownEvent
         runContext.BeforeObjectOperation(countdown, MemoryOpType.MemoryRead);
         // Throws if the event is disposed or the token canceled, even if the count is zero.
         countdown.Wait(0, cancellationToken);
-        return runContext.WaitUntil(countdown, ResourceType.CountdownLatch, () => countdown.IsSet, blockedUntil,
-            cancellationToken);
+        return runContext.WaitUntil(countdown, ResourceType.CountdownLatch, () => IsEventSet(runContext, countdown),
+            blockedUntil, cancellationToken);
     }
 
     public static bool Signal(CountdownEvent countdown) => Update(countdown, countdown.Signal);
@@ -54,9 +72,41 @@ public static class ControlledCountdownEvent
     public static bool TryAddCount(CountdownEvent countdown, int signalCount) =>
         Update(countdown, () => countdown.TryAddCount(signalCount));
 
-    public static void Reset(CountdownEvent countdown) => Update(countdown, countdown.Reset);
+    public static void Reset(CountdownEvent countdown) => Reset(countdown, GetInitialCount(countdown));
 
-    public static void Reset(CountdownEvent countdown, int count) => Update(countdown, () => countdown.Reset(count));
+    public static void Reset(CountdownEvent countdown, int count)
+    {
+        if (FrayRuntime.ControlledContext() is not { } runContext)
+        {
+            Update(countdown, () => countdown.Reset(count));
+            return;
+        }
+        runContext.BeforeObjectOperation(countdown, MemoryOpType.MemoryWrite);
+        var model = ModelOf(runContext, countdown);
+        var initialCount = model.InitialCount ?? countdown.InitialCount;
+        var isSet = IsEventSet(runContext, countdown);
+        countdown.Reset(count);
+        (model.InitialCount, model.IsSet) = (initialCount, isSet);
+
+        runContext.BeforeObjectOperation(countdown, MemoryOpType.MemoryWrite);
+        model.InitialCount = count == countdown.InitialCount ? null : count;
+        if (count > 0)
+        {
+            // Throws if somebody has disposed the event by now.
+            countdown.Wait(0);
+        }
+        SetEvent(runContext, countdown, count == 0);
+    }
+
+    private static void SetEvent(RunContext runContext, CountdownEvent countdown, bool isSet)
+    {
+        ModelOf(runContext, countdown).IsSet = isSet == countdown.IsSet ? null : isSet;
+        ControlledWaitHandle.UpdateEventOf(runContext, countdown, isSet);
+        if (isSet)
+        {
+            runContext.Wake(countdown);
+        }
+    }
 
     private static void Update(CountdownEvent countdown, Action update) => Update(countdown, () =>
     {
@@ -71,11 +121,14 @@ public static class ControlledCountdownEvent
             return UncontrolledCode.Signal(update);
         }
         runContext.BeforeObjectOperation(countdown, MemoryOpType.MemoryWrite);
+        var (hadEnded, isSet) = (countdown.IsSet, IsEventSet(runContext, countdown));
         var result = update();
-        ControlledWaitHandle.UpdateEventOf(runContext, countdown, countdown.IsSet);
-        if (countdown.IsSet)
+        if (countdown.IsSet && !hadEnded)
         {
-            runContext.Wake(countdown);
+            // This was the last signal.
+            ModelOf(runContext, countdown).IsSet = isSet;
+            runContext.BeforeObjectOperation(countdown, MemoryOpType.MemoryWrite);
+            SetEvent(runContext, countdown, isSet: true);
         }
         return result;
     }
@@ -93,10 +146,21 @@ public static class ControlledCountdownEvent
         return countdown.CurrentCount;
     }
 
+    public static int GetInitialCount(CountdownEvent countdown)
+    {
+        if (FrayRuntime.ControlledContext() is not { } runContext)
+        {
+            return countdown.InitialCount;
+        }
+        runContext.BeforeObjectOperation(countdown, MemoryOpType.MemoryRead);
+        runContext.Polled(false);
+        return ModelOf(runContext, countdown).InitialCount ?? countdown.InitialCount;
+    }
+
     public static WaitHandle GetWaitHandle(CountdownEvent countdown)
     {
         var waitHandle = countdown.WaitHandle;
-        ControlledWaitHandle.RegisterEventOf(countdown, waitHandle, () => countdown.IsSet);
+        ControlledWaitHandle.RegisterEventOf(countdown, waitHandle, runContext => IsEventSet(runContext, countdown));
         return waitHandle;
     }
 }
