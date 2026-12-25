@@ -391,7 +391,7 @@ public abstract class BlockedOperation : NonRacingOperation
 {
     public const long NotTimed = -1;
 
-    public ResourceInfo ResourceInfo { get; }
+    public virtual ResourceInfo ResourceInfo { get; }
     public long BlockedUntil { get; }
 
     protected BlockedOperation(ResourceInfo resourceInfo, long blockedUntil)
@@ -507,6 +507,8 @@ public sealed class ConditionWakeBlocked : BlockedOperation
 internal sealed class HandleWaitBlocked : BlockedOperation
 {
     private readonly HandleWait _wait;
+
+    public override ResourceInfo ResourceInfo => _wait.ResourceInfo;
 
     public HandleWaitBlocked(HandleWait wait, long blockedUntil) : base(wait.ResourceInfo, blockedUntil) =>
         _wait = wait;

@@ -115,6 +115,37 @@ jobs:
       - name: Read files
         shell: bash
         run: experiments/files.sh 8 10 11
+  # Which mutex becomes free first when a thread ends that has got several of them by one WaitAll?
+  mutexes:
+    if: contains(github.event.head_commit.message, 'the mutexes experiment')
+    name: mutexes (${{ matrix.os }}, ${{ matrix.architecture || 'native' }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-2022, windows-11-arm, ubuntu-latest]
+        include:
+          - {os: windows-latest, architecture: x86}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v6
+        with:
+          architecture: ${{ matrix.architecture }}
+          dotnet-version: |
+            8.0.x
+            10.0.x
+            11.0.x
+      - name: Measure
+        shell: bash
+        run: |
+          dotnet build experiments/AbandonOrder -c Release --nologo -v q -clp:ErrorsOnly
+          for v in 8 10 11; do dotnet experiments/AbandonOrder/bin/Release/net$v.0/AbandonOrder.dll; done
+      - name: Compare
+        shell: bash
+        run: |
+          for v in 8 10 11; do experiments/handles.sh 200 $((GITHUB_RUN_NUMBER * 100000 + v * 1000)) $v || failed=1; done
+          exit ${failed:-0}
   # Systems and processors that the CI does not cover.
   platforms:
     if: contains(github.event.head_commit.message, 'the platforms experiment')

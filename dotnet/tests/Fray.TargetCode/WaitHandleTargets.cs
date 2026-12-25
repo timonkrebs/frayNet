@@ -165,6 +165,25 @@ public static class WaitHandleTargets
         owner.Join();
     }
 
+    /// <summary>A thread never releases what it has got together. Returns which of the mutexes somebody else gets.</summary>
+    public static int TwoMutexesAreAbandoned()
+    {
+        var mutexes = new[] { new Mutex(), new Mutex() };
+        using var taken = new ManualResetEvent(false);
+        var owner = new Thread(() =>
+        {
+            WaitHandle.WaitAll(mutexes);
+            taken.Set();
+            Thread.Sleep(1_500); // Long enough for the other thread to wait.
+        });
+        owner.Start();
+        taken.WaitOne();
+        var e = Throws<AbandonedMutexException>(() => WaitHandle.WaitAny(mutexes));
+        mutexes[e.MutexIndex].ReleaseMutex();
+        owner.Join();
+        return e.MutexIndex;
+    }
+
     public static void ClosedHandlesAreRejected()
     {
         var mutex = new Mutex(initiallyOwned: true);
@@ -1070,6 +1089,18 @@ public static class WaitHandleTargets
     }
 
     /// <summary>Two signals become one if nobody waits in between.</summary>
+    /// <summary>The mutex becomes free, but there is no signal.</summary>
+    public static void WaitsForAMutexAndASignal()
+    {
+        using var mutex = new Mutex(initiallyOwned: true);
+        using var signal = new ManualResetEvent(false);
+        var thread = new Thread(() => WaitHandle.WaitAll(new WaitHandle[] { mutex, signal }));
+        thread.Start();
+        Thread.Sleep(1_000);
+        mutex.ReleaseMutex();
+        thread.Join();
+    }
+
     public static void CountsOnEverySignal()
     {
         using var signal = new AutoResetEvent(false);
