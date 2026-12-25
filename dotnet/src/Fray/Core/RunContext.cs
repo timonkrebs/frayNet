@@ -824,7 +824,7 @@ public sealed class RunContext
     // ---------------------------------------------------------------------
 
     private readonly ConditionalWeakTable<WaitHandle, WaitHandleContext> _waitHandleManager = new();
-    private readonly Dictionary<string, (MutexContext Mutex, List<WaitHandle> Instances)> _namedMutexes = new();
+    private readonly Dictionary<string, MutexContext> _namedMutexes = new();
 
     /// <summary>The model of the handle in this execution.</summary>
     internal WaitHandleContext GetWaitHandleContext(WaitHandle waitHandle, Func<RunContext, WaitHandleContext> create) =>
@@ -843,12 +843,13 @@ public sealed class RunContext
     /// Waits for one or for all of the handles. This is no scheduling point
     /// unless the thread has to block. Returns null if it took too long.
     /// </summary>
-    internal HandleWait? WaitForHandles(IReadOnlyList<WaitHandleContext> handles, bool all, int millisecondsTimeout)
+    internal HandleWait? WaitForHandles(IReadOnlyList<WaitHandleContext> handles, bool all, int millisecondsTimeout,
+        bool ignoresInterrupts = false)
     {
         var context = CurrentThread();
         var blockedUntil = DeadlineFor(millisecondsTimeout);
         context.CheckInterrupt();
-        var wait = new HandleWait(context, handles, all);
+        var wait = new HandleWait(context, handles, all, ignoresInterrupts);
         while (!wait.TryEnd())
         {
             if (_clock.HasPassed(blockedUntil))
@@ -858,7 +859,10 @@ public sealed class RunContext
             }
             // Unlike Block, because a signal that has arrived must not get lost:
             // an interrupt that came too late stays pending.
-            context.CheckInterrupt();
+            if (!wait.IgnoresInterrupts)
+            {
+                context.CheckInterrupt();
+            }
             wait.Block();
             context.PendingOperation = new HandleWaitBlocked(wait, blockedUntil);
             context.State = FrayThreadState.Blocked;
@@ -870,7 +874,7 @@ public sealed class RunContext
             {
                 wait.Leave();
             }
-            if (!wait.HasEnded)
+            if (wait.CanBeInterrupted)
             {
                 context.CheckInterrupt();
             }
@@ -891,7 +895,8 @@ public sealed class RunContext
             // .NET 11 no longer leaves this to its platform layer and starts with the last one.
             Array.Reverse(mutexes);
         }
-        // Others may notice that it still owns them after its last operation.
+        // Others may notice that it still owns them, even if they already know that it has ended. For
+        // mutexes that it got together, by a WaitAll, Windows does not always keep this order.
         BeforeHandleOperation(mutexes);
         foreach (var mutex in mutexes)
         {
@@ -899,20 +904,20 @@ public sealed class RunContext
         }
     }
 
-    /// <summary>Whether this execution uses a mutex with this name at the moment.</summary>
-    internal bool NamedMutexExists(string name) =>
-        _namedMutexes.TryGetValue(name, out var named) &&
-        named.Instances.Any(instance => !instance.SafeWaitHandle.IsClosed);
+    /// <summary>The mutex with this name, if this execution uses one at the moment.</summary>
+    internal MutexContext? FindNamedMutex(string name) =>
+        _namedMutexes.TryGetValue(name, out var mutex) && mutex.Exists ? mutex : null;
 
     /// <summary>The model that <paramref name="instance"/> shares with all others of the same name.</summary>
-    internal MutexContext GetNamedMutex(string name, WaitHandle instance)
+    internal MutexContext GetNamedMutex(string name, bool isForCurrentUserOnly, WaitHandle instance)
     {
-        if (!NamedMutexExists(name))
+        var mutex = FindNamedMutex(name) ?? new MutexContext(instance)
         {
-            _namedMutexes[name] = (new MutexContext(instance), new List<WaitHandle>());
-        }
-        var (mutex, instances) = _namedMutexes[name];
-        instances.Add(instance);
+            IsNamed = true,
+            IsForCurrentUserOnly = isForCurrentUserOnly,
+        };
+        _namedMutexes[name] = mutex;
+        mutex.AddInstance(instance);
         return mutex;
     }
 

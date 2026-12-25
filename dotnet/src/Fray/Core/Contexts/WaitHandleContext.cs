@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Fray.Core.Operations;
 
 namespace Fray.Core.Contexts;
@@ -6,7 +7,8 @@ namespace Fray.Core.Contexts;
 /// The model of a <see cref="WaitHandle"/>. As in the operating system, the
 /// thread that makes it available also ends the waits that have become
 /// possible, in the order of their arrival. No other thread gets in between,
-/// and waiting threads do not miss an event that is reset again at once.
+/// and waiting threads do not miss an event that is reset again at once. For
+/// exceptions, see <see cref="HandleWait.TakesHandlesItself"/>.
 /// </summary>
 internal abstract class WaitHandleContext
 {
@@ -28,20 +30,45 @@ internal abstract class WaitHandleContext
     {
         while (Waits.Find(wait => wait.CanEnd) is { } wait)
         {
-            wait.End();
+            if (wait.TakesHandlesItself)
+            {
+                wait.LookAgain();
+            }
+            else
+            {
+                wait.End();
+            }
         }
     }
 }
 
 internal sealed class MutexContext : WaitHandleContext
 {
+    /// <summary>Since .NET 11, except on Windows, somebody can open a mutex as long as it is held.</summary>
+    private static readonly bool ExistsWhileHeld = Environment.Version.Major >= 11 && !OperatingSystem.IsWindows();
+
+    private readonly List<WaitHandle> _instances = new();
     private ThreadContext? _owner;
     private int _count;
-    private bool _isAbandoned;
 
     public MutexContext(WaitHandle mutex) : base(mutex, ResourceType.Lock)
     {
     }
+
+    public bool IsNamed { get; init; }
+
+    /// <summary>Only matters with a name.</summary>
+    public bool IsForCurrentUserOnly { get; init; }
+
+    /// <summary>Whether the last owner has ended without releasing the mutex, and nobody has taken it since.</summary>
+    public bool IsAbandoned { get; private set; }
+
+    /// <summary>Whether a mutex with a name still exists.</summary>
+    public bool Exists => _instances.Exists(instance => !instance.SafeWaitHandle.IsClosed) ||
+        (ExistsWhileHeld && _owner != null);
+
+    /// <summary>Everybody who opens a mutex with a name gets another object for it.</summary>
+    public void AddInstance(WaitHandle instance) => _instances.Add(instance);
 
     public bool IsHeldBy(ThreadContext thread) => _owner == thread;
 
@@ -55,8 +82,8 @@ internal sealed class MutexContext : WaitHandleContext
             thread.OwnedMutexes.Add(this);
         }
         _count++;
-        var wasAbandoned = _isAbandoned;
-        _isAbandoned = false;
+        var wasAbandoned = IsAbandoned;
+        IsAbandoned = false;
         return wasAbandoned;
     }
 
@@ -73,7 +100,7 @@ internal sealed class MutexContext : WaitHandleContext
     public void Abandon()
     {
         _count = 0;
-        _isAbandoned = true;
+        IsAbandoned = true;
         Free();
     }
 
@@ -151,19 +178,40 @@ internal sealed class SemaphoreHandleContext : WaitHandleContext
 /// <summary>A thread waits for one or for all of some handles.</summary>
 internal sealed class HandleWait
 {
+    /// <summary>
+    /// Except on Windows, .NET leaves a mutex with a name to the operating system, which does not know
+    /// interrupts. Since .NET 11, it only does so on Linux, and not with an ARM processor.
+    /// </summary>
+    private static readonly bool NamesIgnoreInterrupts = !OperatingSystem.IsWindows() &&
+        (Environment.Version.Major < 11 || (OperatingSystem.IsLinux() &&
+            RuntimeInformation.ProcessArchitecture is not (Architecture.Arm or Architecture.Arm64)));
+
     private readonly ThreadContext _thread;
     private readonly IReadOnlyList<WaitHandleContext> _handles;
     private readonly bool _all;
+    private readonly bool _isForNameOnUnix;
     private bool _isBlocked;
+    private bool _looksAgain;
 
-    public HandleWait(ThreadContext thread, IReadOnlyList<WaitHandleContext> handles, bool all)
+    public HandleWait(ThreadContext thread, IReadOnlyList<WaitHandleContext> handles, bool all, bool ignoresInterrupts)
     {
         _thread = thread;
         _handles = handles;
         _all = all;
+        _isForNameOnUnix = !OperatingSystem.IsWindows() && handles.Any(handle => handle is MutexContext { IsNamed: true });
+        IgnoresInterrupts = ignoresInterrupts || (_isForNameOnUnix && NamesIgnoreInterrupts);
     }
 
     public ResourceInfo ResourceInfo => _handles[0].ResourceInfo;
+
+    /// <summary>Whether an interrupt during the wait only ends the next one.</summary>
+    public bool IgnoresInterrupts { get; }
+
+    /// <summary>
+    /// Whether nobody hands the handles over to the thread, so that others can be faster even if they have
+    /// not waited at all. For several handles, Windows does not do so either.
+    /// </summary>
+    public bool TakesHandlesItself => _isForNameOnUnix || (_all && _handles.Count > 1 && OperatingSystem.IsWindows());
 
     public bool HasEnded { get; private set; }
 
@@ -209,9 +257,20 @@ internal sealed class HandleWait
         }
     }
 
+    /// <summary>Whether an interrupt ends the wait right now, and not only the next one.</summary>
+    public bool CanBeInterrupted => !HasEnded && !_looksAgain && !IgnoresInterrupts;
+
+    /// <summary>Lets the thread find out whether the handles are still available.</summary>
+    public void LookAgain()
+    {
+        _looksAgain = true;
+        Resume(noTimeout: true);
+    }
+
     public void Block()
     {
         _isBlocked = true;
+        _looksAgain = false;
         foreach (var handle in _handles)
         {
             handle.Waits.Add(this);

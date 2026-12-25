@@ -101,6 +101,39 @@ public static class ControlledWaitHandle
         return waitHandles.Any(waitHandle => waitHandle.SafeWaitHandle.IsClosed) ? null : models;
     }
 
+    /// <summary>The same for a wait for several handles, which not every operating system allows.</summary>
+    /// <param name="maxInApartment">How many handles a single-threaded apartment of Windows can wait for.</param>
+    private static WaitHandleContext[]? UseTogether(WaitHandle[] waitHandles, int maxInApartment)
+    {
+        if (waitHandles?.Length > maxInApartment && IsInSingleThreadedApartment)
+        {
+            return null;
+        }
+        var models = Use(waitHandles!);
+        if (models?.Length > 1 && !OperatingSystem.IsWindows() && models.Any(model => model is MutexContext { IsNamed: true }))
+        {
+            CheckInterruptBeforeRefusal();
+            throw new PlatformNotSupportedException("Wait operations on multiple wait handles including " +
+                "a named synchronization primitive are not supported on this platform.");
+        }
+        return models;
+    }
+
+    /// <summary>
+    /// If certain handles cannot be waited for together, the operating system or the platform layer of
+    /// .NET says so, and an interrupt comes first. Since .NET 11, there is no such layer.
+    /// </summary>
+    private static void CheckInterruptBeforeRefusal()
+    {
+        if (OperatingSystem.IsWindows() || Environment.Version.Major < 11)
+        {
+            FrayRuntime.CurrentThreadContext!.CheckInterrupt();
+        }
+    }
+
+    private static bool IsInSingleThreadedApartment =>
+        OperatingSystem.IsWindows() && Thread.CurrentThread.GetApartmentState() == ApartmentState.STA;
+
     // -----------------------------------------------------------------
     // WaitOne
     // -----------------------------------------------------------------
@@ -143,15 +176,25 @@ public static class ControlledWaitHandle
 
     public static bool WaitAll(WaitHandle[] waitHandles, int millisecondsTimeout)
     {
-        var isValid = waitHandles?.Distinct().Count() == waitHandles?.Length;
-        return isValid && Use(waitHandles!) is { } models
-            ? WaitForAll(models, millisecondsTimeout)
-            : WaitHandle.WaitAll(waitHandles!, millisecondsTimeout);
+        if (UseTogether(waitHandles, maxInApartment: 1) is not { } models)
+        {
+            return WaitHandle.WaitAll(waitHandles, millisecondsTimeout);
+        }
+        if (models.Distinct().Count() == models.Length)
+        {
+            return WaitForAll(models, millisecondsTimeout);
+        }
+        CheckInterruptBeforeRefusal();
+        return waitHandles.Distinct().Count() < waitHandles.Length
+            ? WaitHandle.WaitAll(waitHandles, millisecondsTimeout) // Throws.
+            // Two instances for a mutex with a name. That is what Windows has to say about it.
+            : throw new ArgumentException();
     }
 
-    private static bool WaitForAll(WaitHandleContext[] models, int millisecondsTimeout)
+    private static bool WaitForAll(WaitHandleContext[] models, int millisecondsTimeout, bool ignoresInterrupts = false)
     {
-        var wait = FrayRuntime.ControlledContext()!.WaitForHandles(models, all: true, millisecondsTimeout);
+        var wait = FrayRuntime.ControlledContext()!.WaitForHandles(models, all: true, millisecondsTimeout,
+            ignoresInterrupts);
         return wait is { TookAbandonedMutex: true } ? throw new AbandonedMutexException() : wait != null;
     }
 
@@ -172,7 +215,7 @@ public static class ControlledWaitHandle
 
     public static int WaitAny(WaitHandle[] waitHandles, int millisecondsTimeout)
     {
-        if (Use(waitHandles) is not { } models)
+        if (UseTogether(waitHandles, maxInApartment: MaxWaitHandles - 1) is not { } models)
         {
             return WaitHandle.WaitAny(waitHandles, millisecondsTimeout);
         }
@@ -199,7 +242,9 @@ public static class ControlledWaitHandle
     public static bool SignalAndWait(WaitHandle toSignal, WaitHandle toWaitOn, int millisecondsTimeout,
         bool exitContext)
     {
-        if (millisecondsTimeout < Timeout.Infinite || Use(toSignal, toWaitOn) is not [var signaled, var awaited])
+        // Only .NET 11 allows this in every kind of apartment.
+        if (millisecondsTimeout < Timeout.Infinite || (Environment.Version.Major < 11 && IsInSingleThreadedApartment) ||
+            Use(toSignal, toWaitOn) is not [var signaled, var awaited])
         {
             return WaitHandle.SignalAndWait(toSignal, toWaitOn, millisecondsTimeout, exitContext);
         }
@@ -210,9 +255,14 @@ public static class ControlledWaitHandle
             case MutexContext mutex when mutex.IsHeldBy(thread):
                 mutex.Release();
                 break;
-            case MutexContext:
-                // Throws: nobody owns the real mutex.
-                return WaitHandle.SignalAndWait(toSignal, toWaitOn, millisecondsTimeout, exitContext);
+            case MutexContext { IsAbandoned: true } when OperatingSystem.IsWindows():
+                // Windows returns the same as if this was the mutex to wait for.
+                throw new AbandonedMutexException();
+            case MutexContext mutex:
+                using (var free = ControlledMutex.CreateFree(mutex))
+                {
+                    return WaitHandle.SignalAndWait(free, toWaitOn, millisecondsTimeout, exitContext);
+                }
             case EventHandleContext eventHandle:
                 eventHandle.Set();
                 break;
@@ -220,6 +270,8 @@ public static class ControlledWaitHandle
                 throw new InvalidOperationException(
                     "The WaitHandle cannot be signaled because it would exceed its maximum count.");
         }
-        return WaitForAll(new[] { awaited }, millisecondsTimeout);
+        // Since .NET 11, Windows signals and waits in one go, and nothing else can end that.
+        return WaitForAll(new[] { awaited }, millisecondsTimeout,
+            ignoresInterrupts: Environment.Version.Major >= 11 && OperatingSystem.IsWindows());
     }
 }

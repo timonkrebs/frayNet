@@ -298,7 +298,9 @@ scheduling points around memory accesses:
 - `Mutex`, `AutoResetEvent`, `ManualResetEvent`, `EventWaitHandle` and `Semaphore`
   become model operations as well, together with `WaitAny`, `WaitAll` and
   `SignalAndWait`. A mutex with a name is shared within the test, but not with
-  other processes. Events and semaphores with a name are not supported
+  other processes. Who can open it, whether it can be part of a `WaitAll` and what
+  becomes of it if its owner ends without releasing it depends on the operating system
+  and the version, exactly as in .NET. Events and semaphores with a name are not supported
 - `CountdownEvent`, `Barrier` and `ReaderWriterLockSlim` become model operations, too.
   That includes what hardly ever happens in reality: if more threads use a barrier than
   it has participants, for example, one of them can fail

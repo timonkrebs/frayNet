@@ -433,8 +433,13 @@ internal sealed class HandleWaitBlocked : BlockedOperation
     public HandleWaitBlocked(HandleWait wait, long blockedUntil) : base(wait.ResourceInfo, blockedUntil) =>
         _wait = wait;
 
-    public override void Unblock(ThreadContext thread, InterruptionType type) =>
-        _wait.Resume(noTimeout: type != InterruptionType.Timeout);
+    public override void Unblock(ThreadContext thread, InterruptionType type)
+    {
+        if (type != InterruptionType.Interrupt || _wait.CanBeInterrupted)
+        {
+            _wait.Resume(noTimeout: type != InterruptionType.Timeout);
+        }
+    }
 }
 
 /// <summary>Blocked in <see cref="RunContext.WaitUntil"/>.</summary>

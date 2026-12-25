@@ -27,7 +27,16 @@ public class WaitHandleTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("NamedMutexExcludesOthers")]
 #if NET10_0_OR_GREATER
     [InlineData("NamedMutexesHaveAScope")]
+    [InlineData("APrefixDecidesAboutTheSession")]
 #endif
+    [InlineData("NotEveryNameIsValid")]
+    [InlineData("AHeldMutexMayOutliveItsInstances")]
+    [InlineData("WhoeverReleasesAnAbandonedMutexDoesNotOwnIt")]
+    [InlineData("NamedMutexesMayHaveToBeAlone")]
+    [InlineData("EverybodyGetsANamedMutex")]
+    [InlineData("AnInterruptMayHaveToWait")]
+    [InlineData("WhoeverWaitsForAllMayHaveToWaitLonger")]
+    [InlineData("ApartmentsLimitTheWaits")]
     [InlineData("AutoResetEventsPassTheTurn")]
     [InlineData("EventsKeepTheirState")]
     [InlineData("ManualResetEventLetsEverybodyPass")]
@@ -66,9 +75,37 @@ public class WaitHandleTests : IClassFixture<RewrittenAssemblyFixture>
         Assert.Equal(waitsForSignal, result.ErrorReport!.Contains("false alarm"));
     }
 
+    [Fact]
+    public void FindsThatADeadThreadMayOwnAMutex() =>
+        Assert.Contains("It has not been abandoned yet.", Explore(Target("AssumesThatADeadThreadOwnsNothing")).BugFound?.Message);
+
+    [Fact]
+    public void JoinMayWaitForTheMutexes()
+    {
+        var target = Target("AssumesThatJoinWaitsForTheMutex");
+        var message = Explore(target, SchedulerKind.Pct).BugFound?.Message;
+        if (Environment.Version.Major >= 11 && !OperatingSystem.IsWindows())
+        {
+            Assert.Null(message);
+            WithoutFray.Run(target);
+        }
+        else
+        {
+            Assert.Contains("It has not been abandoned yet.", message);
+        }
+    }
+
+    [Fact]
+    public void OnlyWindowsHandsNamedMutexesOver()
+    {
+        var result = Explore(Target("AssumesThatNamedMutexesAreFair"));
+        Assert.Equal(OperatingSystem.IsWindows() ? null : "The other one still waits.", result.BugFound?.Message);
+    }
+
     [Theory]
     [InlineData("AssumesThatAPollSucceeds", "Somebody else has it.")]
     [InlineData("AssumesThatTheOwnerHasEnded", "The owner still has it.")]
+    [InlineData("AssumesThatTheOwnerIsDead", "The owner is still alive.")]
     [InlineData("SemaphoreOfTwoAsMutex", "Lost update")]
     [InlineData("SignalComesLate", "There was a signal, but no item.")]
     public void FindsRaces(string method, string message) =>
