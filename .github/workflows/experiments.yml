@@ -115,6 +115,81 @@ jobs:
       - name: Read files
         shell: bash
         run: experiments/files.sh 8 10 11
+  # Systems and processors that the CI does not cover.
+  platforms:
+    if: contains(github.event.head_commit.message, 'the platforms experiment')
+    name: platforms (${{ matrix.os }}, ${{ matrix.architecture || 'native' }}, ${{ matrix.configuration }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-11-arm, windows-2022, ubuntu-24.04-arm, macos-15-intel]
+        configuration: [Debug, Release]
+        include:
+          - {os: windows-latest, architecture: x86, configuration: Debug}
+          - {os: windows-latest, architecture: x86, configuration: Release}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v6
+        with:
+          architecture: ${{ matrix.architecture }}
+          dotnet-version: |
+            8.0.x
+            10.0.x
+            11.0.x
+      - run: dotnet --info
+      - name: Test
+        working-directory: dotnet
+        shell: bash
+        run: dotnet test --configuration ${{ matrix.configuration }} --nologo --blame-hang-timeout 10m --blame-hang-dump-type none
+      - name: Follow the README
+        if: always() && matrix.configuration == 'Release'
+        shell: bash
+        run: dotnet/tests/readme.sh net10.0
+  # The same comparisons as for all experiments, on those systems.
+  platforms-compare:
+    if: contains(github.event.head_commit.message, 'the platforms experiment')
+    name: compare (${{ matrix.os }}, ${{ matrix.architecture || 'native' }}, .NET ${{ matrix.version }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-11-arm, macos-15-intel]
+        version: [8, 10, 11]
+        include:
+          - {os: windows-latest, architecture: x86, version: 8}
+          - {os: windows-latest, architecture: x86, version: 10}
+          - {os: windows-latest, architecture: x86, version: 11}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v6
+        with:
+          architecture: ${{ matrix.architecture }}
+          dotnet-version: |
+            8.0.x
+            10.0.x
+            11.0.x
+      - name: Compare
+        shell: bash
+        run: |
+          seed=$((GITHUB_RUN_NUMBER * 100000 + ${{ matrix.version }} * 1000))
+          experiments/handles.sh 60 $seed ${{ matrix.version }} || failed=1
+          experiments/run.sh 15 $((seed + 100)) ${{ matrix.version }} || failed=1
+          exit ${failed:-0}
+      - name: Send a signal and an interrupt
+        if: always()
+        shell: bash
+        run: experiments/order.sh 100 ${{ matrix.version }}
+      - name: Interrupt and cancel
+        if: always()
+        shell: bash
+        run: experiments/signals.sh 10 ${{ matrix.version }}
+      - name: Read files
+        if: always()
+        shell: bash
+        run: experiments/files.sh ${{ matrix.version }}
   # Failures that are found on one system are replayed on the others.
   record:
     if: contains(github.event.head_commit.message, 'all experiments')
