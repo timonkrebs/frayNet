@@ -179,6 +179,59 @@ public static class CallbackTargets
         Expect(dictionary.Count == 1, "Added twice.");
     }
 
+    /// <summary>
+    /// Like that of WPF, it takes part whenever .NET lets its thread wait. That is also the case where Fray does it.
+    /// </summary>
+    private sealed class WaitingContext : SynchronizationContext
+    {
+        private readonly List<int> _waits = new();
+
+        public WaitingContext() => SetWaitNotificationRequired();
+
+        public override int Wait(IntPtr[] waitHandles, bool waitAll, int millisecondsTimeout)
+        {
+            lock (_waits)
+            {
+                _waits.Add(waitHandles.Length);
+            }
+            return base.Wait(waitHandles, waitAll, millisecondsTimeout);
+        }
+
+        public static Action Around(Action action) => () =>
+        {
+            SetSynchronizationContext(new WaitingContext());
+            action();
+        };
+    }
+
+    public static void WaitsWithAContext()
+    {
+        var gate = new object();
+        var sum = 0;
+        Both(WaitingContext.Around(() =>
+        {
+            for (var i = 1; i <= 3; i++)
+            {
+                var item = Task.Run(() => i);
+                lock (gate)
+                {
+                    sum += item.Result;
+                }
+            }
+            using var ready = new AutoResetEvent(false);
+            new Thread(() => ready.Set()).Start();
+            ready.WaitOne();
+        }));
+        Expect(sum == 12, $"The sum is {sum}.");
+    }
+
+    public static void CountsWithAContext()
+    {
+        var count = 0;
+        Both(WaitingContext.Around(() => count++));
+        Expect(count == 2, $"Lost update: {count}");
+    }
+
     private sealed class Guarded
     {
         private readonly object _gate;

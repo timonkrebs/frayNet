@@ -171,6 +171,10 @@ public static class AssemblyRewriter
                 {
                     Guard(method, typeof(CallbackHooks), module, redirections);
                 }
+                else if (IsWaitOfContext(method))
+                {
+                    Guard(method, typeof(WaitHooks), module, redirections);
+                }
             }
         }
         assembly.CustomAttributes.Add(new CustomAttribute(
@@ -179,6 +183,11 @@ public static class AssemblyRewriter
         module.Mvid = RewrittenId(module.Mvid, redirections.Id, instrumentMemory);
         return (redirected, instrumented);
     }
+
+    /// <summary>Whether the method overrides <see cref="SynchronizationContext.Wait"/>.</summary>
+    private static bool IsWaitOfContext(MethodDefinition method) =>
+        method is { Name: nameof(SynchronizationContext.Wait), IsVirtual: true, IsReuseSlot: true, Parameters.Count: 3 } &&
+        method.Parameters[0].ParameterType.FullName == typeof(IntPtr[]).FullName;
 
     /// <summary>
     /// Fray recognizes a place in the code by the stack trace. That would change as
