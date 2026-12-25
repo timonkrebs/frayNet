@@ -125,8 +125,24 @@ public static class ControlledBlockingCollection
         return TryAddToAny(runContext, collections, () =>
         {
             var usable = waits ? WithoutDisposed(collections) : collections;
-            waits = true;
-            while (FindRoom(usable, cancellationToken) is { } index)
+            if (!waits && !collections.Any(IsDisposed) &&
+                collections.All(collection => !collection.IsAddingCompleted && collection.BoundedCapacity >= 0))
+            {
+                // Now that .NET has checked all of them, it asks each one how to wait for room. That fails if somebody
+                // has disposed of it by then.
+                BeforeOperation(runContext, collections);
+                if (collections.Any(IsDisposed))
+                {
+                    throw new ObjectDisposedException(typeof(SemaphoreSlim).FullName);
+                }
+                waits = true;
+            }
+            if (waits)
+            {
+                // From now on, .NET prefers this to everything else.
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+            while (FindRoom(usable) is { } index)
             {
                 // .NET only adds the item now. Others may already have used the room, or completed the collection.
                 BeforeOperation(runContext, collections);
@@ -134,6 +150,7 @@ public static class ControlledBlockingCollection
                 {
                     return Array.IndexOf(collections, usable[index]);
                 }
+                cancellationToken.ThrowIfCancellationRequested();
             }
             // If one of the others is completed, that is what matters.
             var decisive = usable.Any(IsAddingCompleted) ? usable : collections;
@@ -143,25 +160,19 @@ public static class ControlledBlockingCollection
     }
 
     /// <summary>
-    /// Returns the index of the collection that gets the next item. Null if there is no room, or if .NET rejects the item.
+    /// Returns the index of the collection that gets the next item. Null if there is no room, or if .NET rejects
+    /// the item.
     /// </summary>
-    private static int? FindRoom<T>(BlockingCollection<T>[] collections, CancellationToken cancellationToken)
+    private static int? FindRoom<T>(BlockingCollection<T>[] collections)
     {
-        try
-        {
-            if (cancellationToken.IsCancellationRequested || collections.Any(collection => collection.IsAddingCompleted))
-            {
-                return null;
-            }
-            var index = Array.FindIndex(collections, collection => collection.BoundedCapacity < 0);
-            index = index >= 0 ? index
-                : Array.FindIndex(collections, collection => collection.Count < collection.BoundedCapacity);
-            return index >= 0 ? index : null;
-        }
-        catch (ObjectDisposedException)
+        if (collections.Any(collection => IsDisposed(collection) || collection.IsAddingCompleted))
         {
             return null;
         }
+        var index = Array.FindIndex(collections, collection => collection.BoundedCapacity < 0);
+        index = index >= 0 ? index
+            : Array.FindIndex(collections, collection => collection.Count < collection.BoundedCapacity);
+        return index >= 0 ? index : null;
     }
 
     /// <param name="add">Returns the index of the collection that has got the item, or -1.</param>
@@ -288,23 +299,53 @@ public static class ControlledBlockingCollection
             return BlockingCollection<T>.TryTakeFromAny(collections, out item, millisecondsTimeout, cancellationToken);
         }
         var blockedUntil = runContext.DeadlineFor(millisecondsTimeout);
-        BeforeOperation(runContext, collections);
+        runContext.BeforeObjectOperation(collections[0], MemoryOpType.MemoryWrite);
         var waits = false;
         return TryTakeFromAny(runContext, collections, () =>
         {
+            var usable = WithoutDisposed(collections);
             if (waits)
             {
-                // Now .NET prefers this to an item.
+                // Now .NET prefers this to everything else.
                 cancellationToken.ThrowIfCancellationRequested();
-                if (Array.Find(WithoutDisposed(collections), collection => collection.Count > 0) is { } found &&
-                    found.TryTake(out var first))
-                {
-                    return (Array.IndexOf(collections, found), first);
-                }
             }
-            waits = true;
-            var index = BlockingCollection<T>.TryTakeFromAny(collections, out var taken, 0, cancellationToken);
-            return (index, taken);
+            else if (usable.Length < collections.Length ||
+                (Environment.Version.Major >= 11 && cancellationToken.IsCancellationRequested))
+            {
+                // Throws, because .NET checks this first.
+                return (BlockingCollection<T>.TryTakeFromAny(collections, out var none, 0, cancellationToken), none);
+            }
+            else
+            {
+                waits = true;
+                // .NET looks at one after the other. Meanwhile, an earlier one can get an item.
+                for (var i = 0; i < collections.Length; i++)
+                {
+                    if (i > 0)
+                    {
+                        runContext.BeforeObjectOperation(collections[i], MemoryOpType.MemoryWrite);
+                    }
+                    if (collections[i].TryTake(out var first))
+                    {
+                        return (i, first);
+                    }
+                }
+                ThrowIfDisposed(collections);
+            }
+            while (Array.Find(usable, collection => collection.Count > 0) is { } found)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                // .NET only takes the item now. Others may be faster.
+                runContext.BeforeObjectOperation(found, MemoryOpType.MemoryWrite);
+                if (found.TryTake(out var next))
+                {
+                    return (Array.IndexOf(collections, found), next);
+                }
+                ThrowIfDisposed(collections);
+                usable = collections;
+            }
+            ThrowIfDisposed(collections);
+            return (-1, default);
         }, out item, blockedUntil, cancellationToken);
     }
 
@@ -345,9 +386,13 @@ public static class ControlledBlockingCollection
     // Several collections
     // -----------------------------------------------------------------
 
-    /// <summary>.NET rejects the others at once.</summary>
+    /// <summary>
+    /// .NET rejects the others at once. It waits for a handle of each collection and one more, but not for more than
+    /// 64 handles, or 63 in a single-threaded apartment.
+    /// </summary>
     private static bool AreValid<T>(BlockingCollection<T>[] collections) =>
-        collections is { Length: > 0 } && Array.IndexOf(collections, null) < 0;
+        collections is { Length: > 0 } && Array.IndexOf(collections, null) < 0 &&
+        collections.Length <= (ControlledWaitHandle.IsInSingleThreadedApartment ? 62 : 63);
 
     /// <summary>
     /// Nobody may dispose of a collection while others use it. But once a thread waits for several of
@@ -369,16 +414,19 @@ public static class ControlledBlockingCollection
         }
     }
 
-    private static bool IsAddingCompleted<T>(BlockingCollection<T> collection) =>
-        !IsDisposed(collection) && collection.IsAddingCompleted;
-
-    private static void BeforeOperation<T>(RunContext runContext, BlockingCollection<T>[] collections)
+    private static void ThrowIfDisposed<T>(BlockingCollection<T>[] collections)
     {
         foreach (var collection in collections)
         {
-            runContext.BeforeObjectOperation(collection, MemoryOpType.MemoryWrite);
+            _ = collection.IsCompleted;
         }
     }
+
+    private static bool IsAddingCompleted<T>(BlockingCollection<T> collection) =>
+        !IsDisposed(collection) && collection.IsAddingCompleted;
+
+    private static void BeforeOperation<T>(RunContext runContext, BlockingCollection<T>[] collections) =>
+        runContext.BeforeObjectOperation(collections[0], MemoryOpType.MemoryWrite, collections[1..]);
 
     // -----------------------------------------------------------------
     // State

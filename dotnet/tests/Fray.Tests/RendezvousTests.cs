@@ -15,8 +15,8 @@ public class RendezvousTests : IClassFixture<RewrittenAssemblyFixture>
     private T Target<T>(string method) where T : Delegate =>
         _fixture.Assembly.GetType("Fray.TargetCode.RendezvousTargets")!.GetMethod(method)!.CreateDelegate<T>();
 
-    private static FrayResult Explore(Action target) =>
-        FrayTestRunner.Run(target, new FrayConfiguration { Iterations = 300, Seed = 42 });
+    private static FrayResult Explore(Action target, int iterations = 300, SchedulerKind scheduler = SchedulerKind.Random) =>
+        FrayTestRunner.Run(target, new FrayConfiguration { Iterations = iterations, Seed = 42, Scheduler = scheduler });
 
     [Theory]
     [InlineData("WaitsForEverySignal")]
@@ -32,6 +32,7 @@ public class RendezvousTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("ItIsTooLateToGiveUpDuringTheAction")]
     [InlineData("ABarrierRejectsWhatDotNetRejects")]
     [InlineData("NobodyWaitsForADisposedBarrier")]
+    [InlineData("DisposesOfTheBarrierInTheLastPhase")]
     public void BehavesLikeInDotNet(string method)
     {
         var result = Explore(Target(method));
@@ -64,8 +65,11 @@ public class RendezvousTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("DisposesTheCountdownDuringAReset", "It has failed, and yet it has changed the count.")]
     [InlineData("OneThreadTooMany", "exceeded the total number of registered participants")]
     [InlineData("CountsSomebodyWhoGivesUp", "Somebody has arrived.")]
+    [InlineData("DisposesOfTheBarrierBeforeAThreadWaits", "Its signal is still there.")]
+    [InlineData("LeavesBeforeAPhaseFails", "The postPhaseAction failed with an exception.")]
+    [InlineData("LooksAtThePhaseAfterTheAction", "The next phase has not begun yet.")]
     public void FindsRaces(string method, string failure) =>
-        Assert.Contains(failure, Explore(Target(method)).BugFound?.Message);
+        Assert.Contains(failure, Explore(Target(method), iterations: 2_000).BugFound?.Message);
 
     [Fact]
     public void AnyThreadCanSendTheLastSignal()
@@ -92,11 +96,30 @@ public class RendezvousTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("StartsAgainTooEarly", true)]
     [InlineData("ASignalDuringTheResetIsLost", true)]
     [InlineData("OneThreadLeavesEarly", false)]
+    [InlineData("DisposesOfTheBarrierAtTheEndOfAPhase", false)]
     public void FindsDeadlocks(string method, bool waitsForSignal)
     {
-        var result = Explore(Target(method));
+        var result = Explore(Target(method), iterations: 2_000);
         Assert.IsType<DeadlockException>(result.BugFound);
         // A participant can only be another thread of the test, a signal can come from anywhere.
         Assert.Equal(waitsForSignal, result.ErrorReport!.Contains("false alarm"));
     }
+
+    /// <summary>It can be too late, too late to wait, or just in time. And nobody may wake it.</summary>
+    [Fact]
+    public void SomebodyDisposesOfTheBarrierDuringTheAction()
+    {
+        var target = Target<Func<string>>("DisposesOfTheBarrierDuringTheAction");
+        var results = new SortedSet<string>(StringComparer.Ordinal);
+        var result = FrayTestRunner.Run(() => results.Add(target()),
+            new FrayConfiguration { Iterations = 1_000, Seed = 42, ExploreMode = true });
+        Assert.IsType<DeadlockException>(result.BugFound);
+        Assert.Equal(new[] { "System.Threading.Barrier: 1", "System.Threading.ManualResetEventSlim: 2", "added: 2" }, results);
+    }
+
+    /// <summary>For that, it has to be slower than another one for many steps.</summary>
+    [Fact]
+    public void AThreadCanMissTheEndOfAPhase() =>
+        Assert.IsType<DeadlockException>(
+            Explore(Target("AddsAParticipantDuringTheAction"), iterations: 2_000, SchedulerKind.Pos).BugFound);
 }

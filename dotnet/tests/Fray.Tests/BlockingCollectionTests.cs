@@ -45,7 +45,10 @@ public class BlockingCollectionTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("SomebodyUsesOneAndCompletesTheOther", "ArgumentException", "InvalidOperationException", "added to 0", "added to 1")]
     [InlineData("SomebodyDisposesOfOneAndMakesRoomInTheOther", "ObjectDisposedException", "added to 1")]
     [InlineData("SomebodyDisposesOfOneAndCompletesTheOther", "ArgumentException", "ObjectDisposedException")]
+    [InlineData("SomebodyDisposesOfTheCollection",
+        "System.Collections.Concurrent.BlockingCollection", "System.Threading.SemaphoreSlim", "added", "collections")]
     [InlineData("SomebodyAddsAnItemAndCancels", "canceled", "took 1")]
+    [InlineData("SomebodyUsesOneAfterTheOther", "took 1", "took 2")]
     [InlineData("SomebodyDisposesOfOneAndUsesTheOther", "ObjectDisposedException", "took 1")]
     public void FindsEveryResult(string method, params string[] expected)
     {
@@ -56,6 +59,17 @@ public class BlockingCollectionTests : IClassFixture<RewrittenAssemblyFixture>
         Assert.Equal(expected, results);
 
         WithoutFray.Run(() => Assert.Contains(target(), results));
+    }
+
+    [Fact]
+    public void ACancellationComesFirst()
+    {
+        var target = Target<Action<int>>("ACancellationComesFirst");
+        // This is longer than what may overtake a running thread.
+        var result = Explore(() => target(1_000));
+        Assert.True(result.BugFound == null, result.ErrorReport);
+
+        WithoutFray.Run(target);
     }
 
     [Fact]

@@ -24,6 +24,9 @@ public static class ControlledBarrier
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_actionCallerID")]
     private static extern ref int ActionThread(Barrier barrier);
 
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_postPhaseAction")]
+    private static extern ref Action<Barrier>? PostPhaseAction(Barrier barrier);
+
     /// <summary>What the last post-phase action has thrown.</summary>
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_exception")]
     private static extern ref Exception? ActionFailure(Barrier barrier);
@@ -31,17 +34,36 @@ public static class ControlledBarrier
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_disposed")]
     private static extern ref bool IsDisposed(Barrier barrier);
 
-    public static Barrier Create(int participantCount) => Create(participantCount, null);
+    private sealed class Model
+    {
+        /// <summary>
+        /// Somebody has disposed of the barrier when a phase was just about to end. The last participant gets an
+        /// exception instead of waking the others, and these wait forever.
+        /// </summary>
+        public bool IsStuck;
+    }
 
     /// <summary>
     /// For a moment, all participants of a phase have arrived, but the next one has not
     /// begun yet. A thread that signals then fails: there are more threads than participants.
     /// </summary>
+    private static readonly Action<Barrier> LetOthersRun = barrier =>
+        FrayRuntime.ControlledContext()?.BeforeObjectOperation(barrier, MemoryOpType.MemoryWrite);
+
+    public static Barrier Create(int participantCount) => Create(participantCount, null);
+
     public static Barrier Create(int participantCount, Action<Barrier>? postPhaseAction) =>
-        new(participantCount, barrier =>
+        new(participantCount, postPhaseAction == null ? LetOthersRun : barrier =>
         {
-            FrayRuntime.ControlledContext()?.BeforeObjectOperation(barrier, MemoryOpType.MemoryWrite);
-            postPhaseAction?.Invoke(barrier);
+            LetOthersRun(barrier);
+            try
+            {
+                postPhaseAction(barrier);
+            }
+            finally
+            {
+                LetOthersRun(barrier);
+            }
         });
 
     // -----------------------------------------------------------------
@@ -77,60 +99,100 @@ public static class ControlledBarrier
             return true;
         }
         var phase = barrier.CurrentPhaseNumber;
-        bool HasEnded() => barrier.CurrentPhaseNumber != phase;
-        // .NET looks for the first time after 100 ms whether somebody has disposed of the barrier.
-        var noticesDisposal = millisecondsTimeout is Timeout.Infinite or > 100;
+        bool HasEnded() => EndedPhases(runContext, barrier) > phase;
         Interlocked.Add(ref Participants(barrier), OneArrival);
-        if (millisecondsTimeout == 0)
+        // .NET looks whether somebody has disposed of the barrier before the thread waits, and again after 100 ms.
+        var looksAgain = millisecondsTimeout is Timeout.Infinite or > 100;
+        if (!looksAgain)
         {
-            // The others can notice that it has arrived, although it gives up at once.
+            // The others can notice that it has arrived, although it soon gives up.
             runContext.BeforeObjectOperation(barrier, MemoryOpType.MemoryWrite);
         }
+        var looksForDisposal = true;
         OperationCanceledException? cancellation = null;
-        var hasEnded = false;
+        var isOver = false;
         try
         {
-            hasEnded = runContext.WaitUntil(barrier, ResourceType.Barrier,
-                () => HasEnded() || (noticesDisposal && IsDisposed(barrier)), blockedUntil, cancellationToken);
+            isOver = runContext.WaitUntil(barrier, ResourceType.Barrier, () =>
+            {
+                var isDisposed = looksForDisposal && IsDisposed(barrier);
+                looksForDisposal = looksAgain;
+                return HasEnded() || isDisposed;
+            }, blockedUntil, cancellationToken);
         }
         catch (OperationCanceledException e)
         {
             cancellation = e;
         }
-        if (!hasEnded)
+        if (barrier.CurrentPhaseNumber == phase)
         {
+            if (isOver)
+            {
+                throw new ObjectDisposedException(typeof(ManualResetEventSlim).FullName);
+            }
             if (ActionThread(barrier) == 0)
             {
                 // The others have to wait for it again.
                 Interlocked.Add(ref Participants(barrier), -OneArrival);
                 return cancellation == null ? false : throw cancellation;
             }
+        }
+        // If the barrier is stuck, .NET can still get away with it by looking for the disposal at the right moment.
+        if (!HasEnded() && !(isOver && runContext.Randomness.NextInt() % 2 == 0))
+        {
             // All of them have arrived, so that it is too late to give up.
             runContext.WaitUntil(barrier, ResourceType.Barrier, HasEnded);
         }
-        if (!HasEnded())
-        {
-            throw new ObjectDisposedException(typeof(ManualResetEventSlim).FullName);
-        }
-        return ActionFailure(barrier) is { } failure ? throw new BarrierPostPhaseException(failure) : true;
+        ThrowIfActionFailed(barrier);
+        return true;
     }
 
-    /// <summary>Calls a method of the real barrier that may end the phase. The post-phase action runs in there.</summary>
+    /// <summary>
+    /// Calls a method of the real barrier that may end the phase. The post-phase action runs in there.
+    /// </summary>
+    /// <returns>What the method returns. True if the action has failed, but a later one has succeeded.</returns>
     private static bool Update(RunContext runContext, Barrier barrier, Func<bool> update)
     {
         var phase = barrier.CurrentPhaseNumber;
+        var result = true;
         try
         {
-            return update();
+            result = update();
         }
-        finally
+        catch (BarrierPostPhaseException)
         {
-            if (barrier.CurrentPhaseNumber != phase)
+            // See below.
+        }
+        catch (ObjectDisposedException) when (barrier.CurrentPhaseNumber != phase)
+        {
+            runContext.StateOf(barrier, () => new Model()).IsStuck = true;
+            throw;
+        }
+        if (barrier.CurrentPhaseNumber != phase)
+        {
+            runContext.Wake(barrier);
+            if (PostPhaseAction(barrier) != LetOthersRun)
             {
-                runContext.Wake(barrier);
+                // Only now, .NET looks whether the action has failed. If others have already ended the next phase, it
+                // is the action of that one.
+                runContext.BeforeObjectOperation(barrier, MemoryOpType.MemoryRead);
+                ThrowIfActionFailed(barrier);
             }
         }
+        return result;
     }
+
+    private static void ThrowIfActionFailed(Barrier barrier)
+    {
+        if (ActionFailure(barrier) is { } failure)
+        {
+            throw new BarrierPostPhaseException(failure);
+        }
+    }
+
+    /// <summary>How many phases have ended, as far as the threads know that wait for it.</summary>
+    private static long EndedPhases(RunContext runContext, Barrier barrier) =>
+        barrier.CurrentPhaseNumber - (runContext.StateOf(barrier, () => new Model()).IsStuck ? 1 : 0);
 
     // -----------------------------------------------------------------
     // Participants
@@ -149,7 +211,7 @@ public static class ControlledBarrier
         }
         runContext.BeforeObjectOperation(barrier, MemoryOpType.MemoryWrite);
         var actionThread = ActionThread(barrier);
-        if (actionThread == 0 || actionThread == Environment.CurrentManagedThreadId ||
+        if (actionThread == 0 || actionThread == Environment.CurrentManagedThreadId || IsDisposed(barrier) ||
             participantCount <= 0 || participantCount > MaxParticipants - barrier.ParticipantCount)
         {
             // Either it does not have to wait, or .NET rejects it.
@@ -158,7 +220,13 @@ public static class ControlledBarrier
         // They participate from the next phase on. .NET waits until that has begun.
         Interlocked.Add(ref Participants(barrier), participantCount);
         var phase = barrier.CurrentPhaseNumber;
-        runContext.WaitUntil(barrier, ResourceType.Barrier, () => barrier.CurrentPhaseNumber != phase);
+        runContext.BeforeObjectOperation(barrier, MemoryOpType.MemoryRead);
+        if (IsDisposed(barrier))
+        {
+            throw new ObjectDisposedException(typeof(ManualResetEventSlim).FullName);
+        }
+        // .NET uses two events in turn, and the end of the next phase resets this one. Whoever is too slow misses it.
+        runContext.WaitUntil(barrier, ResourceType.Barrier, () => (EndedPhases(runContext, barrier) - phase) % 2 != 0);
         return phase + 1;
     }
 

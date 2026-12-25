@@ -131,7 +131,7 @@ public static class ControlledWaitHandle
         }
     }
 
-    private static bool IsInSingleThreadedApartment =>
+    internal static bool IsInSingleThreadedApartment =>
         OperatingSystem.IsWindows() && Thread.CurrentThread.GetApartmentState() == ApartmentState.STA;
 
     // -----------------------------------------------------------------

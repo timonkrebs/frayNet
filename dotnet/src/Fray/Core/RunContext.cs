@@ -456,12 +456,12 @@ public sealed class RunContext
 
     /// <summary>
     /// A scheduling point: the current thread is about to look at or to change
-    /// an object that threads wait for.
+    /// an object that threads wait for, or several of them in a single step.
     /// </summary>
-    internal void BeforeObjectOperation(object obj, MemoryOpType type)
+    internal void BeforeObjectOperation(object obj, MemoryOpType type, params object[] others)
     {
         var context = CurrentThread();
-        context.PendingOperation = new ObjectOperation(obj, type);
+        context.PendingOperation = new ObjectOperation(obj, type, others);
         context.State = FrayThreadState.Runnable;
         ScheduleNextOperation(true);
     }

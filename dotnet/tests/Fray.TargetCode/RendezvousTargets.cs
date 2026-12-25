@@ -498,21 +498,200 @@ public static class RendezvousTargets
             barrier.Dispose();
         }
 
-        // Whoever waits only for a moment does not notice it.
+        // Whoever already waits, but only for a moment, does not notice it.
         var brief = new Barrier(2);
+        var waiting = new Thread(() => Expect(!brief.SignalAndWait(50), "There is nobody else."));
+        waiting.Start();
+        while ((waiting.ThreadState & (ThreadState.WaitSleepJoin | ThreadState.Stopped)) == 0)
+        {
+            Thread.Yield();
+        }
+        brief.Dispose();
+        waiting.Join();
+        Expect(brief.ParticipantsRemaining == 2, "Its signal is still there.");
+    }
+
+    /// <summary>Only those who take part in the last phase have to pay for it.</summary>
+    public static void DisposesOfTheBarrierInTheLastPhase()
+    {
+        using var actionRuns = new ManualResetEventSlim();
+        using var isDisposed = new ManualResetEventSlim();
+        var barrier = new Barrier(2, b =>
+        {
+            if (b.CurrentPhaseNumber == 1)
+            {
+                actionRuns.Set();
+                isDisposed.Wait();
+            }
+        });
+        Run(
+            // It may hear of the end of its phase only after the last one.
+            barrier.SignalAndWait,
+            () =>
+            {
+                barrier.SignalAndWait();
+                barrier.RemoveParticipant();
+                Throws<ObjectDisposedException>(barrier.SignalAndWait);
+            },
+            () =>
+            {
+                actionRuns.Wait();
+                barrier.Dispose();
+                Throws<ObjectDisposedException>(() => barrier.AddParticipant());
+                Expect(barrier is { ParticipantCount: 1, CurrentPhaseNumber: 1 }, "It has joined nevertheless.");
+                isDisposed.Set();
+            });
+        Expect(barrier.CurrentPhaseNumber == 2, "Wrong phase.");
+    }
+
+    /// <summary>A bug: a thread that comes too late to wait has arrived nevertheless.</summary>
+    public static void DisposesOfTheBarrierBeforeAThreadWaits()
+    {
+        var barrier = new Barrier(2);
         Run(
             () =>
             {
                 try
                 {
-                    Expect(!brief.SignalAndWait(50), "There is nobody else.");
+                    barrier.SignalAndWait(0);
                 }
-                catch (ObjectDisposedException e) when (e.ObjectName == typeof(Barrier).FullName)
+                catch (ObjectDisposedException)
                 {
-                    // It was too late to begin.
                 }
             },
-            brief.Dispose);
+            barrier.Dispose);
+        Expect(barrier.ParticipantsRemaining == 2, "Its signal is still there.");
+    }
+
+    /// <summary>A bug: this can hit the very end of a phase, and then nobody wakes the thread that waits for it.</summary>
+    public static void DisposesOfTheBarrierAtTheEndOfAPhase()
+    {
+        using var everybodyIsThere = new ManualResetEventSlim();
+        var barrier = new Barrier(2, _ => everybodyIsThere.Set());
+
+        void Work()
+        {
+            try
+            {
+                barrier.SignalAndWait();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+
+        Run(
+            Work,
+            Work,
+            () =>
+            {
+                everybodyIsThere.Wait();
+                barrier.Dispose();
+            });
+    }
+
+    /// <summary>
+    /// A bug, too. Returns what happens to somebody who wants to add a participant, unless that never ends.
+    /// </summary>
+    public static string DisposesOfTheBarrierDuringTheAction()
+    {
+        using var actionRuns = new ManualResetEventSlim();
+        var barrier = new Barrier(1, _ => actionRuns.Set());
+        var result = "added";
+        Run(
+            () =>
+            {
+                try
+                {
+                    barrier.SignalAndWait();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+            },
+            () =>
+            {
+                actionRuns.Wait();
+                try
+                {
+                    barrier.AddParticipant();
+                }
+                catch (ObjectDisposedException e)
+                {
+                    result = e.ObjectName;
+                }
+            },
+            () =>
+            {
+                actionRuns.Wait();
+                barrier.Dispose();
+            });
+        return $"{result}: {barrier.ParticipantCount}";
+    }
+
+    /// <summary>
+    /// A bug: a thread that adds a participant during the action waits for the end of the phase. It misses that if the
+    /// next phase ends right afterwards.
+    /// </summary>
+    public static void AddsAParticipantDuringTheAction()
+    {
+        using var actionRuns = new ManualResetEventSlim();
+        using var barrier = new Barrier(1, b =>
+        {
+            actionRuns.Set();
+            while (b.CurrentPhaseNumber == 0 && b.ParticipantCount == 1)
+            {
+                Thread.Yield();
+            }
+        });
+        Run(
+            () =>
+            {
+                barrier.SignalAndWait();
+                // It does not wait for the new one.
+                barrier.RemoveParticipant();
+                barrier.SignalAndWait();
+            },
+            () =>
+            {
+                actionRuns.Wait();
+                barrier.AddParticipant();
+            });
+    }
+
+    /// <summary>A bug: the thread that leaves can end the first phase, and then hear of the failure of the second one.</summary>
+    public static void LeavesBeforeAPhaseFails()
+    {
+        using var barrier = new Barrier(2, b =>
+        {
+            if (b.CurrentPhaseNumber == 1)
+            {
+                throw new FormatException("Wrong.");
+            }
+        });
+        Run(
+            barrier.RemoveParticipant,
+            () =>
+            {
+                barrier.SignalAndWait();
+                Throws<BarrierPostPhaseException>(barrier.SignalAndWait);
+            });
+    }
+
+    /// <summary>A bug: the phase ends a moment later than its action.</summary>
+    public static void LooksAtThePhaseAfterTheAction()
+    {
+        var hasEnded = false;
+        using var barrier = new Barrier(1, _ => hasEnded = true);
+        Run(
+            barrier.SignalAndWait,
+            () =>
+            {
+                if (hasEnded)
+                {
+                    Expect(barrier.CurrentPhaseNumber == 1, "The next phase has not begun yet.");
+                }
+            });
     }
 
     /// <summary>A bug: there are more threads than participants. They hardly ever get in each other's way.</summary>
