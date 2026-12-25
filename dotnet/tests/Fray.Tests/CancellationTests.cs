@@ -10,8 +10,10 @@ public class CancellationTests : IClassFixture<RewrittenAssemblyFixture>
 
     public CancellationTests(RewrittenAssemblyFixture fixture) => _fixture = fixture;
 
-    private Action Target(string method) =>
-        _fixture.Assembly.GetType("Fray.TargetCode.CancellationTargets")!.GetMethod(method)!.CreateDelegate<Action>();
+    private Action Target(string method) => Target<Action>(method);
+
+    private TDelegate Target<TDelegate>(string method) where TDelegate : Delegate =>
+        _fixture.Assembly.GetType("Fray.TargetCode.CancellationTargets")!.GetMethod(method)!.CreateDelegate<TDelegate>();
 
     private static FrayResult Explore(Action target) =>
         FrayTestRunner.Run(target, new FrayConfiguration { Iterations = 300, Seed = 42 });
@@ -35,7 +37,6 @@ public class CancellationTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("RejectsWhatDotNetRejects")]
     [InlineData("LoopsEndOnceCanceled")]
     [InlineData("LoopsEndInTime")]
-    [InlineData("WaitsEndOnceCanceled")]
     [InlineData("WaitsWithATokenCanSucceed")]
     [InlineData("WaitsWithATokenCanTimeOut")]
     [InlineData("WaitsWithACanceledToken")]
@@ -51,6 +52,17 @@ public class CancellationTests : IClassFixture<RewrittenAssemblyFixture>
         Assert.Equal(0, result.AbortedIterations);
 
         WithoutFray.Run(Target(method));
+    }
+
+    [Fact]
+    public void WaitsEndOnceCanceled()
+    {
+        var target = Target<Action<Action<Thread>>>("WaitsEndOnceCanceled");
+        var result = Explore(() => target(_ => { }));
+        Assert.True(result.BugFound == null, result.ErrorReport);
+        Assert.Equal(0, result.AbortedIterations);
+
+        WithoutFray.Run(target);
     }
 
     [Theory]

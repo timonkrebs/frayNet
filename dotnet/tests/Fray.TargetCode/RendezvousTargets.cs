@@ -55,22 +55,24 @@ public static class RendezvousTargets
 
         countdown.Reset();
         Expect(countdown is { IsSet: false, CurrentCount: 2 }, "It was not reset.");
-        var isWaiting = new ManualResetEventSlim();
-        Run(
-            () =>
-            {
-                var e = Throws<OperationCanceledException>(() =>
-                {
-                    isWaiting.Set();
-                    countdown.Wait(source.Token);
-                });
-                Expect(e.CancellationToken == source.Token, "Wrong token.");
-            },
-            () =>
-            {
-                isWaiting.Wait();
-                source.Cancel();
-            });
+    }
+
+    /// <param name="beforeCancel">Gets the thread that waits.</param>
+    public static void TheWaitForACountdownEndsOnceCanceled(Action<Thread> beforeCancel)
+    {
+        using var countdown = new CountdownEvent(1);
+        using var source = new CancellationTokenSource();
+        var waiting = Thread.CurrentThread;
+        var canceler = new Thread(() =>
+        {
+            beforeCancel(waiting);
+            source.Cancel();
+        });
+        canceler.Start();
+        var e = Throws<OperationCanceledException>(() => countdown.Wait(source.Token));
+        Expect(e.CancellationToken == source.Token, "Wrong token.");
+        Expect(countdown is { IsSet: false, CurrentCount: 1 }, "It has changed the count.");
+        canceler.Join();
     }
 
     public static void CountsLikeInDotNet()

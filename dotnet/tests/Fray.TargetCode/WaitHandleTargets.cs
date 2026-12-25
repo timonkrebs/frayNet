@@ -951,11 +951,12 @@ public static class WaitHandleTargets
     public static void AnInterruptDoesNotLoseTheSignal()
     {
         using var signal = new AutoResetEvent(false);
+        using var never = new ManualResetEvent(false);
         var hasSignal = false;
         var thread = new Thread(() => Throws<ThreadInterruptedException>(() =>
         {
             hasSignal = signal.WaitOne();
-            Thread.Sleep(Timeout.Infinite);
+            never.WaitOne(); // On Windows, Thread.Sleep of .NET 11.0.1 can miss an interrupt.
         }));
         thread.Start();
         signal.Set();

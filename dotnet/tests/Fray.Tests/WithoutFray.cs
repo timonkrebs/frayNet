@@ -13,11 +13,43 @@ internal static class WithoutFray
         Exception? exception = null;
         var thread = new Thread(() => exception = Record.Exception(target)) { IsBackground = true };
         thread.Start();
-        // There is no watchdog here, and .NET 11.0.1 itself rarely misses that a token is canceled.
+        // There is no watchdog here.
         Assert.True(thread.Join(TimeSpan.FromMinutes(2)), "It did not finish outside of Fray.");
         if (exception != null)
         {
             ExceptionDispatchInfo.Throw(exception);
         }
     }
+
+    /// <summary>
+    /// For code that depends on whether a thread waits. Nobody can tell for sure that it does, so the
+    /// code gets a time in milliseconds after which it assumes that. If it fails, it can try again with
+    /// more patience.
+    /// </summary>
+    public static void Run(Action<int> target)
+    {
+        for (var patience = 20; ; patience *= 10)
+        {
+            try
+            {
+                Run(() => target(patience));
+                return;
+            }
+            catch (Exception) when (patience < 1_000)
+            {
+            }
+        }
+    }
+
+    /// <summary>
+    /// The code gets a method that returns once a thread waits. If a token is canceled right before,
+    /// .NET 11.0.1 can miss it: an event, and whatever is built on it, like a task or a countdown, then
+    /// keeps on waiting.
+    /// </summary>
+    public static void Run(Action<Action<Thread>> target) => Run(patience => target(thread =>
+    {
+        SpinWait.SpinUntil(() => thread.ThreadState.HasFlag(ThreadState.WaitSleepJoin));
+        // Before it really waits, it may already have slept for a moment.
+        Thread.Sleep(patience);
+    }));
 }

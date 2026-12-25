@@ -220,7 +220,7 @@ public static class TimerTargets
             Task.Delay(Soon, clock).Wait();
             Throws<TimeoutException>(() => never.WaitAsync(Soon, clock).GetAwaiter().GetResult());
             using var source = new CancellationTokenSource(Soon, clock);
-            Throws<OperationCanceledException>(() => never.Wait(source.Token));
+            Throws<TaskCanceledException>(() => never.WaitAsync(source.Token).GetAwaiter().GetResult());
         }
     }
 
