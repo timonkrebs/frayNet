@@ -375,13 +375,12 @@ public sealed class RunContext
     /// </summary>
     internal void Interrupt(Thread thread)
     {
+        // The thread may still get further before.
+        BeforeObjectOperation(thread, MemoryOpType.MemoryWrite);
         if (FindThread(thread) is { } target)
         {
             target.InterruptSignaled = true;
-            if (target.State != FrayThreadState.Running && target.PendingOperation is BlockedOperation blocked)
-            {
-                blocked.Unblock(target, InterruptionType.Interrupt);
-            }
+            target.WaitWasInterrupted |= InterruptEndsWait(target);
         }
         else if (thread.ThreadState.HasFlag(ThreadState.Unstarted))
         {
@@ -485,7 +484,8 @@ public sealed class RunContext
     /// the thread has to block.
     /// </summary>
     internal bool WaitUntil(object resource, ResourceType type, Func<bool> attempt,
-        long blockedUntil = BlockedOperation.NotTimed, CancellationToken cancellationToken = default)
+        long blockedUntil = BlockedOperation.NotTimed, CancellationToken cancellationToken = default,
+        Interrupts interrupts = Interrupts.All)
     {
         if (attempt())
         {
@@ -502,7 +502,7 @@ public sealed class RunContext
                 {
                     return Polled(false);
                 }
-                Block(context, new WaitBlocked(resource, type, blockedUntil), canInterrupt: true);
+                Block(context, new WaitBlocked(resource, type, blockedUntil, interrupts), interrupts);
             }
             while (!attempt());
             return true;
@@ -511,6 +511,28 @@ public sealed class RunContext
         {
             registration.Unregister();
         }
+    }
+
+    /// <summary>
+    /// Whatever comes first ends the wait. That is the interrupt as well if the thread could go on, but has
+    /// not done so yet, because it is not punctual, or because it may not have noticed the signal.
+    /// </summary>
+    private bool InterruptEndsWait(ThreadContext thread)
+    {
+        if (thread.PendingOperation is BlockedOperation blocked)
+        {
+            blocked.Unblock(thread, InterruptionType.Interrupt);
+            if (thread.PendingOperation != blocked)
+            {
+                return true;
+            }
+        }
+        return thread.Wait is { } wait &&
+            (_clock.Now <= wait.UnsureUntil ||
+                (wait.BlockedUntil != BlockedOperation.NotTimed && thread.WakesAt >= wait.BlockedUntil)) &&
+            // It cannot go on before the interrupt if somebody else has the lock that it needs, but then,
+            // it may still be so slow that it only looks once it has got the lock.
+            (thread.State != FrayThreadState.Blocked || Randomness.NextInt() % 2 == 0);
     }
 
     /// <summary>Lets the threads that wait for the resource try again.</summary>
@@ -539,18 +561,37 @@ public sealed class RunContext
     /// Parks the current thread until something wakes it. An interrupt only takes
     /// effect here: a thread that does not have to block keeps it for later.
     /// </summary>
-    private void Block(ThreadContext context, BlockedOperation operation, bool canInterrupt)
+    private void Block(ThreadContext context, BlockedOperation operation, Interrupts interrupts)
     {
-        if (canInterrupt)
+        if (interrupts == Interrupts.All)
         {
             context.CheckInterrupt();
         }
         context.PendingOperation = operation;
         context.State = FrayThreadState.Blocked;
-        ScheduleNextOperation(true);
-        if (canInterrupt)
+        Park(context, interrupts switch
         {
-            context.CheckInterrupt();
+            Interrupts.None => null,
+            Interrupts.DuringTheWait => new InterruptibleWait(operation.BlockedUntil, InterruptibleWait.Never),
+            // Only right at the start: the thread has just decided to wait, but looks for interrupts first.
+            _ when operation.ResourceInfo.Type is ResourceType.Lock or ResourceType.ReaderWriterLock =>
+                new InterruptibleWait(operation.BlockedUntil, _clock.Now + _clock.ToleranceMs),
+            _ => new InterruptibleWait(operation.BlockedUntil, InterruptibleWait.Always),
+        });
+        context.CheckWait();
+    }
+
+    /// <param name="wait">Null if no interrupt can end it.</param>
+    private void Park(ThreadContext context, InterruptibleWait? wait)
+    {
+        context.Wait = wait;
+        try
+        {
+            ScheduleNextOperation(true);
+        }
+        finally
+        {
+            context.Wait = null;
         }
     }
 
@@ -712,7 +753,7 @@ public sealed class RunContext
         // and the scheduler picked it again.
         try
         {
-            ScheduleNextOperation(true);
+            Park(context, canInterrupt ? new InterruptibleWait(blockedUntil, InterruptibleWait.Always) : null);
         }
         catch (TargetTerminateException)
         {
@@ -739,7 +780,7 @@ public sealed class RunContext
         }
         if (canInterrupt)
         {
-            context.CheckInterrupt();
+            context.CheckWait();
         }
         return Polled((pendingOperation as ThreadResumeOperation)?.NoTimeout ?? true);
     }
@@ -764,7 +805,7 @@ public sealed class RunContext
             {
                 return Polled(false);
             }
-            Block(context, new LockBlocked(blockedUntil, lockContext), canInterrupt);
+            Block(context, new LockBlocked(blockedUntil, lockContext), canInterrupt ? Interrupts.All : Interrupts.None);
         }
     }
 
@@ -858,8 +899,6 @@ public sealed class RunContext
                 Polled(false);
                 return null;
             }
-            // Unlike Block, because a signal that has arrived must not get lost:
-            // an interrupt that came too late stays pending.
             if (!wait.IgnoresInterrupts)
             {
                 context.CheckInterrupt();
@@ -869,16 +908,14 @@ public sealed class RunContext
             context.State = FrayThreadState.Blocked;
             try
             {
-                ScheduleNextOperation(true);
+                Park(context, wait.IgnoresInterrupts ? null : new InterruptibleWait(blockedUntil,
+                    wait.CollectsHandles ? InterruptibleWait.Always : InterruptibleWait.Never));
             }
             finally
             {
                 wait.Leave();
             }
-            if (wait.CanBeInterrupted)
-            {
-                context.CheckInterrupt();
-            }
+            context.CheckWait();
         }
         return wait;
     }

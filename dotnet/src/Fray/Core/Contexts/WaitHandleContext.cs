@@ -191,7 +191,6 @@ internal sealed class HandleWait
     private readonly bool _all;
     private readonly bool _isForNameOnUnix;
     private bool _isBlocked;
-    private bool _looksAgain;
 
     public HandleWait(ThreadContext thread, IReadOnlyList<WaitHandleContext> handles, bool all, bool ignoresInterrupts)
     {
@@ -208,10 +207,16 @@ internal sealed class HandleWait
     public bool IgnoresInterrupts { get; }
 
     /// <summary>
-    /// Whether nobody hands the handles over to the thread, so that others can be faster even if they have
-    /// not waited at all. For several handles, Windows does not do so either.
+    /// Whether the thread itself has to find out that it can have all the handles, as on Windows. Until
+    /// then, an interrupt can end the wait.
     /// </summary>
-    public bool TakesHandlesItself => _isForNameOnUnix || (_all && _handles.Count > 1 && OperatingSystem.IsWindows());
+    public bool CollectsHandles => _all && _handles.Count > 1 && OperatingSystem.IsWindows();
+
+    /// <summary>
+    /// Whether nobody hands the handles over to the thread, so that others can be faster even if they have
+    /// not waited at all.
+    /// </summary>
+    public bool TakesHandlesItself => _isForNameOnUnix || CollectsHandles;
 
     public bool HasEnded { get; private set; }
 
@@ -257,20 +262,12 @@ internal sealed class HandleWait
         }
     }
 
-    /// <summary>Whether an interrupt ends the wait right now, and not only the next one.</summary>
-    public bool CanBeInterrupted => !HasEnded && !_looksAgain && !IgnoresInterrupts;
-
     /// <summary>Lets the thread find out whether the handles are still available.</summary>
-    public void LookAgain()
-    {
-        _looksAgain = true;
-        Resume(noTimeout: true);
-    }
+    public void LookAgain() => Resume(noTimeout: true);
 
     public void Block()
     {
         _isBlocked = true;
-        _looksAgain = false;
         foreach (var handle in _handles)
         {
             handle.Waits.Add(this);

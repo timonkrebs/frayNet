@@ -562,13 +562,21 @@ racing operations are identified by their call sites, and
 event/pair states the exploration reached — useful for judging whether more
 iterations still find new behavior.
 
-Two deliberate semantic differences from the JVM implementation follow .NET.
+Three deliberate semantic differences from the JVM implementation follow .NET.
 Monitor acquisition (`Monitor.Enter`, the C# `lock` statement,
 `FrayMonitor.Enter`) is modeled as *interruptible*, because .NET's
 `Monitor.Enter` responds to `Thread.Interrupt` — unlike Java's `synchronized`.
-And a thread that holds only the read lock of a `FrayReaderWriterLock` gets a
-`LockRecursionException` when it asks for the write lock, as with
-`ReaderWriterLockSlim`.
+An interrupt that comes after the signal or the timeout usually ends the next wait, not
+this one. But as in .NET, the thread can still notice it first, and Fray tries both: as
+long as the thread has only just decided to wait, with everything that is based on
+`Monitor.Wait` (such as `SemaphoreSlim` or `Task.Wait`, where the thread needs a lock to
+go on), and with `WaitHandle.WaitAll` on Windows. And a thread that holds only the read
+lock of a `FrayReaderWriterLock` gets a `LockRecursionException` when it asks for the
+write lock, as with `ReaderWriterLockSlim`.
+
+Where versions of .NET differ, Fray does what the version does that runs the tests.
+Since .NET 11, for example, an interrupt no longer ends a `Thread.Join`, except on
+Windows.
 
 The suite checks both directions: seeded explorations *find*
 known bugs (lost updates, ABBA deadlocks, lost wakeups, `if`-instead-of-

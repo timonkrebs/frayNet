@@ -443,6 +443,32 @@ public class SemanticsTests
         Assert.True(result.BugFound == null, result.ErrorReport);
     }
 
+    /// <summary>It comes when an earlier wait has already ended.</summary>
+    [Fact]
+    public void InterruptDoesNotEndTheWaitForAnUninterruptibleLock()
+    {
+        var result = FrayTestRunner.Run(() =>
+        {
+            var mutex = new FrayLock();
+            mutex.Lock();
+            FrayThread t = null!;
+            t = new FrayThread(() =>
+            {
+                FrayThread.Sleep(1);
+                t.Interrupt();
+                mutex.Lock();
+                mutex.Unlock();
+                Assert.Throws<ThreadInterruptedException>(() => FrayThread.Sleep(1));
+            });
+            t.Start();
+            FrayThread.Sleep(5_000);
+            mutex.Unlock();
+            t.Join();
+        }, new FrayConfiguration { Iterations = 20, Seed = 42 });
+
+        Assert.True(result.BugFound == null, result.ErrorReport);
+    }
+
     [Fact]
     public void InterruptBeforeTheStartStaysPending()
     {
