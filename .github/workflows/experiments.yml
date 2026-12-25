@@ -170,6 +170,28 @@ jobs:
         run: |
           dotnet build experiments/AbandonTogether -c Release --nologo -v q -clp:ErrorsOnly
           for v in 8 10 11; do dotnet experiments/AbandonTogether/bin/Release/net$v.0/AbandonTogether.dll 3000; done
+  # A long comparison of programs whose threads run against each other as they like.
+  free:
+    if: contains(github.event.head_commit.message, 'the free experiment')
+    name: free (${{ matrix.os }}, .NET ${{ matrix.version }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm, ubuntu-24.04-arm, macos-latest]
+        version: [8, 10, 11]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+            11.0.x
+      - name: Compare
+        shell: bash
+        run: experiments/free.sh 1500 $((GITHUB_RUN_NUMBER * 100000 + ${{ matrix.version }} * 1000)) ${{ matrix.version }}
   # Systems and processors that the CI does not cover.
   platforms:
     if: contains(github.event.head_commit.message, 'the platforms experiment')

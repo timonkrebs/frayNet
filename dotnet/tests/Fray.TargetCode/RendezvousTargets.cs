@@ -241,12 +241,12 @@ public static class RendezvousTargets
         using var countdown = new CountdownEvent(1);
         countdown.Signal();
         Run(
-            countdown.Reset,
+            () => countdown.Reset(2),
             () =>
             {
-                if (countdown.CurrentCount == 1)
+                if (countdown.InitialCount == 2)
                 {
-                    Expect(!countdown.Wait(0), "It did not wait for the signal.");
+                    Expect(!countdown.Wait(0), "It did not wait for the signals.");
                 }
             });
     }
