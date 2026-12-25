@@ -12,7 +12,8 @@ for v in "$@"; do
   T=Debugger/Target/bin/Release/net$v.0/Debug.Target.dll; D=$O/report.$v.$RANDOM; dotnet $T record $D
   try "only a breakpoint" "hit " 0 "" 1 0 60000
   try "a long stop" "holding" 1 "" 1 4000 3000
-  try "properties" "needs all threads" 12 Plain,Balance,Later,Entries 1 0 60000
+  for i in 1 2 3; do try "properties" "needs all threads" 12 Plain,Balance,Later,Entries 1 0 60000; done
   try "properties while all threads may run" "hit 1, .* = 10" 2 Plain,Balance 2 0 60000
+  for i in 1 2 3; do try "time to the first property" "= " 3 Pause 1 0 60000; echo "  $(grep -oE "= [0-9]+" $O/log.txt | tr -d '= ' | tr '\n' ' ')µs"; done
 done
 exit $failed

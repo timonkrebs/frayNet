@@ -248,6 +248,11 @@ public sealed class RewriterFileTests : IDisposable
             Assert.Throws<RewriteException>(() => Rewrite(text, text)).Message);
         Assert.Equal("not an assembly", File.ReadAllText(text));
 
+        var half = CopyTarget();
+        File.WriteAllBytes(half, File.ReadAllBytes(half)[..100_000]);
+        Assert.Contains("not a valid .NET assembly",
+            Assert.Throws<RewriteException>(() => Rewrite(half, half)).Message);
+
         Assert.Contains("does not exist",
             Assert.Throws<RewriteException>(() => Rewrite(Path.Combine(_directory, "no.dll"), text)).Message);
 
@@ -271,6 +276,7 @@ public sealed class RewriterFileTests : IDisposable
     [InlineData(".NETCoreApp,Version=v3.1", ".NET Core 3.1", ".runtimeconfig.json")]
     [InlineData(".NETCoreApp,Version=v7.0", ".NET 7.0", ".runtimeconfig.json")]
     [InlineData(".NETCoreApp,Version=v7.0", null, ".deps.json")] // This is also a library.
+    [InlineData(".NETCoreApp,Version=v8.0", null, ".runtimeconfig.json")]
     [InlineData(".NETCoreApp,Version=v10.0", null, ".runtimeconfig.json")]
     public void RefusesTestsForOldVersionsOfDotNet(string framework, string? refused, params string[] neighbors)
     {

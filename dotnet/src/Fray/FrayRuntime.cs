@@ -16,7 +16,7 @@ namespace Fray;
 public static class FrayRuntime
 {
     /// <summary>No debugger can stop a program and call a property of it in less time.</summary>
-    private static readonly TimeSpan ShortestStop = TimeSpan.FromMilliseconds(1);
+    private static readonly TimeSpan ShortestStop = TimeSpan.FromMicroseconds(100);
 
     private static volatile RunContext? _activeContext;
 

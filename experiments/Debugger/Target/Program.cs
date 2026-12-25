@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Reflection;
 using Fray;
 
 public sealed class Account
@@ -11,6 +12,16 @@ public sealed class Account
     public int Entries => _log.Count;
     public async Task<int> LaterAsync() { await Task.Yield(); return _balance; }
     public int Later => LaterAsync().Result;
+    /// <summary>How many microseconds ago Fray saw the last operation. Reading it is none.</summary>
+    public int Pause
+    {
+        get
+        {
+            var now = Stopwatch.GetTimestamp();
+            var last = typeof(FrayRuntime).GetField("_lastOperation", BindingFlags.NonPublic | BindingFlags.Static).GetValue(null);
+            return (int)Stopwatch.GetElapsedTime((long)last, now).TotalMicroseconds;
+        }
+    }
     public void Withdraw(int amount)
     {
         var enough = Balance >= amount;

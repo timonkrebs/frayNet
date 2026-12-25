@@ -12,22 +12,26 @@ on:
 
 jobs:
   test:
-    name: test (${{ matrix.os }}, ${{ matrix.configurations }})
+    name: test (${{ matrix.os }}${{ matrix.architecture && format(', {0}', matrix.architecture) }}, ${{ matrix.configurations }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
-        configurations: [Debug, Release]
         include:
+          - {os: ubuntu-latest, configurations: Debug}
+          - {os: ubuntu-latest, configurations: Release}
+          - {os: windows-latest, configurations: Debug}
+          - {os: windows-latest, configurations: Release}
+          - {os: windows-latest, configurations: Release, architecture: x86}
+          - {os: windows-11-arm, configurations: Release}
           # There are few runners with macOS, so one of them does everything.
-          - os: macos-latest
-            configurations: Debug Release
+          - {os: macos-latest, configurations: Debug Release}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v6
         with:
+          architecture: ${{ matrix.architecture }}
           # The newest SDK builds everything; the tests run on each version.
           dotnet-version: |
             8.0.x
