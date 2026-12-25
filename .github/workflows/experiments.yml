@@ -118,23 +118,19 @@ jobs:
   # Which mutex becomes free first when a thread ends that has got several of them by one WaitAll?
   mutexes:
     if: contains(github.event.head_commit.message, 'the mutexes experiment')
-    name: mutexes (${{ matrix.os }}, ${{ matrix.architecture || 'native' }}, .NET ${{ matrix.version }})
-    runs-on: ${{ matrix.os }}
+    name: mutexes (${{ matrix.platform }}, .NET ${{ matrix.version }})
+    runs-on: ${{ matrix.platform == 'x86' && 'windows-latest' || matrix.platform }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, windows-11-arm]
+        platform: [windows-latest, windows-11-arm, x86]
         version: [8, 10, 11]
-        include:
-          - {os: windows-latest, architecture: x86, version: 8}
-          - {os: windows-latest, architecture: x86, version: 10}
-          - {os: windows-latest, architecture: x86, version: 11}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v6
         with:
-          architecture: ${{ matrix.architecture }}
+          architecture: ${{ matrix.platform == 'x86' && 'x86' || '' }}
           dotnet-version: |
             8.0.x
             10.0.x
