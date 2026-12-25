@@ -1238,15 +1238,19 @@ public static class UnsafeObjectTargets
             "through an enumerator" => () =>
             {
                 var text = new StringBuilder();
-                Share(text.GetChunks().GetEnumerator());
-                text.Append('a');
+                for (var i = 0; i < 2; i++)
+                {
+                    Share(text.GetChunks().GetEnumerator());
+                }
             },
             "through a part of its buffer" => () =>
             {
                 var stream = new MemoryStream();
-                stream.TryGetBuffer(out var buffer);
-                Share(buffer);
-                stream.WriteByte(1);
+                for (var i = 0; i < 2; i++)
+                {
+                    stream.TryGetBuffer(out var buffer);
+                    Share(buffer);
+                }
             },
             "to an async stream" => () =>
             {
