@@ -1,0 +1,6 @@
+<Project>
+  <PropertyGroup>
+    <FrayDir>$(MSBuildThisFileDirectory)../dotnet</FrayDir>
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+</Project>
