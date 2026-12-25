@@ -27,7 +27,6 @@ internal interface IPendingValueTask
 internal sealed class PendingValueTask<TResult> : IPendingValueTask, IValueTaskSource<TResult>, IValueTaskSource
 {
     private readonly Task _task;
-    private readonly Task? _foreignTask;
     private bool _isAwaited;
     private bool _isUsed;
 
@@ -38,26 +37,14 @@ internal sealed class PendingValueTask<TResult> : IPendingValueTask, IValueTaskS
         Type = type;
     }
 
-    /// <param name="foreignTask">Its original is what .NET would return to somebody who wants a task instead.</param>
-    public PendingValueTask(ForeignTasks.ForeignTask foreignTask) : this(foreignTask.StandIn, ResourceType.Task)
-    {
-        _foreignTask = foreignTask.Original;
-        // Libraries usually have a ManualResetValueTaskSourceCore in their sources, too.
-        Completer = Completer.Source;
-    }
-
     public ResourceType Type { get; }
 
     public Completer Completer { get; init; }
 
     public bool MayRunAtOnce { get; init; } = true;
 
-    /// <summary>Has to be called before the test looks at the value task or awaits it.</summary>
-    public void OnUse() => ControlledTask.Controlled(_foreignTask);
-
     public Task StartAwaiting()
     {
-        OnUse();
         ThrowIfUsed();
         if (_isAwaited)
         {
@@ -65,17 +52,6 @@ internal sealed class PendingValueTask<TResult> : IPendingValueTask, IValueTaskS
         }
         _isAwaited = true;
         return _task;
-    }
-
-    /// <summary>Null if .NET has to create a task that completes later than this.</summary>
-    public Task? AsTask()
-    {
-        if (_foreignTask != null)
-        {
-            StartAwaiting();
-            _isUsed = true;
-        }
-        return _foreignTask;
     }
 
     private void ThrowIfUsed()

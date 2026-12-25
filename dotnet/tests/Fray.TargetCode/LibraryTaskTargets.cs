@@ -586,7 +586,17 @@ public static class LibraryTaskTargets
     }
 
     /// <param name="start">Nobody knows how long this takes.</param>
-    public static void AssumesThatItIsFast(Func<Task> start) => Expect(start().IsCompleted, "It has taken longer.");
+    public static void AssumesHowLongItTakes(Func<Task> start, bool isFast) =>
+        Expect(start().IsCompleted == isFast, isFast ? "It has taken longer." : "It is already over.");
+
+    /// <param name="currentTask">Whatever the library is doing.</param>
+    public static void NothingStartsAgain(Func<Task> currentTask)
+    {
+        var isOver = currentTask().IsCompleted;
+        Expect(currentTask().IsCompleted || !isOver, "It was over a moment ago.");
+        currentTask().Wait();
+        Expect(currentTask().IsCompleted, "Somebody has waited for it.");
+    }
 
     /// <param name="start">It can end while another thread is in the middle of something.</param>
     public static void WorksInTheMeantime(Func<Task> start)
@@ -857,6 +867,178 @@ public static class LibraryTaskTargets
         Expect(sum == 2, "An answer is missing.");
     }
 
+    /// <summary>A library can decide about a result as late as somebody asks for it.</summary>
+    public static void NoLetterGetsLost()
+    {
+        foreach (var open in new Func<ValueTask<int>, int>[]
+        {
+            letters => letters.Result,
+            letters => letters.GetAwaiter().GetResult(),
+            letters => letters.ConfigureAwait(false).GetAwaiter().GetResult(),
+            letters => letters.Preserve().Result,
+            letters => letters.AsTask().Result,
+            letters => Task.WhenAll(letters.AsTask()).Result[0],
+            letters => Task.Run(async () => await letters).Result,
+        })
+        {
+            var mailbox = new Mailbox();
+            var letters = mailbox.WaitForLettersAsync();
+            mailbox.AddLater(delayMs: 0);
+            while (!letters.IsCompleted)
+            {
+                Thread.Yield();
+            }
+            mailbox.Add();
+            Expect(open(letters) == 2, "Both were there before anybody looked.");
+        }
+    }
+
+    /// <summary>These sources let nobody go on on the thread that completes them. But it sees that it has done so.</summary>
+    public static void SeesAtOnceThatALetterHasArrived()
+    {
+        var mailbox = new Mailbox();
+        var letters = mailbox.WaitForLettersAsync();
+        Expect(!letters.IsCompleted, "Nobody has written anything yet.");
+        mailbox.Add();
+        Expect(letters.IsCompletedSuccessfully && letters.Result == 1, "The letter is in the mailbox.");
+
+        var inbox = new Inbox();
+        var letter = inbox.TakeAsync();
+        Expect(!letter.IsCompleted, "Nobody has written anything yet.");
+        inbox.Add(5);
+        Expect(letter.IsCompletedSuccessfully && letter.Result == 5, "The letter is in the inbox.");
+    }
+
+    /// <summary>Whatever Fray does to notice the letter, the thread that waits for it does not see any of that.</summary>
+    public static void WaitingForALetterHasNoSideEffects()
+    {
+        void Wait(bool isFlowSuppressed, SynchronizationContext? context)
+        {
+            var letters = new Mailbox().WaitForLettersAsync();
+            Expect(!letters.IsCompleted, "Nobody has written anything yet.");
+            Expect(ExecutionContext.IsFlowSuppressed() == isFlowSuppressed, "The context goes elsewhere.");
+            Expect(SynchronizationContext.Current == context, "The context is another one.");
+        }
+        Wait(isFlowSuppressed: false, context: null);
+        var context = new SynchronizationContext();
+        SynchronizationContext.SetSynchronizationContext(context);
+        using (ExecutionContext.SuppressFlow())
+        {
+            Wait(isFlowSuppressed: true, context);
+        }
+        Wait(isFlowSuppressed: false, context);
+        SynchronizationContext.SetSynchronizationContext(null);
+    }
+
+    /// <param name="failBefore">An async iterator of a library that does not wait for anything.</param>
+    /// <param name="failAfter">This one returns an item before it fails.</param>
+    public static void SeesAtOnceThatALibraryFails(Func<IAsyncEnumerable<int>> failBefore, Func<IAsyncEnumerable<int>> failAfter)
+    {
+        var next = failBefore().GetAsyncEnumerator().MoveNextAsync();
+        Expect(next.IsFaulted, "It has failed before it returned.");
+        Throws<FormatException>(() => next.GetAwaiter().GetResult());
+
+        var items = failAfter().GetAsyncEnumerator();
+        Expect(items.MoveNextAsync().Result, "There is an item.");
+        var end = items.DisposeAsync();
+        Expect(end.IsFaulted, "It has failed before it returned.");
+        Throws<FormatException>(() => end.GetAwaiter().GetResult());
+    }
+
+    public static void OpensLettersElsewhere()
+    {
+        var gate = new object();
+        async Task Open<T>(ValueTask<T> letters)
+        {
+            await letters;
+            Expect(!Monitor.IsEntered(gate), "Somebody else goes on here.");
+        }
+        var mailbox = new Mailbox();
+        var inbox = new Inbox();
+        var opened = Task.WhenAll(Open(mailbox.WaitForLettersAsync()), Open(inbox.TakeAsync()));
+        lock (gate)
+        {
+            mailbox.Add();
+            inbox.Add(5);
+        }
+        opened.Wait();
+    }
+
+    /// <summary>A value task may only be awaited once, and this is a way to do it.</summary>
+    public static void ALetterIsOnlyForOne()
+    {
+        var mailbox = new Mailbox();
+        var letters = mailbox.WaitForLettersAsync();
+        var first = letters.AsTask();
+        Throws<InvalidOperationException>(() => letters.AsTask());
+        mailbox.Add();
+        Expect(first.Result == 1, "The first one still gets it.");
+    }
+
+    /// <summary>The library always returns a value task that somebody may have to wait for.</summary>
+    public static void AssumesHowLongALetterTakes(bool isFast)
+    {
+        var mailbox = new Mailbox();
+        mailbox.Add();
+        var letters = mailbox.WaitForLettersAsync();
+        Expect(letters.IsCompleted == isFast, isFast ? "It has taken longer." : "It is already over.");
+    }
+
+    public static void AssumesHowManyLettersAreThere(int count)
+    {
+        var mailbox = new Mailbox();
+        async Task<int> Open() => await mailbox.WaitForLettersAsync();
+        var letters = Open();
+        mailbox.Add();
+        Thread.Yield();
+        mailbox.Add();
+        Expect(letters.Result == count, $"There are {letters.Result} letters.");
+    }
+
+    private static bool CanOpen(ValueTask<int> letters)
+    {
+        try
+        {
+            return letters.Result > 0;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    /// <param name="pause">Takes some time that Fray does not know about.</param>
+    public static void AssumesWhetherALetterIsThere(bool isThere, bool triesToOpenIt, int delayMs, Action pause)
+    {
+        var mailbox = new Mailbox();
+        var letters = mailbox.WaitForLettersAsync();
+        mailbox.AddLater(delayMs);
+        pause();
+        Thread.Yield();
+        Expect((triesToOpenIt ? CanOpen(letters) : letters.IsCompleted) == isThere,
+            isThere ? "There is no letter." : "There is a letter.");
+    }
+
+    /// <summary>An async iterator only remembers a result until it has something else to do.</summary>
+    /// <param name="itemsAfter">Belongs to a library. It waits for the task before it returns the first item.</param>
+    public static void LooksAtAnItemTooLate(Func<Task, IAsyncEnumerable<int>> itemsAfter)
+    {
+        var start = new TaskCompletionSource();
+        var enumerator = itemsAfter(start.Task).GetAsyncEnumerator();
+        var next = enumerator.MoveNextAsync();
+        Expect(!next.IsCompleted, "It waits for the start.");
+        start.SetResult();
+        while (!next.IsCompleted)
+        {
+            Thread.Yield();
+        }
+        Expect(next.Result && next.Result, "There is an item.");
+        enumerator.DisposeAsync().AsTask().Wait();
+        Throws<InvalidOperationException>(() => _ = next.IsCompleted);
+        Throws<InvalidOperationException>(() => _ = next.Result);
+        Throws<InvalidOperationException>(() => next.AsTask().Wait());
+    }
+
     /// <summary>Nothing depends on what the server does.</summary>
     public static void SleepsWhileAServerWaits()
     {
@@ -872,6 +1054,11 @@ public static class LibraryTaskTargets
         Expect(Throws<AggregateException>(client.Wait).InnerException is SocketException or ObjectDisposedException or OperationCanceledException,
             "Nobody will connect anymore.");
     }
+
+    public static void NobodyWrites() => new Mailbox().WaitForLettersAsync().AsTask().Wait();
+
+    public static void NobodyWritesAnyLetters() =>
+        new Inbox().TakeAllAsync().GetAsyncEnumerator().MoveNextAsync().AsTask().Wait();
 
     public static void NobodyConnects()
     {

@@ -300,9 +300,15 @@ internal static class TaskDependencies
             type.Name.StartsWith("RuntimeAsyncTask", StringComparison.Ordinal));
 
     /// <summary>For reports: the async method to which the task belongs, if that is known.</summary>
-    public static string NameOf(Task task) =>
-        (FindStateMachine(task.GetType()) is { } method ? TypeNames.OfMethod(method) : null) ??
-        $"a {TypeNames.Of(ResultOf(task.GetType()) is { } result ? typeof(Task<>).MakeGenericType(result) : typeof(Task))}";
+    /// <param name="taskOrSource">Behind a value task, there can also be another kind of object.</param>
+    public static string NameOf(object taskOrSource)
+    {
+        var type = taskOrSource.GetType();
+        // An async iterator is the source of its own value tasks.
+        return TypeNames.OfMethod(FindStateMachine(type) ?? type) ?? (taskOrSource is not Task
+            ? $"a value task of {TypeNames.Of(type)}"
+            : $"a {TypeNames.Of(ResultOf(type) is { } result ? typeof(Task<>).MakeGenericType(result) : typeof(Task))}");
+    }
 
     /// <summary>What the task returns, or null if it is not a <see cref="Task{TResult}"/>.</summary>
     public static Type? ResultOf(Type? task)

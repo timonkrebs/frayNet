@@ -40,16 +40,54 @@ internal static class ValueTaskSources
         /// <summary>Libraries usually have a <see cref="ManualResetValueTaskSourceCore{TResult}"/> in their sources, too.</summary>
         public Completer Completer => Completer.Source;
 
-        public Task StartAwaiting() => ControlledTask.Controlled(CompletionOf(_valueTask));
+        public Task StartAwaiting() => ControlledTask.Controlled(CompletionOf(_valueTask, isCompleted: false));
     }
 
     /// <summary>
-    /// Returns a task that completes together with a boxed value task, on the same thread. Nobody else may await that one.
+    /// Many sources let nobody go on on the thread that completes them, but use the thread pool. That is up to the
+    /// context, however, if there is one, and they ask it on that very thread. Fray has to notice there that they have
+    /// completed: if a thread of the test has done it, it can see that right afterwards.
     /// </summary>
-    public static Task CompletionOf(object valueTask)
+    private sealed class CompletingThread : SynchronizationContext
+    {
+        public static readonly CompletingThread Instance = new();
+
+        public override void Post(SendOrPostCallback d, object? state) => d(state);
+
+        public override SynchronizationContext CreateCopy() => this;
+    }
+
+    /// <summary>
+    /// Returns a task that completes together with the value task, on the same thread. Nobody else may await that one.
+    /// </summary>
+    public static Task CompletionOf(ValueTask valueTask) => CompletionOf(valueTask, valueTask.IsCompleted);
+
+    /// <inheritdoc cref="CompletionOf(ValueTask)"/>
+    public static Task CompletionOf<TResult>(ValueTask<TResult> valueTask) => CompletionOf(valueTask, valueTask.IsCompleted);
+
+    private static Task CompletionOf(object valueTask, bool isCompleted)
     {
         var completion = new TaskCompletionSource();
-        Registrations.GetOrAdd(valueTask.GetType(), FindRegistration)(valueTask, completion.SetResult);
+        if (isCompleted)
+        {
+            completion.SetResult();
+        }
+        else
+        {
+            var context = SynchronizationContext.Current;
+            SynchronizationContext.SetSynchronizationContext(CompletingThread.Instance);
+            // The thread that completes the source does not become one of the test because of this.
+            var flow = ExecutionContext.SuppressFlow();
+            try
+            {
+                Registrations.GetOrAdd(valueTask.GetType(), FindRegistration)(valueTask, completion.SetResult);
+            }
+            finally
+            {
+                flow.Undo();
+                SynchronizationContext.SetSynchronizationContext(context);
+            }
+        }
         return completion.Task;
     }
 
@@ -64,11 +102,12 @@ internal static class ValueTaskSources
             .MakeGenericMethod(valueTask.GenericTypeArguments).CreateDelegate<Action<object, Action>>();
     }
 
-    // Without the context, which is not up to the source here.
+    // Not UnsafeOnCompleted: with a context, .NET 8 and 10 would throw another exception if somebody else has already
+    // awaited the source.
 
     private static void Register(object valueTask, Action continuation) =>
-        ((ValueTask)valueTask).ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(continuation);
+        ((ValueTask)valueTask).GetAwaiter().OnCompleted(continuation);
 
     private static void RegisterWithResult<TResult>(object valueTask, Action continuation) =>
-        ((ValueTask<TResult>)valueTask).ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(continuation);
+        ((ValueTask<TResult>)valueTask).GetAwaiter().OnCompleted(continuation);
 }
