@@ -260,6 +260,53 @@ public sealed class RewriterFileTests : IDisposable
             Assert.Throws<RewriteException>(() => Rewrite(typeof(FrayRuntime).Assembly.Location, text)).Message);
     }
 
+    /// <summary>
+    /// Rewritten code needs Fray, which older versions of .NET cannot load. A project can have several target
+    /// frameworks, but only the tests for new ones have Fray next to them.
+    /// </summary>
+    [Theory]
+    [InlineData(".NETFramework,Version=v4.8", ".NET Framework 4.8", ".pdb")]
+    [InlineData(".NETFramework,Version=v4.8", null, ".pdb", "Fray.dll")] // A library that newer tests use.
+    [InlineData(".NETStandard,Version=v2.0", null, ".pdb")]
+    [InlineData(".NETCoreApp,Version=v3.1", ".NET Core 3.1", ".runtimeconfig.json")]
+    [InlineData(".NETCoreApp,Version=v7.0", ".NET 7.0", ".runtimeconfig.json")]
+    [InlineData(".NETCoreApp,Version=v7.0", null, ".deps.json")] // This is also a library.
+    [InlineData(".NETCoreApp,Version=v10.0", null, ".runtimeconfig.json")]
+    public void RefusesTestsForOldVersionsOfDotNet(string framework, string? refused, params string[] neighbors)
+    {
+        var path = CopyTarget();
+        using (var assembly = AssemblyDefinition.ReadAssembly(path, new ReaderParameters { InMemory = true }))
+        {
+            assembly.CustomAttributes.Single(a => a.AttributeType.Name == "TargetFrameworkAttribute")
+                .ConstructorArguments[0] = new CustomAttributeArgument(assembly.MainModule.TypeSystem.String, framework);
+            assembly.Write(path);
+        }
+        foreach (var neighbor in neighbors)
+        {
+            if (neighbor == "Fray.dll")
+            {
+                File.Copy(typeof(FrayRuntime).Assembly.Location, Path.Combine(_directory, neighbor));
+            }
+            else if (neighbor != ".pdb")
+            {
+                File.WriteAllText(Path.ChangeExtension(path, neighbor), "{}");
+            }
+        }
+        var bytes = File.ReadAllBytes(path);
+
+        var (exitCode, output, error) = RunCommand("--in-place", path);
+
+        if (refused == null)
+        {
+            Assert.Equal((0, ""), (exitCode, error));
+            Assert.Contains($"Rewrote {path}", output);
+            return;
+        }
+        Assert.Equal(1, exitCode);
+        Assert.Contains($"FRAY000: {path} was built for {refused}, but Fray needs .NET 8 or later.", error);
+        Assert.Equal(bytes, File.ReadAllBytes(path));
+    }
+
     [Fact]
     public void CommandRewritesSeveralAssembliesInPlace()
     {

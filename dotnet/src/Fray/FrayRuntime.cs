@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Fray.Core;
 
 namespace Fray;
@@ -14,7 +15,13 @@ namespace Fray;
 /// </summary>
 public static class FrayRuntime
 {
+    /// <summary>No debugger can stop a program and call a property of it in less time.</summary>
+    private static readonly TimeSpan ShortestStop = TimeSpan.FromMilliseconds(1);
+
     private static volatile RunContext? _activeContext;
+
+    /// <summary>When a controlled thread last did something that Fray knows of, while a debugger is attached.</summary>
+    private static long _lastOperation;
 
     [ThreadStatic] private static ThreadContext? _currentThreadContext;
     [ThreadStatic] private static int _engineDepth;
@@ -39,7 +46,28 @@ public static class FrayRuntime
         {
             UncontrolledCode.OnRewrittenCode();
         }
-        return ContextOfCallback();
+        var context = ContextOfCallback();
+        if (context != null && Debugger.IsAttached)
+        {
+            NotifyDebugger();
+        }
+        return context;
+    }
+
+    /// <summary>
+    /// A debugger that shows the value of a property lets no other thread run in the meantime. If Fray
+    /// chose one now, both would hang. This makes the debugger give up instead. That takes a while even
+    /// if it only runs the test, so Fray does not do it if the test cannot have been stopped just now.
+    /// </summary>
+    private static void NotifyDebugger()
+    {
+        var now = Stopwatch.GetTimestamp();
+        var pause = Stopwatch.GetElapsedTime(_lastOperation, now);
+        _lastOperation = now;
+        if (pause > ShortestStop)
+        {
+            Debugger.NotifyOfCrossThreadDependency();
+        }
     }
 
     /// <summary>

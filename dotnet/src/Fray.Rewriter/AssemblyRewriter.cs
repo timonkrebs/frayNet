@@ -1,8 +1,11 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.CompilerServices;
+using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks.Sources;
 using Fray.Interception;
 using Mono.Cecil;
@@ -142,6 +145,35 @@ public static class AssemblyRewriter
             throw new RewriteException(
                 $"{path} contains native code (ReadyToRun or C++/CLI). Only pure IL can be rewritten.");
         }
+        if (Redirections.FindFray(path) == null && OldFrameworkOf(assembly, path) is { } framework)
+        {
+            throw new RewriteException($"{path} was built for {framework}, but Fray needs .NET 8 or later. " +
+                "Leave out this target framework.");
+        }
+    }
+
+    /// <summary>
+    /// The version of .NET that this code runs on, if it cannot load Fray. Newer tests can use the same
+    /// libraries as older ones, but these have Fray next to them.
+    /// </summary>
+    private static string? OldFrameworkOf(AssemblyDefinition assembly, string path)
+    {
+        var name = assembly.CustomAttributes
+            .FirstOrDefault(a => a.AttributeType.FullName == typeof(TargetFrameworkAttribute).FullName)
+            ?.ConstructorArguments[0].Value as string;
+        var match = Regex.Match(name ?? "", @"^\.NET(Framework|CoreApp),Version=v((\d+)[\d.]*)");
+        if (!match.Success)
+        {
+            return null;
+        }
+        var version = match.Groups[2].Value;
+        if (match.Groups[1].Value == "Framework")
+        {
+            return $".NET Framework {version}";
+        }
+        var major = int.Parse(match.Groups[3].Value, CultureInfo.InvariantCulture);
+        var isApplication = File.Exists(Path.ChangeExtension(path, ".runtimeconfig.json"));
+        return !isApplication || major >= 8 ? null : major < 5 ? $".NET Core {version}" : $".NET {version}";
     }
 
     private static bool IsRewritten(AssemblyDefinition assembly) =>

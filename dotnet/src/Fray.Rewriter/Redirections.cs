@@ -24,10 +24,14 @@ internal sealed class Redirections : IDisposable
 
     /// <summary>The replacements for <paramref name="assembly"/>, which was read from <paramref name="path"/>.</summary>
     /// <exception cref="RewriteException">The Fray.dll next to it is from another version.</exception>
-    public static Redirections For(AssemblyDefinition assembly, string path)
+    public static Redirections For(AssemblyDefinition assembly, string path) =>
+        new(AssemblyFile.Read(FindFray(path) ?? BuildFor(assembly)));
+
+    /// <summary>The build of Fray that the assembly at <paramref name="path"/> will use, if it is already there.</summary>
+    public static string? FindFray(string path)
     {
         var used = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!, $"{FrayName}.dll");
-        return new Redirections(AssemblyFile.Read(File.Exists(used) ? used : BuildFor(assembly)));
+        return File.Exists(used) ? used : null;
     }
 
     /// <summary>The tool brings a build of Fray for .NET 8 along, and one for .NET 10 that replaces more.</summary>

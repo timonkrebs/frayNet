@@ -305,6 +305,21 @@ jobs:
       - name: Build and test with Visual Studio
         shell: bash
         run: experiments/visualstudio.sh ${{ matrix.framework }}
+  multitarget:
+    if: contains(github.event.head_commit.message, 'the multitarget experiment')
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+            11.0.x
+      - name: Test on .NET Framework as well
+        shell: bash
+        run: experiments/multitarget.sh
   shared:
     if: contains(github.event.head_commit.message, 'the shared experiment')
     runs-on: windows-latest
@@ -322,7 +337,7 @@ jobs:
         run: experiments/shared.sh net10.0 6 8
   # Runners with macOS are scarce.
   mac-tools:
-    if: contains(github.event.head_commit.message, 'the mac experiment')
+    if: contains(github.event.head_commit.message, 'the mac tools experiment')
     runs-on: macos-latest
     timeout-minutes: 90
     steps:
@@ -342,7 +357,7 @@ jobs:
         if: always()
         run: experiments/shared.sh net10.0 4 4
   mac-endurance:
-    if: contains(github.event.head_commit.message, 'the mac experiment')
+    if: contains(github.event.head_commit.message, 'the mac endurance experiment')
     runs-on: macos-latest
     timeout-minutes: 80
     strategy:
@@ -361,6 +376,46 @@ jobs:
         env:
           VERSIONS: 8 10 11
         run: experiments/suite.sh dotnet ${{ matrix.configuration }} 45 1
+  debugger:
+    if: contains(github.event.head_commit.message, 'the debugger experiment')
+    name: debugger (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, windows-11-arm, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+            11.0.x
+      - name: Run
+        shell: bash
+        run: experiments/debugger.sh 8 10 11
+  speed:
+    if: contains(github.event.head_commit.message, 'the speed experiment')
+    name: speed (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, windows-11-arm, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+            11.0.x
+      - name: Run
+        shell: bash
+        run: experiments/speed.sh 8 10 11
   coverage:
     if: contains(github.event.head_commit.message, 'the coverage experiment')
     runs-on: ${{ matrix.os }}

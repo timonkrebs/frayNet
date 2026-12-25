@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFrameworks>net8.0;net10.0;net11.0</TargetFrameworks><Nullable>disable</Nullable><ImplicitUsings>enable</ImplicitUsings></PropertyGroup>
+  <ItemGroup><ProjectReference Include="../../dotnet/src/Fray/Fray.csproj" /></ItemGroup>
+  <Target Name="RewriteForFray" AfterTargets="CopyFilesToOutputDirectory"><Exec Command="dotnet ../../dotnet/src/Fray.Rewriter/bin/$(Configuration)/net8.0/Fray.Rewriter.dll --in-place $(OutDir)Speed.dll" StandardOutputImportance="low" /></Target>
+</Project>

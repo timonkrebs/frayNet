@@ -134,8 +134,13 @@ Then let the test project run it after every build:
 This rewrites the copies of the test project and of all projects it uses in the
 output directory of the tests. Packages and the output of the other projects stay
 as they are. `UseUtf8Encoding` only matters on Windows, for warnings about files with
-an umlaut in their path, for example. The tests, and the code they test, can then use
-plain .NET:
+an umlaut in their path, for example.
+
+Fray needs .NET 8 or later. If the tests also run on .NET Framework, for example, add
+`Condition="'$(TargetFramework)' != 'net48'"` to this target and to the reference to
+`FrayNet.Xunit`.
+
+The tests, and the code they test, can then use plain .NET:
 
 ```csharp
 [FrayFact]
@@ -656,6 +661,11 @@ a `ReplayScheduler` follows the recording instead.
 `[FrayFact]` has the properties `ReportDirectory`, below which every test gets
 its own folder, and `Replay`. A replay that diverges fails the test, because it
 cannot tell whether the bug is gone.
+
+To see how a bug comes about, replay it in a debugger. A breakpoint can stop the test for
+as long as you like. If a property of rewritten code uses a field or a lock, the debugger
+says that it needs other threads to show the value: Fray may switch to another thread
+there. Look at the fields instead. If you let the debugger go ahead, the replay diverges.
 
 Five things to know when a replay diverges:
 
