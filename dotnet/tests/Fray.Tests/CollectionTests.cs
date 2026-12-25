@@ -389,7 +389,9 @@ public class CollectionTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("AddOrUpdate", 2)]
     [InlineData("delegate", 2)]
     [InlineData("delegate of an interface", 1)]
+    [InlineData("delegate of a covariant interface", 1)]
     [InlineData("delegate of a generic method", 2)]
+    [InlineData("delegate of a method with a constraint", 3)] // It also reads the whole array.
     [InlineData("delegate of a struct", 1)]
     [InlineData("whole array", 1)]
     [InlineData("array as an argument", 1)]
@@ -406,6 +408,7 @@ public class CollectionTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("null", 0)]
 #if NET10_0_OR_GREATER
     [InlineData("lookup", 1)]
+    [InlineData("delegate with a span", 2)]
 #endif
     public void CountsTheStepsOfASharedCollection(string how, int steps) =>
         Assert.Equal(steps, Steps.Count(() => Target<Action<string>>("UsesASharedCollection")(how)));

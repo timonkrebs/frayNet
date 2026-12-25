@@ -37,3 +37,15 @@ public enum InterruptionType
     Force,
     ResourceAvailable,
 }
+
+/// <summary>Which interrupts end a wait. The others only end the next one.</summary>
+internal enum Interrupts
+{
+    None,
+
+    /// <summary>Those that come while the thread is waiting.</summary>
+    DuringTheWait,
+
+    /// <summary>Also one that has come before.</summary>
+    All,
+}

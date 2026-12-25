@@ -1008,9 +1008,19 @@ public static class CollectionTargets
                 Action<int> add = Share<ICollection<int>>(list).Add;
                 add(4);
                 break;
+            case "delegate of a covariant interface":
+                Func<IEnumerator<int>> enumerate = Share<IEnumerable<int>>(list).GetEnumerator;
+                Expect(enumerate() != null, how);
+                break;
             case "delegate of a generic method":
                 Func<Converter<int, string>, List<string>> convert = list.ConvertAll;
                 Expect(string.Join("", convert(number => $"{number}")) == "123", how);
+                break;
+            case "delegate of a method with a constraint":
+                var objects = Share(ImmutableArray.CreateBuilder<object>());
+                Action<string[]> addStrings = objects.AddRange;
+                addStrings(new[] { "a", "b" });
+                Expect(objects.Count == 2, how);
                 break;
             case "delegate of a struct": // Fray does not notice what it does.
                 Func<bool> next = list.GetEnumerator().MoveNext;
@@ -1040,10 +1050,18 @@ public static class CollectionTargets
                 var ids = Share(new ConcurrentDictionary<string, int>());
                 Expect(ids.GetAlternateLookup<ReadOnlySpan<char>>().TryAdd("x", 1), how);
                 break;
+            case "delegate with a span":
+                GetOrAddLength getOrAdd = Share(new ConcurrentDictionary<string, int>()).GetOrAdd;
+                Expect(getOrAdd("a", (_, text) => text.Length, "abc") == 3, how);
+                break;
 #endif
             default: throw new ArgumentOutOfRangeException(nameof(how), how, null);
         }
     }
+
+#if NET10_0_OR_GREATER
+    private delegate int GetOrAddLength(string key, Func<string, ReadOnlySpan<char>, int> factory, ReadOnlySpan<char> text);
+#endif
 
     private static int LengthOf(int[] numbers) => numbers.Length;
 

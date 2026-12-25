@@ -492,8 +492,10 @@ public static class CancellationTargets
     // Waiting
     // -----------------------------------------------------------------
 
-    public static void WaitsEndOnceCanceled()
+    /// <param name="beforeCancel">Gets the thread that waits.</param>
+    public static void WaitsEndOnceCanceled(Action<Thread> beforeCancel)
     {
+        var waiting = Thread.CurrentThread;
         var task = new TaskCompletionSource().Task;
         using var handle = new ManualResetEventSlim();
         foreach (var wait in new Action<CancellationToken>[]
@@ -512,7 +514,11 @@ public static class CancellationTargets
         {
             using var source = new CancellationTokenSource();
             var token = source.Token;
-            var canceler = Task.Run(source.Cancel);
+            var canceler = Task.Run(() =>
+            {
+                beforeCancel(waiting);
+                source.Cancel();
+            });
             var e = Throws<OperationCanceledException>(() => wait(token));
             Expect(e.CancellationToken == token, "The exception has another token.");
             canceler.Wait();

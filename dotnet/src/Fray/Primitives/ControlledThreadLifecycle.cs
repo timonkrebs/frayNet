@@ -25,6 +25,12 @@ internal static class ControlledThreadLifecycle
     private static readonly bool JoinWaitsForMutexes =
         Environment.Version.Major >= 11 && !OperatingSystem.IsWindows();
 
+    /// <summary>Since .NET 11, this contradicts the documentation.</summary>
+    private static readonly Interrupts InterruptsOfJoin =
+        Environment.Version.Major < 11 ? Interrupts.All
+        : OperatingSystem.IsWindows() ? Interrupts.DuringTheWait
+        : Interrupts.None;
+
     /// <param name="body">
     /// Must call its argument first, which waits until it is the turn of the thread.
     /// </param>
@@ -102,6 +108,12 @@ internal static class ControlledThreadLifecycle
             // It depends on the others whether the thread ends in time.
             runContext.BeforeObjectOperation(thread, MemoryOpType.MemoryRead);
         }
-        return runContext.WaitUntil(thread, ResourceType.Thread, isCompleted, blockedUntil);
+        if (InterruptsOfJoin == Interrupts.All && !isCompleted())
+        {
+            // Even if it would not have to wait, because the timeout is 0.
+            FrayRuntime.CurrentThreadContext!.CheckInterrupt();
+        }
+        return runContext.WaitUntil(thread, ResourceType.Thread, isCompleted, blockedUntil,
+            interrupts: InterruptsOfJoin);
     }
 }

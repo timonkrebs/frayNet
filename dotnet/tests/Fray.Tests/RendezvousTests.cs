@@ -41,6 +41,17 @@ public class RendezvousTests : IClassFixture<RewrittenAssemblyFixture>
         WithoutFray.Run(Target(method));
     }
 
+    [Fact]
+    public void TheWaitForACountdownEndsOnceCanceled()
+    {
+        var target = Target<Action<Action<Thread>>>("TheWaitForACountdownEndsOnceCanceled");
+        var result = Explore(() => target(_ => { }));
+        Assert.True(result.BugFound == null, result.ErrorReport);
+        Assert.Equal(0, result.AbortedIterations);
+
+        WithoutFray.Run(target);
+    }
+
     [Theory]
     [InlineData("CountsTheOthersTooLate", "of 2 threads are done")]
     [InlineData("ASignalDuringTheResetEndsTheNextWait", "3 signals are missing.")]

@@ -513,7 +513,7 @@ internal sealed class HandleWaitBlocked : BlockedOperation
 
     public override void Unblock(ThreadContext thread, InterruptionType type)
     {
-        if (type != InterruptionType.Interrupt || _wait.CanBeInterrupted)
+        if (type != InterruptionType.Interrupt || !_wait.IgnoresInterrupts)
         {
             _wait.Resume(noTimeout: type != InterruptionType.Timeout);
         }
@@ -524,18 +524,24 @@ internal sealed class HandleWaitBlocked : BlockedOperation
 internal sealed class WaitBlocked : BlockedOperation
 {
     private readonly ObjectOperation _retry;
+    private readonly Interrupts _interrupts;
 
     public object Resource { get; }
 
-    public WaitBlocked(object resource, ResourceType type, long blockedUntil)
+    public WaitBlocked(object resource, ResourceType type, long blockedUntil, Interrupts interrupts)
         : base(new ResourceInfo(ObjectIds.Of(resource), type), blockedUntil)
     {
         Resource = resource;
+        _interrupts = interrupts;
         _retry = new ObjectOperation(resource, MemoryOpType.MemoryWrite);
     }
 
     public override void Unblock(ThreadContext thread, InterruptionType type)
     {
+        if (type == InterruptionType.Interrupt && _interrupts == Interrupts.None)
+        {
+            return;
+        }
         // Another thread may still be faster.
         thread.PendingOperation = _retry;
         thread.State = FrayThreadState.Runnable;

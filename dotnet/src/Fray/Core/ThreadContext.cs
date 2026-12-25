@@ -49,6 +49,12 @@ public sealed class ThreadContext
 
     public Operation PendingOperation { get; set; }
     public bool InterruptSignaled { get; set; }
+
+    /// <summary>
+    /// Set if an interrupt has ended the wait of the thread. One that comes after the signal, or after
+    /// the timeout, only ends the next wait.
+    /// </summary>
+    internal bool WaitWasInterrupted { get; set; }
     public bool IsExiting { get; set; }
 
     /// <summary>Set if the thread no longer seems to be alive, but cannot be joined yet.</summary>
@@ -145,6 +151,16 @@ public sealed class ThreadContext
         {
             InterruptSignaled = false;
             throw new ThreadInterruptedException();
+        }
+    }
+
+    /// <summary>The same at the end of a wait, if that was the reason for it.</summary>
+    internal void CheckWait()
+    {
+        if (WaitWasInterrupted)
+        {
+            WaitWasInterrupted = false;
+            CheckInterrupt();
         }
     }
 

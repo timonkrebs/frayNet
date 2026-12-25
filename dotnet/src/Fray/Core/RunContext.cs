@@ -375,12 +375,19 @@ public sealed class RunContext
     /// </summary>
     internal void Interrupt(Thread thread)
     {
+        // The thread may still get further before.
+        BeforeObjectOperation(thread, MemoryOpType.MemoryWrite);
         if (FindThread(thread) is { } target)
         {
             target.InterruptSignaled = true;
             if (target.State != FrayThreadState.Running && target.PendingOperation is BlockedOperation blocked)
             {
                 blocked.Unblock(target, InterruptionType.Interrupt);
+                target.WaitWasInterrupted |= target.PendingOperation != blocked ||
+                    // It has got its signal, but still has to wait for the lock, unless it is so slow that
+                    // it does not even notice.
+                    (blocked is ObjectWakeBlocked or ConditionWakeBlocked && target.State == FrayThreadState.Blocked &&
+                        Randomness.NextInt() % 2 == 0);
             }
         }
         else if (thread.ThreadState.HasFlag(ThreadState.Unstarted))
@@ -485,7 +492,8 @@ public sealed class RunContext
     /// the thread has to block.
     /// </summary>
     internal bool WaitUntil(object resource, ResourceType type, Func<bool> attempt,
-        long blockedUntil = BlockedOperation.NotTimed, CancellationToken cancellationToken = default)
+        long blockedUntil = BlockedOperation.NotTimed, CancellationToken cancellationToken = default,
+        Interrupts interrupts = Interrupts.All)
     {
         if (attempt())
         {
@@ -502,7 +510,7 @@ public sealed class RunContext
                 {
                     return Polled(false);
                 }
-                Block(context, new WaitBlocked(resource, type, blockedUntil), canInterrupt: true);
+                Block(context, new WaitBlocked(resource, type, blockedUntil, interrupts), interrupts);
             }
             while (!attempt());
             return true;
@@ -539,19 +547,16 @@ public sealed class RunContext
     /// Parks the current thread until something wakes it. An interrupt only takes
     /// effect here: a thread that does not have to block keeps it for later.
     /// </summary>
-    private void Block(ThreadContext context, BlockedOperation operation, bool canInterrupt)
+    private void Block(ThreadContext context, BlockedOperation operation, Interrupts interrupts)
     {
-        if (canInterrupt)
+        if (interrupts == Interrupts.All)
         {
             context.CheckInterrupt();
         }
         context.PendingOperation = operation;
         context.State = FrayThreadState.Blocked;
         ScheduleNextOperation(true);
-        if (canInterrupt)
-        {
-            context.CheckInterrupt();
-        }
+        context.CheckWait();
     }
 
     /// <summary>
@@ -739,8 +744,9 @@ public sealed class RunContext
         }
         if (canInterrupt)
         {
-            context.CheckInterrupt();
+            context.CheckWait();
         }
+        context.WaitWasInterrupted = false;
         return Polled((pendingOperation as ThreadResumeOperation)?.NoTimeout ?? true);
     }
 
@@ -764,7 +770,7 @@ public sealed class RunContext
             {
                 return Polled(false);
             }
-            Block(context, new LockBlocked(blockedUntil, lockContext), canInterrupt);
+            Block(context, new LockBlocked(blockedUntil, lockContext), canInterrupt ? Interrupts.All : Interrupts.None);
         }
     }
 
@@ -858,8 +864,6 @@ public sealed class RunContext
                 Polled(false);
                 return null;
             }
-            // Unlike Block, because a signal that has arrived must not get lost:
-            // an interrupt that came too late stays pending.
             if (!wait.IgnoresInterrupts)
             {
                 context.CheckInterrupt();
@@ -875,10 +879,7 @@ public sealed class RunContext
             {
                 wait.Leave();
             }
-            if (wait.CanBeInterrupted)
-            {
-                context.CheckInterrupt();
-            }
+            context.CheckWait();
         }
         return wait;
     }
