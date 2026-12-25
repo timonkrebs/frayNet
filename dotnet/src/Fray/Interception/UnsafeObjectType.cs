@@ -153,33 +153,43 @@ internal sealed class UnsafeObjectType
     /// Whether the method, or one that does the work for it, belongs to a class of the test that
     /// is derived from the one of .NET. That code might use a lock, for example.
     /// </summary>
-    public bool HasOwnCodeFor(string method) => _overridden.Count > 0 && _overridden.Contains(GroupOf(method));
+    private bool HasOwnCodeFor(string method) => _overridden.Count > 0 && _overridden.Contains(GroupOf(method));
 
-    public static UnsafeObjectType Of(object obj) => Types.GetValue(obj.GetType(), static type => new UnsafeObjectType(type));
+    private static UnsafeObjectType Of(object obj) => Types.GetValue(obj.GetType(), static type => new UnsafeObjectType(type));
 
     /// <summary>
     /// Finds the objects that a call uses, and what it does with them. A <see cref="BinaryWriter"/>,
-    /// for example, only writes to the stream behind it.
+    /// for example, only writes to the stream behind it. Also finds the locks that .NET takes for that.
     /// </summary>
-    public static List<(object Object, ObjectUse Use)> FindUses(object obj, string method)
+    /// <param name="obj">The object that the method is called on.</param>
+    /// <param name="method">The name of the method.</param>
+    /// <param name="isVirtual">Whether it can be the one of a derived class.</param>
+    public static (List<object> Locks, List<(object Object, ObjectUse Use)> Uses) FindUses(object obj, string method, bool isVirtual)
     {
+        var locks = new List<object>();
         var uses = new List<(object, ObjectUse)>(capacity: 1);
         // The test may have classes of its own with other properties.
         using var engineScope = FrayRuntime.EnterEngine();
-        FindUses(obj, method, takesTurns: false, uses);
-        return uses;
+        FindUses(obj, method, runsOwnCode: isVirtual && Of(obj).HasOwnCodeFor(method), locks, uses);
+        return (locks, uses);
     }
 
-    private static void FindUses(object obj, string method, bool takesTurns, List<(object, ObjectUse)> uses)
+    private static void FindUses(object obj, string method, bool runsOwnCode, List<object> locks,
+        List<(object, ObjectUse)> uses)
     {
         var type = Of(obj);
         if (UseOf(type._kind, obj, method) is { } use)
         {
-            uses.Add((obj, use with { TakesTurns = use.TakesTurns || takesTurns }));
+            // The hooks in a class of the test find out what that does.
+            uses.Add((obj, runsOwnCode ? new ObjectUse(use.IsWrite) : use));
         }
         if (type._inner?.GetValue(obj) is { } inner && !IsConsole(obj) && MethodForInner(obj, method) is { } innerMethod)
         {
-            FindUses(inner, innerMethod, takesTurns || type._kind == Kind.Synchronized, uses);
+            if (type._kind == Kind.Synchronized)
+            {
+                locks.Add(obj is Stream ? inner : obj);
+            }
+            FindUses(inner, innerMethod, runsOwnCode || Of(inner).HasOwnCodeFor(innerMethod), locks, uses);
         }
     }
 
@@ -199,9 +209,13 @@ internal sealed class UnsafeObjectType
     public static (object? Object, string Method) OwnerOf(ValueType part, string method) => (Of(part)._inner?.GetValue(part),
         method == nameof(IEnumerator<int>.MoveNext) ? nameof(StringBuilder.GetChunks) : nameof(StringBuilder.Append));
 
-    /// <summary>The order in which threads write there does not matter to the test.</summary>
+    /// <summary>
+    /// Whether it is the real console, or one that shows the output of a test. The order in which threads
+    /// write there does not matter to the test.
+    /// </summary>
     private static bool IsConsole(object obj) =>
-        obj is TextWriter && Of(obj)._kind == Kind.Synchronized && (obj == Console.Out || obj == Console.Error);
+        obj is TextWriter && Of(obj)._kind == Kind.Synchronized && (obj == Console.Out || obj == Console.Error) &&
+        Of(ChainOf(obj).Last())._kind == Kind.ThreadSafe;
 
     /// <summary>What the call means for the other object, or null if it does not concern that.</summary>
     private static string? MethodForInner(object obj, string method)

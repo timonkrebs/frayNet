@@ -55,6 +55,7 @@ public class UnsafeObjectTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("StringWriter.WriteLine and StringWriter.WriteLine (as a delegate)")]
     [InlineData("StringWriter.WriteLine and StringWriter.ToString (in a generic method)")]
     [InlineData("TextWriter.SyncTextWriter.WriteLine and StringWriter.ToString")]
+    [InlineData("TextWriter.SyncTextWriter.WriteLine and TextWriter.SyncTextWriter.WriteLine (of another one)")]
     [InlineData("UnsafeObjectTargets.Utf8Writer.Write and UnsafeObjectTargets.Utf8Writer.ToString")]
     [InlineData("Random.Next and Random.Next")]
     [InlineData("Random.Next and Random.Next (without a seed)")]
@@ -107,11 +108,16 @@ public class UnsafeObjectTests : IClassFixture<RewrittenAssemblyFixture>
     {
         var result = Explore(() => Target<Action<string>>("CallsAtTheSameTime")(calls));
 
-        Assert.True(result.BugFound is CollectionRaceException, result.ErrorReport ?? "There was no report.");
         var methods = calls.Split(" (")[0].Split(" and ");
+        AssertReports(result, methods[0], methods[1]);
+    }
+
+    private static void AssertReports(FrayResult result, string first, string second)
+    {
+        Assert.True(result.BugFound is CollectionRaceException, result.ErrorReport ?? "There was no report.");
         Assert.True(
-            result.BugFound.Message.Contains($"one calls {methods[0]}, and the other one calls {methods[1]}.") ||
-            result.BugFound.Message.Contains($"one calls {methods[1]}, and the other one calls {methods[0]}."), result.BugFound.Message);
+            result.BugFound.Message.Contains($"one calls {first}, and the other one calls {second}.") ||
+            result.BugFound.Message.Contains($"one calls {second}, and the other one calls {first}."), result.BugFound.Message);
     }
 
     [Theory]
@@ -213,10 +219,21 @@ public class UnsafeObjectTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("a pipe with a reader and a writer")]
     [InlineData("synchronized writers")]
     [InlineData("synchronized streams")]
+    [InlineData("several calls with the lock of a synchronized writer")]
+    [InlineData("a stream with the lock of a synchronized one")]
+    [InlineData("a synchronized writer of the test")]
+    [InlineData("a synchronized writer of the test that uses another one")]
+    [InlineData("a synchronized writer of the test with a lock of its own")]
+    [InlineData("a synchronized reader of the test")]
+    [InlineData("a synchronized stream of the test")]
+    [InlineData("the console with a writer of the test")]
+    [InlineData("several calls with the lock of the console")]
+    [InlineData("the input of the console")]
     [InlineData("null objects")]
     [InlineData("a stream that others have closed already")]
     [InlineData("writers that leave the stream open")]
     [InlineData("a class with a lock")]
+    [InlineData("a class with a lock behind two writers")]
     [InlineData("a Random with a lock")]
     [InlineData("a class of its own")]
     [InlineData("one per thread")]
@@ -233,6 +250,32 @@ public class UnsafeObjectTests : IClassFixture<RewrittenAssemblyFixture>
     {
         var result = Explore(() => Target<Action<string>>("ChecksBeforeItActs")(what));
         Assert.Equal("Somebody else was faster.", result.BugFound?.Message);
+    }
+
+    // -----------------------------------------------------------------
+    // Synchronized writers
+    // -----------------------------------------------------------------
+
+    [Fact]
+    public void FindsOutputInAnotherOrder()
+    {
+        var result = Explore(Target<Action>("PrintsWithoutALock"));
+        Assert.Equal("xzy", result.BugFound?.Message);
+    }
+
+    [Fact]
+    public void FindsWhoReadsTheOutputTooEarly()
+    {
+        var result = Explore(Target<Action>("ReadsTheOutputTooEarly"));
+        AssertReports(result, "Console.WriteLine", "StringWriter.ToString");
+        Assert.StartsWith("Two threads use the same StringWriter at the same time, ", result.BugFound!.Message);
+    }
+
+    [Fact]
+    public void FindsDeadlocksWithTheLockOfAWriter()
+    {
+        var result = Explore(Target<Action>("WritesUnderAnotherLock"));
+        Assert.True(result.BugFound is DeadlockException, result.ErrorReport ?? "There was no report.");
     }
 
     // -----------------------------------------------------------------
@@ -274,7 +317,11 @@ public class UnsafeObjectTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("StringWriter that is null", 0)]
     [InlineData("encoding", 0)]
     [InlineData("text behind a writer", 0)]
+    [InlineData("synchronized writer", 2)]
+    [InlineData("synchronized writer of the test", 1)]
     [InlineData("console", 0)]
+    [InlineData("console that writes to a text", 2)]
+    [InlineData("console that ignores the text", 0)]
     [InlineData("argument", 1)]
     [InlineData("argument of the test", 1)]
     [InlineData("delegate", 2)]

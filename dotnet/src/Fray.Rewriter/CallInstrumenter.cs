@@ -38,6 +38,15 @@ internal sealed class CallInstrumenter
                 instrumented = true;
             }
         }
+        if (UnsafeObjectCalls.UsesConsole(method))
+        {
+            _method.InsertBelow(call, Array.Empty<TypeReference>(), _ => new[]
+            {
+                _method.Il.Create(OpCodes.Ldstr, method.Name),
+                _method.CallTo(typeof(UnsafeObjectHooks), nameof(UnsafeObjectHooks.OnConsoleCall)),
+            });
+            instrumented = true;
+        }
         return instrumented;
     }
 

@@ -32,18 +32,24 @@ public static class UnsafeObjectHooks
     public static void OnArgument(object? obj, string method, string caller) =>
         Announce(obj, method, caller, isVirtual: true);
 
+    /// <summary>Before a method of <see cref="Console"/> that uses <see cref="Console.Out"/> or <see cref="Console.In"/>.</summary>
+    public static void OnConsoleCall(string method)
+    {
+        if (FrayRuntime.IsControlled)
+        {
+            Announce(method.StartsWith("Read", StringComparison.Ordinal) ? Console.In : Console.Out, method,
+                $"Console.{method}", isVirtual: true);
+        }
+    }
+
     private static void Announce(object? obj, string method, string? caller, bool isVirtual)
     {
         if (obj == null || FrayRuntime.ControlledContext() is not { } runContext)
         {
             return;
         }
-        var runsOwnCode = isVirtual && UnsafeObjectType.Of(obj).HasOwnCodeFor(method);
-        foreach (var (changed, use) in UnsafeObjectType.FindUses(obj, method))
-        {
-            runContext.UnsafeOperation(new UnsafeObjectOperation(changed, obj,
-                runsOwnCode ? new ObjectUse(use.IsWrite) : use,
-                caller ?? $"{TypeNames.Of(obj.GetType())}.{method}"));
-        }
+        var (locks, uses) = UnsafeObjectType.FindUses(obj, method, isVirtual);
+        runContext.CallOfNet(locks, uses.Select(use => new UnsafeObjectOperation(use.Object, obj, use.Use,
+            caller ?? $"{TypeNames.Of(obj.GetType())}.{method}")));
     }
 }

@@ -12,9 +12,9 @@ namespace Fray.TargetCode;
 /// <summary>Threads that share a <see cref="StringBuilder"/>, a <see cref="Random"/>, a stream, or a reader or writer.</summary>
 public static class UnsafeObjectTargets
 {
-    private static void Run(Action first, Action second)
+    private static void Run(params Action[] actions)
     {
-        var threads = new[] { new Thread(new ThreadStart(first)), new Thread(new ThreadStart(second)) };
+        var threads = Array.ConvertAll(actions, action => new Thread(new ThreadStart(action)));
         foreach (var thread in threads)
         {
             thread.Start();
@@ -26,6 +26,23 @@ public static class UnsafeObjectTargets
     }
 
     private static T Share<T>(T value) => value;
+
+    /// <summary>Tests do that to look at the output.</summary>
+    private static void WithConsole(TextWriter writer, Action use)
+    {
+        var (output, errors) = (Console.Out, Console.Error);
+        Console.SetOut(writer);
+        Console.SetError(writer);
+        try
+        {
+            use();
+        }
+        finally
+        {
+            Console.SetOut(output);
+            Console.SetError(errors);
+        }
+    }
 
     /// <summary>It is fine if the other thread was faster.</summary>
     private static void UnlessClosed(Action use)
@@ -83,6 +100,8 @@ public static class UnsafeObjectTargets
                 (() => writer.WriteLine("a"), () => TextOf(writer)),
             "TextWriter.SyncTextWriter.WriteLine and StringWriter.ToString" =>
                 (() => TextWriter.Synchronized(writer).WriteLine("a"), () => writer.ToString()),
+            "TextWriter.SyncTextWriter.WriteLine and TextWriter.SyncTextWriter.WriteLine (of another one)" =>
+                (() => TextWriter.Synchronized(writer).WriteLine("a"), () => TextWriter.Synchronized(writer).WriteLine("b")),
             "UnsafeObjectTargets.Utf8Writer.Write and UnsafeObjectTargets.Utf8Writer.ToString" =>
                 (() => utf8Writer.Write("a"), () => utf8Writer.ToString()),
             _ => null,
@@ -152,11 +171,11 @@ public static class UnsafeObjectTargets
     /// <summary>Its own method leaves the work to the one of .NET.</summary>
     private sealed class CountingStream : MemoryStream
     {
-        private int _count;
+        public int Count { get; private set; }
 
         public override void Write(byte[] buffer, int offset, int count)
         {
-            Interlocked.Increment(ref _count);
+            Count++;
             base.Write(buffer, offset, count);
         }
     }
@@ -386,8 +405,106 @@ public static class UnsafeObjectTargets
                 break;
             case "synchronized streams":
                 var wrapper = Stream.Synchronized(stream);
-                Run(() => wrapper.WriteByte(5), () => wrapper.WriteByte(5));
+                Run(() => wrapper.WriteByte(5), () => Stream.Synchronized(stream).WriteByte(5));
                 Expect(stream.ToArray().SequenceEqual(new byte[] { 1, 2, 3, 4, 5, 5 }), "data");
+                break;
+            case "several calls with the lock of a synchronized writer":
+                log = new StringWriter();
+                synchronized = TextWriter.Synchronized(log);
+                Run(() =>
+                {
+                    lock (synchronized)
+                    {
+                        synchronized.Write('x');
+                        synchronized.Write('y');
+                    }
+                }, () => synchronized.Write('z'));
+                Expect(log.ToString() is "xyz" or "zxy", $"{log}");
+                break;
+            case "a stream with the lock of a synchronized one":
+                wrapper = Stream.Synchronized(stream);
+                Run(() =>
+                {
+                    lock (stream)
+                    {
+                        stream.WriteByte(5);
+                        stream.WriteByte(6);
+                    }
+                }, () => wrapper.WriteByte(7));
+                Expect(stream.ToArray()[4..] is [5, 6, 7] or [7, 5, 6], "data");
+                break;
+            case "a synchronized writer of the test":
+                var counter = new CharacterCounter();
+                var synchronizedCounter = TextWriter.Synchronized(counter);
+                Run(() => synchronizedCounter.Write('x'), () => synchronizedCounter.Write("xx"));
+                Expect(counter.Count == 3, $"{counter.Count}");
+                break;
+            case "a synchronized writer of the test that uses another one":
+                var last = new CharacterCounter();
+                var first = new CharacterCounter(TextWriter.Synchronized(last));
+                var synchronizedFirst = TextWriter.Synchronized(first);
+                Run(() => synchronizedFirst.Write('x'), () => synchronizedFirst.Write('x'));
+                Expect((first.Count, last.Count) == (2, 2), $"{first.Count}, {last.Count}");
+                break;
+            case "a synchronized writer of the test with a lock of its own":
+                var messages = new Messages();
+                var synchronizedMessages = TextWriter.Synchronized(messages);
+                Run(() => synchronizedMessages.WriteLine("a"), () => synchronizedMessages.WriteLine("b"),
+                    () => Expect(messages.All.Length <= 2, "messages"));
+                Expect(messages.All.Length == 2, $"{messages.All.Length}");
+                break;
+            case "a synchronized reader of the test":
+                var numbers = TextReader.Synchronized(new Numbers());
+                var sum = 0;
+                Run(() => Interlocked.Add(ref sum, numbers.Read()), () => Interlocked.Add(ref sum, numbers.Read()));
+                Expect(sum == 1 + 2, $"{sum}");
+                break;
+            case "a synchronized stream of the test":
+                var counted = new CountingStream();
+                var synchronizedStream = Stream.Synchronized(counted);
+                Run(() => synchronizedStream.Write(new byte[2], 0, 2), () =>
+                {
+                    using var writer = new StreamWriter(synchronizedStream, leaveOpen: true);
+                    writer.Write("a");
+                });
+                Expect(counted.Count == 2, $"{counted.Count}");
+                break;
+            case "the console with a writer of the test":
+                counter = new CharacterCounter();
+                WithConsole(counter, () =>
+                {
+                    Run(() => Console.Write('x'), () => Console.Write('x'));
+                    Run(() => Console.Error.Write('x'), () => Console.Error.Write('x'));
+                });
+                // Other tests may print something meanwhile.
+                Expect(counter.Count >= 4, $"{counter.Count}");
+                break;
+            case "several calls with the lock of the console":
+                log = new StringWriter();
+                WithConsole(log, () => Run(() =>
+                {
+                    lock (Console.Out)
+                    {
+                        Console.Write("x");
+                        Console.Write("y");
+                    }
+                }, () => Console.Write("z")));
+                Expect(log.ToString().Contains("xy") && log.ToString().Contains('z'), $"{log}");
+                break;
+            case "the input of the console":
+                var input = Console.In;
+                Console.SetIn(new StringReader("1\n2\n"));
+                try
+                {
+                    sum = 0;
+                    Action add = () => Interlocked.Add(ref sum, int.Parse(Console.ReadLine()!));
+                    Run(add, add);
+                    Expect(sum == 1 + 2, $"{sum}");
+                }
+                finally
+                {
+                    Console.SetIn(input);
+                }
                 break;
             case "null objects":
                 Run(() =>
@@ -435,6 +552,12 @@ public static class UnsafeObjectTargets
                 Run(() => locked.Write(new byte[2], 0, 2), () => locked.Write(new byte[2], 0, 2));
                 Expect(locked.Length == 4, $"{locked.Length}");
                 break;
+            case "a class with a lock behind two writers":
+                locked = new LockedStream();
+                Action print = () => new StreamWriter(locked) { AutoFlush = true }.Write("a");
+                Run(print, print);
+                Expect(locked.Length == 2, $"{locked.Length}");
+                break;
             case "a Random with a lock":
                 var random = new LockedRandom();
                 Run(() => random.Next(), () => random.NextDouble());
@@ -456,6 +579,59 @@ public static class UnsafeObjectTargets
             default:
                 throw new ArgumentOutOfRangeException(nameof(how), how, null);
         }
+    }
+
+    /// <summary>It would count wrong if two threads used it at the same time.</summary>
+    private sealed class CharacterCounter : TextWriter
+    {
+        private readonly TextWriter _next;
+
+        public CharacterCounter(TextWriter? next = null) => _next = next ?? Null;
+
+        public int Count { get; private set; }
+
+        public override Encoding Encoding => Encoding.UTF8;
+
+        public override void Write(char value)
+        {
+            _next.Write(value);
+            Count++;
+        }
+    }
+
+    /// <summary>Others can look at the messages while it gets new ones.</summary>
+    private sealed class Messages : TextWriter
+    {
+        private readonly List<string?> _messages = new();
+
+        public string?[] All
+        {
+            get
+            {
+                lock (_messages)
+                {
+                    return _messages.ToArray();
+                }
+            }
+        }
+
+        public override Encoding Encoding => Encoding.UTF8;
+
+        public override void WriteLine(string? value)
+        {
+            lock (_messages)
+            {
+                _messages.Add(value);
+            }
+        }
+    }
+
+    /// <summary>It would return a number twice if two threads used it at the same time.</summary>
+    private sealed class Numbers : TextReader
+    {
+        private int _last;
+
+        public override int Read() => ++_last;
     }
 
     private sealed class LockedStream : MemoryStream
@@ -562,6 +738,44 @@ public static class UnsafeObjectTargets
         Expect(text.Length + stream.Length == 1, "Somebody else was faster.");
     }
 
+    public static void PrintsWithoutALock()
+    {
+        var output = new StringWriter();
+        WithConsole(output, () => Run(() =>
+        {
+            Console.Write("x");
+            Console.Write("y");
+        }, () => Console.Write("z")));
+        Expect(output.ToString().Contains("xy"), $"{output}");
+    }
+
+    public static void ReadsTheOutputTooEarly()
+    {
+        var output = new StringWriter();
+        WithConsole(output, () => Run(() => Console.WriteLine("a"), () => output.ToString()));
+    }
+
+    /// <summary>.NET locks a synchronized writer for each call.</summary>
+    public static void WritesUnderAnotherLock()
+    {
+        var (writer, gate) = (TextWriter.Synchronized(new StringWriter()), new object());
+        Run(() =>
+        {
+            lock (gate)
+            {
+                writer.Write("a");
+            }
+        }, () =>
+        {
+            lock (writer)
+            {
+                lock (gate)
+                {
+                }
+            }
+        });
+    }
+
     // -----------------------------------------------------------------
     // Scheduling points
     // -----------------------------------------------------------------
@@ -633,7 +847,14 @@ public static class UnsafeObjectTargets
             case "StringWriter that is null": Share<StringWriter?>(null)?.WriteLine("a"); break;
             case "encoding": Expect(writer.Encoding != null, how); break;
             case "text behind a writer": Expect(writer.GetStringBuilder() == text, how); break;
-            case "console": Console.Out.Write(""); break;
+            case "synchronized writer": TextWriter.Synchronized(writer).Write("a"); break;
+            case "synchronized writer of the test": TextWriter.Synchronized(Share(new CharacterCounter())).Write('a'); break;
+            case "console":
+                Console.Out.Write("");
+                Console.Write("");
+                break;
+            case "console that writes to a text": WithConsole(writer, () => Console.WriteLine("a")); break;
+            case "console that ignores the text": WithConsole(TextWriter.Null, () => Console.WriteLine("a")); break;
             case "argument": new MemoryStream(new byte[2]).CopyTo(stream); break;
             case "argument of the test": Expect(LengthOf(stream) == 0, how); break;
             case "delegate": new List<string> { "a", "b" }.ForEach(writer.Write); break;

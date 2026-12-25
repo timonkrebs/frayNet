@@ -470,6 +470,9 @@ Fray does not complain about what works in .NET nevertheless:
 A class of yours that is derived from one of these may use a lock, for example. Fray
 looks into the methods that it overrides.
 
+What threads print only matters if the test redirects the console, for example with
+`Console.SetOut(new StringWriter())`. `Console.Write` is a step as well then.
+
 A reader or writer uses the stream behind it, so another thread must not use that at the
 same time. Fray knows that a `StreamWriter` writes to its stream when you call `Flush` or
 `Dispose`, or after each call if `AutoFlush` is set, but not that its buffer is full. And a
@@ -494,7 +497,9 @@ not know whether the rest is enough.
   .NET, as in `orders.SelectMany(order => order.Items).ToList()`.
 - `Equals`, `GetHashCode`, `Compare`, `CompareTo`, `ToString` and `TryFormat` are a
   single step as well if whoever calls them may hold a lock. That goes for the keys of
-  a `ConcurrentDictionary`, for `Console.WriteLine(item)` and for calls by libraries.
+  a `ConcurrentDictionary`, for `Console.WriteLine(item)` and for calls by libraries. So
+  are the methods of a writer of yours that is behind `Console.Out`, or behind the result
+  of `TextWriter.Synchronized`.
 - Copying a struct is a single step. In reality, another thread can see a mixture of
   the old and the new value.
 - All threads see at once what one of them writes. Fray does not notice that a
@@ -648,8 +653,10 @@ Five things to know when a replay diverges:
   therefore diverge when it is replayed in a new process. Setting `Seed` instead
   avoids that, because it starts over with the first iteration.
 - What the test reads from files or the network has to be the same again. It does not
-  matter whether that takes more or less time. On another machine, the same goes for what
-  the test learns about it, such as `Environment.ProcessorCount`.
+  matter whether that takes more or less time. The same goes for random numbers:
+  `new Random(5)` returns the same ones again, `new Random()` and `Random.Shared` do not.
+  On another machine, it also goes for what the test learns about that, such as
+  `Environment.ProcessorCount`.
 - `SchedulerKind.Surw` recognizes places in the code by their stack traces, which
   change when .NET optimizes the code. It does not do that with rewritten code and
   debug builds. Release builds that only use the wrappers can diverge.
