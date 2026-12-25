@@ -94,6 +94,11 @@ internal static class UnsafeObjectCalls
         method.DeclaringType.FullName == typeof(ControlledDisposable).FullName ||
         method.DeclaringType.FullName == typeof(ControlledAsyncDisposable).FullName;
 
+    /// <summary>Whether the call uses <see cref="Console.Out"/> or <see cref="Console.In"/>, which the test may have replaced.</summary>
+    public static bool UsesConsole(MethodReference method) =>
+        method.DeclaringType.FullName == "System.Console" &&
+        (method.Name.StartsWith("Write", StringComparison.Ordinal) || method.Name is "Read" or "ReadLine");
+
     /// <summary>Whether objects of the type are not thread-safe, or it is a struct that belongs to one of them.</summary>
     public static bool IsUnsafeObject(TypeReference type)
     {
@@ -171,7 +176,7 @@ internal static class UnsafeObjectCalls
             case ChunkEnumerator or RuneEnumerator:
                 return method.Name == "MoveNext" ? (method.Name, Lifetime.Call) : (null, Lifetime.Result);
             case "System.Random":
-                return (isIrrelevant || method.Name == nameof(ToString) ? null : method.Name, Lifetime.Call);
+                return (isIrrelevant ? null : method.Name, Lifetime.Call);
             default:
                 var isUse = method.Name.StartsWithOneOf(MethodsOfStreams) ||
                     // This one writes to the stream what it still has.

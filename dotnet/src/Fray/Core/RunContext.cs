@@ -943,8 +943,55 @@ public sealed class RunContext
     // ---------------------------------------------------------------------
 
     /// <summary>
-    /// A scheduling point: the current thread is about to use a collection or a stream, for example. If
-    /// another one is as well, nothing keeps them from doing so at the same time.
+    /// The current thread is about to call a method of .NET that uses collections or streams, for
+    /// example. For that, .NET takes <paramref name="locks"/>, which the test can use as well, like
+    /// that of <see cref="Console.Out"/>. While it has them, it may call methods of the test.
+    /// </summary>
+    internal void CallOfNet<TOperation>(IEnumerable<object> locks, IEnumerable<TOperation> operations)
+        where TOperation : Operation, IUnsafeOperation
+    {
+        var taken = new List<object>();
+        try
+        {
+            foreach (var lockObject in locks)
+            {
+                MonitorEnter(lockObject);
+                taken.Add(lockObject);
+            }
+            foreach (var operation in operations)
+            {
+                UnsafeOperation(operation);
+            }
+        }
+        finally
+        {
+            // Only from now on, it depends on .NET how long the thread has them.
+            CurrentThread().LocksOfNet.AddRange(taken);
+        }
+    }
+
+    /// <summary>Whether .NET still has one of the locks for the current thread. See <see cref="CallOfNet"/>.</summary>
+    private bool HoldsLockOfNet(ThreadContext currentThread)
+    {
+        if (currentThread.LocksOfNet.Count == 0)
+        {
+            return false;
+        }
+        currentThread.LocksOfNet.RemoveAll(lockObject =>
+        {
+            var isReleased = !Monitor.IsEntered(lockObject);
+            if (isReleased)
+            {
+                UnlockImpl(GetLockContext(lockObject), currentThread, unlockBecauseOfWait: false);
+            }
+            return isReleased;
+        });
+        return currentThread.LocksOfNet.Count > 0;
+    }
+
+    /// <summary>
+    /// A scheduling point. If another thread is about to use the same object, nothing keeps them
+    /// from doing so at the same time.
     /// </summary>
     internal void UnsafeOperation<TOperation>(TOperation operation) where TOperation : Operation, IUnsafeOperation
     {
@@ -1148,9 +1195,10 @@ public sealed class RunContext
     }
 
     /// <summary>
-    /// Finds out about <see cref="ThreadContext.MayHoldUnknownLock"/>. That takes the time
-    /// of several steps, so tests that compare a lot do not look every time: when in
-    /// doubt, the thread is not interrupted.
+    /// Finds out about <see cref="ThreadContext.LocksOfNet"/> and
+    /// <see cref="ThreadContext.MayHoldUnknownLock"/>. The latter takes the time of several
+    /// steps, so tests that compare a lot do not look every time: when in doubt, the thread
+    /// is not interrupted.
     /// </summary>
     private bool FindUnknownLock(ThreadContext currentThread)
     {
@@ -1160,9 +1208,9 @@ public sealed class RunContext
             // constructor has already run before.
             return false;
         }
-        return currentThread.MayHoldUnknownLock ??=
+        return HoldsLockOfNet(currentThread) || (currentThread.MayHoldUnknownLock ??=
             _lockSearches++ > FreeLockSearches + _decisions / DecisionsPerLockSearch ||
-            CallbackHooks.AreUnderLock(currentThread.CallbackDepth);
+            CallbackHooks.AreUnderLock(currentThread.CallbackDepth));
     }
 
     private void CountStep(ThreadContext currentThread)

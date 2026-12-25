@@ -573,6 +573,38 @@ public static class CollectionTargets
                 });
                 Expect(map.Count == 2 && items.Count == 2 && queue.Count == 2, "Lost element");
                 break;
+            case "several calls with the lock of a synchronized collection":
+                map = Hashtable.Synchronized(new Hashtable { [1] = 1, [2] = 2 });
+                items = ArrayList.Synchronized(new ArrayList());
+                var pair = Stack.Synchronized(new Stack());
+                Run(() =>
+                {
+                    lock (map.SyncRoot)
+                    {
+                        foreach (DictionaryEntry entry in map)
+                        {
+                            Expect(entry.Key is 1 or 2 or 3 or 4, "key");
+                        }
+                    }
+                    lock (items.SyncRoot)
+                    {
+                        items.Add(1);
+                        items.Add(2);
+                    }
+                    lock (pair.SyncRoot)
+                    {
+                        pair.Push(1);
+                        pair.Push(2);
+                    }
+                }, () =>
+                {
+                    map.Add(3, 3);
+                    map[4] = 4;
+                    items.Add(3);
+                    Expect(pair.Count != 1, "Somebody was in between");
+                });
+                Expect(items[1] is not 3, "Somebody was in between");
+                break;
             case "concurrent collections":
                 var (counts, bag) = (new ConcurrentDictionary<string, int>(), new ConcurrentBag<int>());
                 Both(() =>
@@ -807,6 +839,17 @@ public static class CollectionTargets
                     table[Environment.CurrentManagedThreadId] = 1;
                     Expect(table.Count == count + 1, late);
                 });
+                break;
+            case "a Hashtable.Synchronized without its lock":
+                table = Hashtable.Synchronized(new Hashtable { [1] = 1 });
+                Run(() =>
+                {
+                    lock (table.SyncRoot)
+                    {
+                        table.Remove(1);
+                        table.Add(1, 2);
+                    }
+                }, () => Expect(table.ContainsKey(1), late)); // Reading does not take the lock.
                 break;
             case "a list with a lock for each call":
                 var list = new List<int>();

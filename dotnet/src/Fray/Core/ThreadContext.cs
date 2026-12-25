@@ -82,8 +82,14 @@ public sealed class ThreadContext
     /// </summary>
     internal bool? MayHoldUnknownLock { get; set; } = false;
 
+    /// <summary>
+    /// Locks that .NET has taken for a call of this thread (see <see cref="Core.RunContext.CallOfNet"/>),
+    /// at least at its last scheduling point. Others can need them for calls that Fray does not know.
+    /// </summary>
+    internal List<object> LocksOfNet { get; } = new();
+
     /// <summary>Whether other threads may only run if this one waits.</summary>
-    internal bool MustNotBeInterrupted => StaticConstructorDepth > 0 || MayHoldUnknownLock == true;
+    internal bool MustNotBeInterrupted => StaticConstructorDepth > 0 || MayHoldUnknownLock == true || LocksOfNet.Count > 0;
 
     /// <summary>
     /// Set once Fray unwinds this thread. Whatever its code throws afterwards is

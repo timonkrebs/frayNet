@@ -78,6 +78,9 @@ internal sealed class CollectionType
 
     private readonly Role _role;
 
+    /// <summary>Whether it takes a lock to use another collection, like the result of <see cref="Hashtable.Synchronized"/>.</summary>
+    private readonly bool _isSynchronized;
+
     // Only for classes of the test that are derived from one of .NET:
 
     private readonly bool _implementsInterface;
@@ -111,9 +114,12 @@ internal sealed class CollectionType
                 IsList = Lists.Contains(name);
                 IsDictionary = Dictionaries.Contains(name);
             }
-            else if ((space == "System.Collections.Concurrent" && !isEnumerator && !ancestor.IsValueType) ||
-                     // Such as the result of Hashtable.Synchronized.
-                     (ancestor.IsNested && ancestor.Name.StartsWith("Sync", StringComparison.Ordinal)))
+            else if (ancestor.IsNested && ancestor.Name.StartsWith("Sync", StringComparison.Ordinal))
+            {
+                _role = Role.ThreadSafe;
+                _isSynchronized = true;
+            }
+            else if (space == "System.Collections.Concurrent" && !isEnumerator && !ancestor.IsValueType)
             {
                 _role = Role.ThreadSafe;
             }
@@ -170,6 +176,18 @@ internal sealed class CollectionType
     /// </summary>
     public bool HasOwnCodeFor(CollectionUse use) => _implementsInterface ||
         (use is CollectionUse.SetItem or CollectionUse.Write ? _overridesChanges : _overridesReads);
+
+    /// <summary>The locks that .NET takes to use the collection. The test can use them as well.</summary>
+    public IEnumerable<object> LocksFor(object collection, CollectionUse use)
+    {
+        // Those who read a Hashtable do not need the lock.
+        if (!_isSynchronized || (collection is Hashtable && use is not (CollectionUse.SetItem or CollectionUse.Write)))
+        {
+            return Array.Empty<object>();
+        }
+        using var engineScope = FrayRuntime.EnterEngine();
+        return new[] { ((ICollection)collection).SyncRoot };
+    }
 
     public static CollectionType Of(object obj) => Types.GetValue(obj.GetType(), static type => new CollectionType(type));
 

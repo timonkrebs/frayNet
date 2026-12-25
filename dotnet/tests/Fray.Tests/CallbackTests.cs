@@ -3,6 +3,7 @@ using Xunit;
 namespace Fray.Tests;
 
 /// <summary>Rewritten methods that .NET calls to compare, hash or print something.</summary>
+[Collection(UnsafeObjectTests.UsesTheConsole)]
 public class CallbackTests : IClassFixture<RewrittenAssemblyFixture>
 {
     private readonly RewrittenAssemblyFixture _fixture;

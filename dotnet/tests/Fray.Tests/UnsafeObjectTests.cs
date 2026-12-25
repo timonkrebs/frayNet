@@ -6,8 +6,12 @@ using Xunit;
 namespace Fray.Tests;
 
 /// <summary>Rewritten code whose threads share a StringBuilder, a Random, a stream, or a reader or writer.</summary>
+[Collection(UsesTheConsole)]
 public class UnsafeObjectTests : IClassFixture<RewrittenAssemblyFixture>
 {
+    /// <summary>For tests that redirect the console. All of them have the same one, so they must not run at the same time.</summary>
+    public const string UsesTheConsole = "Console";
+
     private readonly RewrittenAssemblyFixture _fixture;
 
     public UnsafeObjectTests(RewrittenAssemblyFixture fixture) => _fixture = fixture;
@@ -44,16 +48,23 @@ public class UnsafeObjectTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("StringBuilder.Append and StringBuilder.ToString (in an interpolated string)")]
     [InlineData("StringBuilder.Append and StringBuilder.ToString (in a sum)")]
     [InlineData("StringBuilder.Append and StringBuilder.Append (of the other one)")]
+    [InlineData("StringBuilder.Append and StringBuilder.Equals")]
+    [InlineData("StringBuilder.ToString and DbConnectionStringBuilder.AppendKeyValuePair")]
     [InlineData("StringBuilder.Remove and StringBuilder.get_Chars")]
     [InlineData("StringBuilder.Replace and StringBuilder.set_Chars")]
     [InlineData("StringBuilder.EnsureCapacity and StringBuilder.set_Chars")]
     [InlineData("StringBuilder.set_Length and StringBuilder.GetChunks")]
+    [InlineData("StringBuilder.set_Length and StringBuilder.GetChunks (which goes on)")]
     [InlineData("StringBuilder.Clear and StringBuilder.Clear (as a delegate)")]
+#if NET11_0_OR_GREATER
+    [InlineData("StringBuilder.MoveChunks and StringBuilder.ToString")]
+#endif
     [InlineData("StringWriter.WriteLine and StringWriter.ToString")]
     [InlineData("StringWriter.Write and StringBuilder.ToString")]
     [InlineData("StringWriter.WriteLine and StringWriter.WriteLine (as a delegate)")]
     [InlineData("StringWriter.WriteLine and StringWriter.ToString (in a generic method)")]
     [InlineData("TextWriter.SyncTextWriter.WriteLine and StringWriter.ToString")]
+    [InlineData("TextWriter.SyncTextWriter.WriteLine and TextWriter.SyncTextWriter.WriteLine (of another one)")]
     [InlineData("UnsafeObjectTargets.Utf8Writer.Write and UnsafeObjectTargets.Utf8Writer.ToString")]
     [InlineData("Random.Next and Random.Next")]
     [InlineData("Random.Next and Random.Next (without a seed)")]
@@ -67,16 +78,20 @@ public class UnsafeObjectTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("MemoryStream.Seek and MemoryStream.CopyTo")]
     [InlineData("MemoryStream.SetLength and MemoryStream.Read")]
     [InlineData("MemoryStream.set_Capacity and MemoryStream.Write")]
+    [InlineData("MemoryStream.Write and MemoryStream.Dispose")]
+    [InlineData("MemoryStream.Write and MemoryStream.Close")]
     [InlineData("MemoryStream.Write and Stream.CopyTo")]
     [InlineData("MemoryStream.Write and MemoryStream.WriteTo")]
     [InlineData("MemoryStream.Write and JsonSerializer.Serialize")]
     [InlineData("MemoryStream.ReadByte and SHA256.HashData")]
     [InlineData("MemoryStream.Write and XElement.Save")]
     [InlineData("UnsafeObjectTargets.CountingStream.Write and UnsafeObjectTargets.CountingStream.ToArray")]
+    [InlineData("LockedBuffer.SetLength and LockedBuffer.Read")]
     [InlineData("StreamReader.ReadLine and StreamReader.ReadLine")]
     [InlineData("StreamReader.Peek and StreamReader.get_EndOfStream")]
     [InlineData("StreamReader.ReadLine and MemoryStream.ReadByte")]
     [InlineData("StreamReader.ReadToEnd and MemoryStream.set_Position")]
+    [InlineData("StreamReader.Dispose and MemoryStream.Write")]
     [InlineData("StreamReader.ReadLineAsync and StreamReader.ReadToEndAsync")]
     [InlineData("StringReader.ReadLine and StringReader.ReadToEnd")]
     [InlineData("BinaryReader.ReadInt32 and BinaryReader.ReadChar")]
@@ -102,15 +117,32 @@ public class UnsafeObjectTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("FileStream.ReadByte and FileStream.get_Position")]
     [InlineData("FileStream.Write and FileStream.Close")]
     [InlineData("FileStream.ReadByte and FileStream.CopyTo")]
+    [InlineData("BinaryWriter.get_BaseStream and FileStream.Write")]
     public void FindsSimultaneousCalls(string calls)
     {
         var result = Explore(() => Target<Action<string>>("CallsAtTheSameTime")(calls));
 
-        Assert.True(result.BugFound is CollectionRaceException, result.ErrorReport ?? "There was no report.");
         var methods = calls.Split(" (")[0].Split(" and ");
+        AssertReports(result, methods[0], methods[1]);
+    }
+
+    private static void AssertReports(FrayResult result, string first, string second)
+    {
+        Assert.True(result.BugFound is CollectionRaceException, result.ErrorReport ?? "There was no report.");
         Assert.True(
-            result.BugFound.Message.Contains($"one calls {methods[0]}, and the other one calls {methods[1]}.") ||
-            result.BugFound.Message.Contains($"one calls {methods[1]}, and the other one calls {methods[0]}."), result.BugFound.Message);
+            result.BugFound.Message.Contains($"one calls {first}, and the other one calls {second}.") ||
+            result.BugFound.Message.Contains($"one calls {second}, and the other one calls {first}."), result.BugFound.Message);
+    }
+
+    [Fact]
+    public void ItDoesNotMatterWhoIsFirst()
+    {
+        var reports = Enumerable.Range(1, 20).Select(seed => FrayTestRunner.Run(
+            () => Target<Action<string>>("CallsAtTheSameTime")("MemoryStream.Write and MemoryStream.ToArray"),
+            new FrayConfiguration { Iterations = 100, Seed = seed }).BugFound?.Message);
+        // The one that comes second notices the other one, and is named first.
+        Assert.Equal(new[] { "MemoryStream.ToArray", "MemoryStream.Write" },
+            reports.Select(report => Regex.Match(report ?? "", @"one calls ([\w.]+),").Groups[1].Value).Distinct().Order());
     }
 
     [Theory]
@@ -206,16 +238,33 @@ public class UnsafeObjectTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("readers of a stream")]
     [InlineData("the stream of a reader that has read ahead")]
     [InlineData("the length of a stream while another one writes")]
-    [InlineData("a stream that ignores Flush")]
+    [InlineData("streams and writers that ignore Flush")]
+    [InlineData("the next character of a reader")]
     [InlineData("async methods of a file")]
     [InlineData("the length of a file that nobody writes to")]
     [InlineData("a pipe with a reader and a writer")]
+    [InlineData("a connection with a reader and a writer")]
     [InlineData("synchronized writers")]
     [InlineData("synchronized streams")]
+    [InlineData("several calls with the lock of a synchronized writer")]
+    [InlineData("a stream with the lock of a synchronized one")]
+    [InlineData("a synchronized writer of the test")]
+    [InlineData("a synchronized writer of the test that uses another one")]
+    [InlineData("a synchronized writer of the test with a lock of its own")]
+    [InlineData("a synchronized reader of the test")]
+    [InlineData("a synchronized stream of the test")]
+    [InlineData("a synchronized stream with a lock of its own")]
+    [InlineData("the console with a writer of the test")]
+    [InlineData("the console while another thread redirects it")]
+    [InlineData("several calls with the lock of the console")]
+    [InlineData("the input of the console")]
     [InlineData("null objects")]
     [InlineData("a stream that others have closed already")]
-    [InlineData("writers that leave the stream open")]
+    [InlineData("readers and writers that leave the stream open")]
     [InlineData("a class with a lock")]
+    [InlineData("a writer with a lock")]
+    [InlineData("a class of a library with a lock")]
+    [InlineData("a class with a lock behind two writers")]
     [InlineData("a Random with a lock")]
     [InlineData("a class of its own")]
     [InlineData("one per thread")]
@@ -232,6 +281,32 @@ public class UnsafeObjectTests : IClassFixture<RewrittenAssemblyFixture>
     {
         var result = Explore(() => Target<Action<string>>("ChecksBeforeItActs")(what));
         Assert.Equal("Somebody else was faster.", result.BugFound?.Message);
+    }
+
+    // -----------------------------------------------------------------
+    // Synchronized writers
+    // -----------------------------------------------------------------
+
+    [Fact]
+    public void FindsOutputInAnotherOrder()
+    {
+        var result = Explore(Target<Action>("PrintsWithoutALock"));
+        Assert.Equal("xzy", result.BugFound?.Message);
+    }
+
+    [Fact]
+    public void FindsWhoReadsTheOutputTooEarly()
+    {
+        var result = Explore(Target<Action>("ReadsTheOutputTooEarly"));
+        AssertReports(result, "Console.WriteLine", "StringWriter.ToString");
+        Assert.StartsWith("Two threads use the same StringWriter at the same time, ", result.BugFound!.Message);
+    }
+
+    [Fact]
+    public void FindsDeadlocksWithTheLockOfAWriter()
+    {
+        var result = Explore(Target<Action>("WritesUnderAnotherLock"));
+        Assert.True(result.BugFound is DeadlockException, result.ErrorReport ?? "There was no report.");
     }
 
     // -----------------------------------------------------------------
@@ -273,11 +348,19 @@ public class UnsafeObjectTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("StringWriter that is null", 0)]
     [InlineData("encoding", 0)]
     [InlineData("text behind a writer", 0)]
+    [InlineData("synchronized writer", 2)]
+    [InlineData("name of a synchronized writer", 0)]
+    [InlineData("synchronized writer of the test", 1)]
     [InlineData("console", 0)]
+    [InlineData("console that writes to a text", 2)]
+    [InlineData("console that reads a text", 2)]
+    [InlineData("console that ignores the text", 0)]
     [InlineData("argument", 1)]
     [InlineData("argument of the test", 1)]
     [InlineData("delegate", 2)]
     [InlineData("stream of the test", 1)]
+    [InlineData("writer of a library", 1)]
+    [InlineData("stream behind a writer", 0)]
     public void CountsTheStepsOfASharedObject(string how, int steps) =>
         Assert.Equal(steps, Steps.Count(() => Target<Action<string>>("UsesASharedObject")(how)));
 
@@ -330,8 +413,12 @@ public class UnsafeObjectTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("with an interpolated string", 2)]
     [InlineData("in another list", 1)]
     [InlineData("in a writer", 1)]
+    [InlineData("in an XML writer", 1)]
     [InlineData("with one of its methods", 1)]
+    [InlineData("through an enumerator", 2)]
     [InlineData("through its buffer", 2)]
+    [InlineData("through a part of its buffer", 2)]
+    [InlineData("to an async stream", 1)]
     [InlineData("to another object", 1)]
     [InlineData("not at all", 0)]
     public void AnObjectIsOnlyPrivateUntilOthersMayKnowIt(string how, int steps) =>
