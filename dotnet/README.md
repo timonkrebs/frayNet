@@ -513,7 +513,8 @@ not know whether the rest is enough.
   are the methods of a writer of yours that is behind `Console.Out`, or behind the result
   of `TextWriter.Synchronized`.
 - Copying a struct is a single step. In reality, another thread can see a mixture of
-  the old and the new value.
+  the old and the new value. In a 32-bit process, that goes for a `long` and a `double`
+  as well.
 - All threads see at once what one of them writes. Fray does not notice that a
   `volatile` is missing. In reality, that is more likely to cause trouble on ARM
   processors, such as those of current Macs, than on others.
@@ -559,7 +560,8 @@ This runs the tests on every supported version of .NET that the SDK can build fo
 so all of them have to be installed. `dotnet test --framework net10.0` runs them on
 a single one. `tests/readme.sh net10.0` does what this file says about
 [rewriting](#testing-plain-code-with-the-il-rewriter) and [packages](#packages) in an
-empty directory. CI runs both on Linux, Windows and macOS.
+empty directory. CI runs both on Linux, Windows and macOS, also on Windows for ARM and
+in 32-bit processes.
 
 With `TrackTimelineCoverage` enabled, the runner counts distinct
 thread-ordering behaviors across iterations (upstream's timeline coverage):
@@ -608,8 +610,9 @@ reading a file, [takes real time](#tasks-of-libraries).
   else to do, and neither has a loop that calls `Thread.Yield()`. If that goes for
   all the threads that do not wait, a millisecond passes with every round.
 - A timer with a period never stops, but it does not hide a deadlock: if no other
-  thread continues for 1,000 ticks, Fray assumes that none of them waits for a tick. The
-  same goes for a loop that does nothing but wait for a `PeriodicTimer`.
+  thread continues for 1,000 ticks, or for 250 in a 32-bit process, Fray assumes that none
+  of them waits for a tick. The same goes for a loop that does nothing but wait for a
+  `PeriodicTimer`.
 
 With `IgnoreTimedBlock = false`, timeouts always elapse in their order. This takes
 as long as in reality, unless `VirtualClock = true`.
