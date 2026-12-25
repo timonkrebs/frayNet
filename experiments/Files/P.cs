@@ -5,7 +5,27 @@ using Fray;
 using Fray.Rewriter;
 
 // Files <Fray.TargetCode.dll>: whether .NET reads files at once or later, whether pipes wait for a reader, and what Fray makes of it.
-Console.WriteLine($"== .NET {Environment.Version} on {Environment.OSVersion}, {Environment.ProcessorCount} processors");
+if (args is ["busy"])
+{
+    // Ends together with the process that has started it, or after a while.
+    var end = Stopwatch.StartNew();
+    for (var i = 0; i < Environment.ProcessorCount; i++)
+    {
+        new Thread(() => { var x = 0; while (true) { x++; } }) { IsBackground = true }.Start();
+    }
+    Console.In.ReadToEndAsync().Wait(TimeSpan.FromMinutes(5));
+    return;
+}
+var busy = new List<Process>();
+if (args is [_, "busy", ..])
+{
+    for (var i = 0; i < 2; i++)
+    {
+        busy.Add(Process.Start(new ProcessStartInfo(Environment.ProcessPath!, [typeof(Program).Assembly.Location, "busy"]) { RedirectStandardInput = true })!);
+    }
+    Thread.Sleep(1000);
+}
+Console.WriteLine($"== .NET {Environment.Version} on {Environment.OSVersion}, {Environment.ProcessorCount} processors, {(busy.Count > 0 ? "busy" : "idle")}");
 
 // How many of 100 reads have completed by the time the method returns, and how many methods have never waited.
 void Reads(string name, string? content, bool isFresh)
@@ -80,7 +100,7 @@ if (args.Length > 0)
         var iterations = new List<int>();
         var missed = 0;
         var watch = Stopwatch.StartNew();
-        for (var seed = 0; seed < 150 && watch.Elapsed.TotalSeconds < 60; seed++)
+        for (var seed = 0; seed < 150 && watch.Elapsed.TotalSeconds < 45; seed++)
         {
             var result = FrayTestRunner.Run(target, new FrayConfiguration { Iterations = 1000, Seed = seed, AllowUncontrolledThreads = true });
             iterations.Add(result.Iterations);
@@ -88,4 +108,9 @@ if (args.Length > 0)
         }
         Console.WriteLine($"{name}: missed {missed} of {iterations.Count}, iterations {string.Join(' ', iterations)}");
     }
+}
+foreach (var process in busy)
+{
+    process.StandardInput.Close();
+    process.WaitForExit();
 }
