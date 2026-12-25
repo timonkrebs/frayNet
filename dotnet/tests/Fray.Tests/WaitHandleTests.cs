@@ -66,16 +66,24 @@ public class WaitHandleTests : IClassFixture<RewrittenAssemblyFixture>
 
     /// <summary>Nobody can say in which order Windows does this.</summary>
     [Fact]
-    public void MutexesOfOneWaitAreAbandonedOneAfterTheOther()
-    {
-        var target = Target<Func<int>>("TwoMutexesAreAbandoned");
-        var found = new SortedSet<int>();
-        var result = Explore(() => found.Add(target()));
-        Assert.True(result.BugFound == null, result.ErrorReport);
-        var first = Environment.Version.Major >= 11 ? 1 : 0;
-        Assert.Equal(OperatingSystem.IsWindows() ? new[] { 0, 1 } : new[] { first }, found);
+    public void MutexesOfOneWaitAreAbandonedOneAfterTheOther() => FindsEveryResult("TwoMutexesAreAbandoned",
+        OperatingSystem.IsWindows() ? new[] { "0", "1" } : new[] { Environment.Version.Major >= 11 ? "1" : "0" });
 
-        WithoutFray.Run(() => Assert.Contains(target(), found));
+    /// <summary>Only on Windows, others can already have the first one while the thread still owns the second one.</summary>
+    [Fact]
+    public void MutexesAreAbandonedTogether() => FindsEveryResult("SomebodyLooksAtTwoMutexes", OperatingSystem.IsWindows()
+        ? new[] { "False, False", "False, True", "True, False", "True, True" }
+        : new[] { "False, False", "False, True", "True, True" });
+
+    private void FindsEveryResult(string method, params string[] expected)
+    {
+        var target = Target<Func<string>>(method);
+        var results = new SortedSet<string>(StringComparer.Ordinal);
+        var result = Explore(() => results.Add(target()));
+        Assert.True(result.BugFound == null, result.ErrorReport);
+        Assert.Equal(expected, results);
+
+        WithoutFray.Run(() => Assert.Contains(target(), results));
     }
 
     [Theory]

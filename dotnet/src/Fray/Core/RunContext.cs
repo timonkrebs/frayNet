@@ -939,11 +939,15 @@ public sealed class RunContext
             // .NET 11 no longer leaves this to its platform layer and starts with the last one.
             Array.Reverse(mutexes);
         }
-        // Others may notice that it still owns them, even if they already know that it has ended.
-        BeforeHandleOperation(mutexes);
-        foreach (var mutex in mutexes)
+        // Others may notice that it still owns them, even if they already know that it has ended. On Windows, they
+        // can already have one of them while it still owns the next one.
+        foreach (var together in mutexes.Chunk(OperatingSystem.IsWindows() ? 1 : mutexes.Length))
         {
-            mutex.Abandon();
+            BeforeHandleOperation(together);
+            foreach (var mutex in together)
+            {
+                mutex.Abandon();
+            }
         }
     }
 
