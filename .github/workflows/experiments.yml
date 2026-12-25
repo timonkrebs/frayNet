@@ -7,7 +7,26 @@ on:
       - '.github/workflows/experiments.yml'
 
 jobs:
+  readme:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+            11.0.x
+      - name: README
+        shell: bash
+        run: experiments/readme.sh net10.0
   compare:
+    if: false
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
