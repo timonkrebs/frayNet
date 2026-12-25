@@ -206,8 +206,9 @@ tasks: `HttpClient`, `File`, streams, sockets, `JsonSerializer` or
 as well.
 
 - If your code completes the task, everything stays under Fray's control. That goes for an
-  `HttpClient` whose `HttpMessageHandler` belongs to the test, for example: the client
-  goes on where the handler ends, like in .NET.
+  `HttpClient` whose `HttpMessageHandler` belongs to the test, for example, or for a `Pipe`
+  that it writes to: the client goes on where the handler ends, like in .NET, and the
+  reader on a thread of its own.
 - Otherwise the task depends on something that takes real time, such as a disk. Fray lets
   other threads go on in the meantime, for a different number of steps in every
   iteration, and lets the test notice at some point that the task has completed. If all
@@ -559,7 +560,8 @@ This runs the tests on every supported version of .NET that the SDK can build fo
 so all of them have to be installed. `dotnet test --framework net10.0` runs them on
 a single one. `tests/readme.sh net10.0` does what this file says about
 [rewriting](#testing-plain-code-with-the-il-rewriter) and [packages](#packages) in an
-empty directory. CI runs both on Linux, Windows and macOS.
+empty directory. CI runs both on Linux, Windows and macOS, also on Windows for ARM and
+in 32-bit processes.
 
 With `TrackTimelineCoverage` enabled, the runner counts distinct
 thread-ordering behaviors across iterations (upstream's timeline coverage):

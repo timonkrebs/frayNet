@@ -1,3 +1,4 @@
+using System.Threading.Channels;
 using System.Threading.Tasks.Sources;
 
 namespace Fray.TargetLibrary;
@@ -12,9 +13,6 @@ public sealed class Mailbox : IValueTaskSource<int>
     private ManualResetValueTaskSourceCore<bool> _firstLetter = new() { RunContinuationsAsynchronously = true };
     private int _letters;
 
-    /// <summary>How long it takes in the thread pool until they notice the first letter.</summary>
-    public int DelayMs { get; init; }
-
     public ValueTask<int> WaitForLettersAsync() => new(this, _firstLetter.Version);
 
     public void Add()
@@ -25,6 +23,13 @@ public sealed class Mailbox : IValueTaskSource<int>
         }
     }
 
+    /// <summary>Somebody else writes the letter.</summary>
+    public void AddLater(int delayMs) => ThreadPool.QueueUserWorkItem(_ =>
+    {
+        Thread.Sleep(delayMs);
+        Add();
+    });
+
     public int GetResult(short token)
     {
         _firstLetter.GetResult(token);
@@ -34,12 +39,23 @@ public sealed class Mailbox : IValueTaskSource<int>
     public ValueTaskSourceStatus GetStatus(short token) => _firstLetter.GetStatus(token);
 
     public void OnCompleted(Action<object?> continuation, object? state, short token,
-        ValueTaskSourceOnCompletedFlags flags)
+        ValueTaskSourceOnCompletedFlags flags) => _firstLetter.OnCompleted(continuation, state, token, flags);
+}
+
+/// <summary>Here, they get one letter each, and also go on in the thread pool.</summary>
+public sealed class Inbox
+{
+    private readonly Channel<int> _letters = Channel.CreateUnbounded<int>();
+
+    public ValueTask<int> TakeAsync() => _letters.Reader.ReadAsync();
+
+    public async IAsyncEnumerable<int> TakeAllAsync()
     {
-        _firstLetter.OnCompleted(state =>
+        while (true)
         {
-            Thread.Sleep(DelayMs);
-            continuation(state);
-        }, state, token, flags);
+            yield return await TakeAsync();
+        }
     }
+
+    public bool Add(int letter) => _letters.Writer.TryWrite(letter);
 }

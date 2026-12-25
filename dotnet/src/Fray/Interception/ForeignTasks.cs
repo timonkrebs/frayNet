@@ -56,6 +56,9 @@ internal sealed class ForeignTasks
     private readonly RunContext _runContext;
     private readonly ConditionalWeakTable<Task, ForeignTask> _all = new();
 
+    /// <summary>Those that had to wait for something, but were over as soon as the test could look at them.</summary>
+    private readonly ConditionalWeakTable<Task, object?> _over = new();
+
     /// <summary>Those whose stand-ins have not completed yet and will not do so by themselves.</summary>
     private readonly List<ForeignTask> _pending = new();
 
@@ -104,12 +107,17 @@ internal sealed class ForeignTasks
             return task;
         }
         // An async method only has such a task if it was suspended.
-        var wasSuspended = method != null || TaskDependencies.IsRuntimeAsync(task);
-        if (HasEndedAtOnce(task.IsCompleted && !wasSuspended, () => task.IsCompleted))
+        var hadToWait = method != null || TaskDependencies.IsRuntimeAsync(task);
+        if (HasEndedAtOnce(hadToWait && !_over.TryGetValue(task, out _), () => task.IsCompleted))
         {
+            if (hadToWait)
+            {
+                // It must not look as if it was still going on when the test gets it once more.
+                _over.AddOrUpdate(task, null);
+            }
             return task;
         }
-        if (task.IsCompleted && !wasSuspended)
+        if (task.IsCompleted && !hadToWait)
         {
             // Others may get the same task for the same result.
             task = (TTask)ForeignTask.Copy(task);
@@ -119,20 +127,25 @@ internal sealed class ForeignTasks
     }
 
     /// <summary>
-    /// Whether a method had done everything when it returned. This is noted down for replays, because another
-    /// thread may just have been fast enough for that.
+    /// Whether the test learns at once that a method has done everything. This is noted down for replays, because
+    /// another thread may just have been fast enough for that.
     /// </summary>
-    /// <param name="hasEnded">Whether it looks like that now.</param>
+    /// <param name="hadToWait">
+    /// Whether something was still going on when the method was about to return, as far as one can tell. It may be over by
+    /// now. The test sees that sometimes at once, and sometimes later, as if it had taken longer.
+    /// </param>
     /// <param name="isCompleted">Whether everything is done by the time of the call.</param>
-    public bool HasEndedAtOnce(bool hasEnded, Func<bool> isCompleted)
+    public bool HasEndedAtOnce(bool hadToWait, Func<bool> isCompleted)
     {
+        var looksAtOnce = _runContext.Randomness.NextInt() % 2 == 0;
         var recording = _runContext.Randomness as ControlledRandom;
         if (recording?.NextObservation() is not { } hadEnded)
         {
+            var hasEnded = isCompleted() && (looksAtOnce || !hadToWait);
             recording?.Observe(hasEnded);
             return hasEnded;
         }
-        if (hadEnded && !hasEnded)
+        if (hadEnded)
         {
             SpinWait.SpinUntil(isCompleted, LongWaitMs);
         }

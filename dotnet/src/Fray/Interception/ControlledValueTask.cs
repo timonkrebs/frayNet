@@ -206,8 +206,9 @@ public static class ControlledValueTask
         {
             return valueTask;
         }
-        // Without a source, there is no failure.
-        if (foreignTasks.HasEndedAtOnce(source == null || valueTask.IsFaulted || valueTask.IsCanceled, () => valueTask.IsCompleted))
+        // A failure needs a source, even if there was nothing to wait for.
+        var hadToWait = source != null && !valueTask.IsFaulted && !valueTask.IsCanceled;
+        if (foreignTasks.HasEndedAtOnce(hadToWait, () => valueTask.IsCompleted))
         {
             return valueTask;
         }
@@ -226,7 +227,8 @@ public static class ControlledValueTask
         {
             return valueTask;
         }
-        if (foreignTasks.HasEndedAtOnce(source == null || valueTask.IsFaulted || valueTask.IsCanceled, () => valueTask.IsCompleted))
+        var hadToWait = source != null && !valueTask.IsFaulted && !valueTask.IsCanceled;
+        if (foreignTasks.HasEndedAtOnce(hadToWait, () => valueTask.IsCompleted))
         {
             return valueTask;
         }

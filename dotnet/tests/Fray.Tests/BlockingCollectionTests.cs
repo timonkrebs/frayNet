@@ -44,6 +44,7 @@ public class BlockingCollectionTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("SomebodyCompletesACollectionWithoutALimit", "ArgumentException", "InvalidOperationException", "added to 0")]
     [InlineData("SomebodyUsesOneAndCompletesTheOther", "ArgumentException", "InvalidOperationException", "added to 0", "added to 1")]
     [InlineData("SomebodyDisposesOfOneAndMakesRoomInTheOther", "ObjectDisposedException", "added to 1")]
+    [InlineData("SomebodyDisposesOfOneAndCompletesTheOther", "ArgumentException", "ObjectDisposedException")]
     [InlineData("SomebodyAddsAnItemAndCancels", "canceled", "took 1")]
     [InlineData("SomebodyDisposesOfOneAndUsesTheOther", "ObjectDisposedException", "took 1")]
     public void FindsEveryResult(string method, params string[] expected)

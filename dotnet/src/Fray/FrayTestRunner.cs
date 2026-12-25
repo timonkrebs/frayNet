@@ -245,6 +245,7 @@ public static class FrayTestRunner
             if (!HasEnded(iterationThread, config.IterationTimeoutMs))
             {
                 FrayRuntime.Uninstall(context);
+                LeaveBehind(context);
                 var hang = new FrayInternalException(
                     $"Iteration {iteration} did not finish within {config.IterationTimeoutMs}ms. " +
                     "This usually means a controlled thread blocked outside of Fray's primitives.\n" +
@@ -336,6 +337,23 @@ public static class FrayTestRunner
             }
         }
         return true;
+    }
+
+    /// <summary>The threads of an iteration that has not ended may never do so. The process has to end all the same.</summary>
+    private static void LeaveBehind(RunContext context)
+    {
+        // Some may still be going on, and start others.
+        for (var i = 0; i < context.RegisteredThreads.Count; i++)
+        {
+            try
+            {
+                context.RegisteredThreads[i].Thread.IsBackground = true;
+            }
+            catch (ThreadStateException)
+            {
+                // This one has ended.
+            }
+        }
     }
 
     /// <summary>

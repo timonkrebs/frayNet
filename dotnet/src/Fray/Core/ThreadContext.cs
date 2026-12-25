@@ -144,7 +144,19 @@ public sealed class ThreadContext
     {
         // On Windows, .NET can run code of the test meanwhile: a window of the thread may get a message.
         using var engineScope = FrayRuntime.EnterEngine();
-        _signal.Wait();
+        while (true)
+        {
+            try
+            {
+                _signal.Wait();
+                return;
+            }
+            catch (ThreadInterruptedException)
+            {
+                // It still is not its turn. After the time limit of a test, its own code does this as well.
+                UncontrolledCode.Current?.OnForeignInterrupt();
+            }
+        }
     }
 
     /// <summary>Allows the (parked) thread to resume.</summary>

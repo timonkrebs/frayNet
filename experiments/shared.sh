@@ -3,7 +3,7 @@
 cd "$(dirname "$0")"; f=$1; n=$2; rounds=$3; log=$(mktemp); ./readme.sh $f > "$log" 2>&1 || { tail -20 "$log"; exit 1; }; work=$(sed -n 's/^Working in //p' "$log" | tr -d '\r'); echo "$work"
 export HOME="$work/home" APPDATA="$work/home" NUGET_PACKAGES="$work/packages" DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 DOTNET_CLI_UI_LANGUAGE=en; cd "$work/solution" || exit 1; failed=0
 dotnet new sln --name All > /dev/null; sln=$(ls All.sln*)
-for i in $(seq $n); do cp -r Shop.Tests Tests$i; rm -rf Tests$i/bin Tests$i/obj; mv Tests$i/Shop.Tests.csproj Tests$i/Tests$i.csproj; sed -i "s/StockTests/StockTests$i/g" Tests$i/StockTests.cs; done
+for i in $(seq $n); do cp -r Shop.Tests Tests$i; rm -rf Tests$i/bin Tests$i/obj; mv Tests$i/Shop.Tests.csproj Tests$i/Tests$i.csproj; sed -i.old "s/StockTests/StockTests$i/g" Tests$i/StockTests.cs; done
 dotnet sln $sln add Shop $(for i in $(seq $n); do echo Tests$i; done) > /dev/null
 cat > Directory.Build.props <<'X'
 <Project><PropertyGroup><OutputPath>$(MSBuildThisFileDirectory)bin\</OutputPath><AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath></PropertyGroup></Project>

@@ -1,4 +1,5 @@
 using System.Threading.Tasks.Sources;
+using Fray.Core;
 using Fray.Core.Contexts;
 
 namespace Fray.Interception;
@@ -53,6 +54,11 @@ internal abstract class ForeignValueTask : IPendingValueTask
 
     private void ThrowIfPending()
     {
+        if (!_completion.StandIn.IsCompleted && FrayRuntime.ControlledContext() is { } runContext)
+        {
+            // Maybe it is just about to complete.
+            runContext.BeforeObjectOperation(this, MemoryOpType.MemoryRead);
+        }
         if (!_completion.StandIn.IsCompleted)
         {
             throw new InvalidOperationException("The asynchronous operation has not completed.");

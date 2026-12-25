@@ -240,6 +240,13 @@ public static class BlockingCollectionTargets
         Run(
             () => Expect(BlockingCollection<string>.TakeFromAny(both, out var item) == 1 && item == "g", "Wrong item."),
             () => both[1].Add("g"));
+
+        // But they must all be there to begin with.
+        both[1].Add("h");
+        both[0].Dispose();
+        Throws<ObjectDisposedException>(() => BlockingCollection<string>.AddToAny(both, "i"));
+        Throws<ObjectDisposedException>(() => BlockingCollection<string>.TakeFromAny(both, out _));
+        Expect(both[1].Take() == "h" && both[1].Count == 0, "Nothing has happened to the other one.");
     }
 
     /// <summary>Returns what happens to an item that one thread wants to add.</summary>
@@ -299,6 +306,17 @@ public static class BlockingCollectionTargets
             disposed.Dispose();
             full.Take();
         }, disposed, full);
+    }
+
+    public static string SomebodyDisposesOfOneAndCompletesTheOther()
+    {
+        using var completed = new BlockingCollection<int>(1) { 1 };
+        using var disposed = new BlockingCollection<int>(1) { 1 };
+        return AddWhile(() =>
+        {
+            disposed.Dispose();
+            completed.CompleteAdding();
+        }, disposed, completed);
     }
 
     /// <summary>Returns what a thread gets that wants to take an item.</summary>
