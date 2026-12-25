@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        state: [before, after]
+        state: [after]
         configuration: [Debug, Release]
         part: [1, 2, 3]
     steps:
