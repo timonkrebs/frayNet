@@ -12,6 +12,11 @@ var cases = new (string Name, Func<(Action Wait, Action Signal)> Create)[]
     ("Monitor.Wait, Pulse and Interrupt with the lock", () => { var gate = new object(); return (() => { lock (gate) { Monitor.Wait(gate); } }, () => { Monitor.Enter(gate); Monitor.Pulse(gate); }); }),
     ("AutoResetEvent", () => { var e = new AutoResetEvent(false); return (() => e.WaitOne(), () => e.Set()); }),
     ("ManualResetEvent", () => { var e = new ManualResetEvent(false); return (() => e.WaitOne(), () => e.Set()); }),
+    ("WaitAny", () => { var e = new AutoResetEvent(false); var f = new AutoResetEvent(false); return (() => WaitHandle.WaitAny(new[] { e, f }), () => f.Set()); }),
+    ("WaitAll of mutexes", () => { var m = new Mutex(true); var n = new Mutex(); return (() => { WaitHandle.WaitAll(new[] { m, n }); m.ReleaseMutex(); n.ReleaseMutex(); }, m.ReleaseMutex); }),
+    ("Mutex with a name", () => { var m = new Mutex(true, "si-" + Guid.NewGuid().ToString("N")); return (() => { m.WaitOne(); m.ReleaseMutex(); }, m.ReleaseMutex); }),
+    ("Mutex with a name, limited", () => { var m = new Mutex(true, "si-" + Guid.NewGuid().ToString("N")); return (() => { if (!m.WaitOne(60_000)) { throw new TimeoutException(); } m.ReleaseMutex(); }, m.ReleaseMutex); }),
+    ("Mutex with a name, opened again", () => { var name = "si-" + Guid.NewGuid().ToString("N"); var m = new Mutex(true, name); var n = new Mutex(false, name); return (() => { n.WaitOne(); n.ReleaseMutex(); }, m.ReleaseMutex); }),
     ("WaitAll", () => { var e = new AutoResetEvent(false); var f = new AutoResetEvent(true); return (() => WaitHandle.WaitAll(new[] { e, f }), () => e.Set()); }),
     ("Mutex", () => { var m = new Mutex(true); return (() => { m.WaitOne(); m.ReleaseMutex(); }, m.ReleaseMutex); }),
     ("Semaphore", () => { var s = new Semaphore(0, 1); return (() => s.WaitOne(), () => s.Release()); }),
@@ -42,8 +47,9 @@ foreach (var (name, create) in cases)
                     wait();
                     result = "returned";
                 }
-                catch (ThreadInterruptedException)
+                catch (Exception e) when (e is ThreadInterruptedException or SynchronizationLockException)
                 {
+                    // .NET 11.0.1 can lose the lock that the thread waits for.
                     result = "failed";
                 }
                 try
@@ -56,10 +62,8 @@ foreach (var (name, create) in cases)
                 }
             });
             thread.Start();
-            while (!thread.ThreadState.HasFlag(ThreadState.WaitSleepJoin))
-            {
-                Thread.Yield();
-            }
+            // Since .NET 11, the state does not tell whether a thread waits for a mutex with a name.
+            SpinWait.SpinUntil(() => thread.ThreadState.HasFlag(ThreadState.WaitSleepJoin), 10);
             Thread.Sleep(1);
             if (interruptFirst)
             {

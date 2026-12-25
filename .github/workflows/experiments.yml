@@ -77,6 +77,25 @@ jobs:
       - name: Interrupt and cancel
         shell: bash
         run: experiments/signals.sh 20 8 10 11
+  order:
+    if: contains(github.event.head_commit.message, 'the order experiment')
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+            11.0.x
+      - name: Send a signal and an interrupt
+        shell: bash
+        run: experiments/order.sh 500 8 10 11
   files:
     if: contains(github.event.head_commit.message, 'the files experiment')
     runs-on: ${{ matrix.os }}
