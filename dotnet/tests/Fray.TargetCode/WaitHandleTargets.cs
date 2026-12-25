@@ -906,6 +906,16 @@ public static class WaitHandleTargets
         Throws<ArgumentNullException>(() => WaitHandle.WaitAll(new WaitHandle[] { set, null! }));
         Throws<ArgumentException>(() => WaitHandle.WaitAll(Array.Empty<WaitHandle>()));
         Throws<DuplicateWaitObjectException>(() => WaitHandle.WaitAll(new WaitHandle[] { set, other, set }));
+        Thread.CurrentThread.Interrupt();
+        if (OperatingSystem.IsWindows() || Environment.Version.Major < 11)
+        {
+            Throws<ThreadInterruptedException>(() => WaitHandle.WaitAll(new WaitHandle[] { set, other, set }));
+        }
+        else
+        {
+            Throws<DuplicateWaitObjectException>(() => WaitHandle.WaitAll(new WaitHandle[] { set, other, set }));
+            Throws<ThreadInterruptedException>(() => set.WaitOne());
+        }
         Throws<NotSupportedException>(() =>
             WaitHandle.WaitAny(Enumerable.Repeat<WaitHandle>(set, 65).ToArray()));
         Throws<ArgumentNullException>(() => WaitHandle.SignalAndWait(set, null!));

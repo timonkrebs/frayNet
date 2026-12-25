@@ -112,15 +112,23 @@ public static class ControlledWaitHandle
         var models = Use(waitHandles!);
         if (models?.Length > 1 && !OperatingSystem.IsWindows() && models.Any(model => model is MutexContext { IsNamed: true }))
         {
-            if (Environment.Version.Major < 11)
-            {
-                // Newer versions of .NET do not look for it before.
-                FrayRuntime.CurrentThreadContext!.CheckInterrupt();
-            }
+            CheckInterruptBeforeRefusal();
             throw new PlatformNotSupportedException("Wait operations on multiple wait handles including " +
                 "a named synchronization primitive are not supported on this platform.");
         }
         return models;
+    }
+
+    /// <summary>
+    /// If certain handles cannot be waited for together, the operating system or the platform layer of
+    /// .NET says so, and an interrupt comes first. Since .NET 11, there is no such layer.
+    /// </summary>
+    private static void CheckInterruptBeforeRefusal()
+    {
+        if (OperatingSystem.IsWindows() || Environment.Version.Major < 11)
+        {
+            FrayRuntime.CurrentThreadContext!.CheckInterrupt();
+        }
     }
 
     private static bool IsInSingleThreadedApartment =>
@@ -168,18 +176,19 @@ public static class ControlledWaitHandle
 
     public static bool WaitAll(WaitHandle[] waitHandles, int millisecondsTimeout)
     {
-        if (UseTogether(waitHandles, maxInApartment: 1) is not { } models ||
-            waitHandles.Distinct().Count() < waitHandles.Length)
+        if (UseTogether(waitHandles, maxInApartment: 1) is not { } models)
         {
             return WaitHandle.WaitAll(waitHandles, millisecondsTimeout);
         }
-        if (models.Distinct().Count() < models.Length)
+        if (models.Distinct().Count() == models.Length)
         {
-            // Two instances for a mutex with a name. That is what Windows has to say about it.
-            FrayRuntime.CurrentThreadContext!.CheckInterrupt();
-            throw new ArgumentException();
+            return WaitForAll(models, millisecondsTimeout);
         }
-        return WaitForAll(models, millisecondsTimeout);
+        CheckInterruptBeforeRefusal();
+        return waitHandles.Distinct().Count() < waitHandles.Length
+            ? WaitHandle.WaitAll(waitHandles, millisecondsTimeout) // Throws.
+            // Two instances for a mutex with a name. That is what Windows has to say about it.
+            : throw new ArgumentException();
     }
 
     private static bool WaitForAll(WaitHandleContext[] models, int millisecondsTimeout, bool ignoresInterrupts = false)

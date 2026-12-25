@@ -896,7 +896,8 @@ public sealed class RunContext
             // .NET 11 no longer leaves this to its platform layer and starts with the last one.
             Array.Reverse(mutexes);
         }
-        // Others may notice that it still owns them, even if they already know that it has ended.
+        // Others may notice that it still owns them, even if they already know that it has ended. For
+        // mutexes that it got together, by a WaitAll, Windows does not always keep this order.
         BeforeHandleOperation(mutexes);
         foreach (var mutex in mutexes)
         {
