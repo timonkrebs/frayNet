@@ -470,8 +470,9 @@ Fray does not complain about what works in .NET nevertheless:
 - They may call the async methods of a `FileStream`, `BufferedStream` or `CryptoStream`,
   which wait for each other. The other methods do not.
 
-A class of yours that is derived from one of these may use a lock, for example. Fray
-looks into the methods that it overrides.
+A class that is derived from one of these may use a lock, for example. Fray looks into the
+methods that it overrides. If it belongs to a library that was not rewritten, Fray cannot do
+that, and does not complain about them.
 
 What threads print only matters if the test redirects the console, for example with
 `Console.SetOut(new StringWriter())`. `Console.Write` is a step as well then.

@@ -200,7 +200,12 @@ public class LibraryTaskTests : IClassFixture<RewrittenAssemblyFixture>
         void Wait()
         {
             using var source = new CancellationTokenSource();
-            waits(source.Token, () => new Thread(source.Cancel).Start());
+            waits(source.Token, () =>
+            {
+                var thread = new Thread(source.Cancel);
+                thread.Start();
+                thread.Join(); // For real.
+            });
         }
         var result = Explore(Wait, iterations: 1);
         Assert.IsType<DeadlockException>(result.BugFound);
