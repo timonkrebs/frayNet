@@ -18,6 +18,14 @@ bool IsPossible(string kinds, int threads, int[][] steps, string result)
     if (isPossible) races++;
     return isPossible;
 }
+// On Windows, it is not certain either which mutex becomes free first when a thread ends that got several by one WaitAll. Fray always starts with the first one.
+bool IsSame(string kinds, int[][] steps, string m, string r)
+{
+    if (m == r) return true;
+    if (!OperatingSystem.IsWindows() || !steps.Any(s => s[1] == 2 && s.Skip(3).Count(h => kinds[h] is 'm' or 'n') > 1)) return false;
+    static string WithoutNumbers(string x) => System.Text.RegularExpressions.Regex.Replace(x, @"Abandoned\(\d+,\d+\)", "Abandoned");
+    return WithoutNumbers(m) == WithoutNumbers(r);
+}
 string Model(string kinds, int threads, int[][] steps)
 {
     string? log = null;
@@ -27,8 +35,8 @@ string Model(string kinds, int threads, int[][] steps)
 bool Differs(string kinds, int threads, int[][] steps, out string m, out string r)
 {
     m = Model(kinds, threads, steps); r = real(kinds, threads, steps, 1, false, Name());
-    foreach (var settle in new[] { 4, 30 }) { if (m == r) return false; retries++; r = real(kinds, threads, steps, settle, false, Name()); }
-    return m != r && !(MayRace(steps) && IsPossible(kinds, threads, steps, r));
+    foreach (var settle in new[] { 4, 30 }) { if (IsSame(kinds, steps, m, r)) return false; retries++; r = real(kinds, threads, steps, settle, false, Name()); }
+    return !IsSame(kinds, steps, m, r) && !(MayRace(steps) && IsPossible(kinds, threads, steps, r));
 }
 while (clock.Elapsed.TotalSeconds < seconds && mismatches < 5)
 {
