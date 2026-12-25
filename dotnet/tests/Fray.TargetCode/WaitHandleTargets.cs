@@ -17,6 +17,16 @@ public static class WaitHandleTargets
         return result;
     }
 
+    private static bool TryUse(Mutex mutex)
+    {
+        var isFree = mutex.WaitOne(0);
+        if (isFree)
+        {
+            mutex.ReleaseMutex();
+        }
+        return isFree;
+    }
+
     private static Mutex AbandonedMutex(string? name = null)
     {
         var mutex = new Mutex(false, name);
@@ -25,6 +35,8 @@ public static class WaitHandleTargets
             mutex.WaitOne();
             mutex.WaitOne();
         });
+        // The thread can still own it.
+        Thread.Sleep(600);
         return mutex;
     }
 
@@ -225,6 +237,86 @@ public static class WaitHandleTargets
         Expect(counter == 2, $"Lost update: counter is {counter}.");
     }
 
+    /// <summary>A bug: a thread can seem to have ended although it still owns the mutex.</summary>
+    public static void AssumesThatJoinWaitsForTheMutex()
+    {
+        using var mutex = new Mutex();
+        var owner = new Thread(() => mutex.WaitOne());
+        owner.Start();
+        owner.Join();
+        var isAvailable = true;
+        try
+        {
+            isAvailable = mutex.WaitOne(0);
+        }
+        catch (AbandonedMutexException)
+        {
+        }
+        Expect(isAvailable, "It has not been abandoned yet.");
+        mutex.ReleaseMutex();
+    }
+
+    /// <summary>Only Windows can interrupt a thread that waits for a mutex with a name.</summary>
+    public static void AnInterruptMayHaveToWait()
+    {
+        using var mutex = new Mutex(true, UniqueName("interrupted"));
+        var isInterrupted = false;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                mutex.WaitOne();
+                mutex.ReleaseMutex();
+            }
+            catch (ThreadInterruptedException)
+            {
+                isInterrupted = true;
+                return;
+            }
+            Throws<ThreadInterruptedException>(() => Thread.Sleep(0));
+        });
+        thread.Start();
+        Thread.Sleep(600);
+        Expect(thread.ThreadState.HasFlag(ThreadState.WaitSleepJoin) != ManagesNames, $"It is {thread.ThreadState}.");
+        thread.Interrupt();
+        Expect(thread.Join(600) == OperatingSystem.IsWindows(), "The interrupt has not done the same as in .NET.");
+        mutex.ReleaseMutex();
+        thread.Join();
+        Expect(isInterrupted == OperatingSystem.IsWindows(), "The interrupt has not done the same as in .NET.");
+    }
+
+    /// <summary>Only Windows prefers those that do not wait for anything else.</summary>
+    public static void WhoeverWaitsForAllMayHaveToWaitLonger()
+    {
+        using var signal = new AutoResetEvent(false);
+        using var set = new ManualResetEvent(true);
+        var order = "";
+        var threads = new[]
+        {
+            new Thread(() =>
+            {
+                WaitHandle.WaitAll(new WaitHandle[] { set, signal });
+                order += "all ";
+                signal.Set();
+            }),
+            new Thread(() =>
+            {
+                signal.WaitOne();
+                order += "one ";
+                signal.Set();
+            }),
+        };
+        foreach (var thread in threads)
+        {
+            thread.Start();
+            Thread.Sleep(600);
+        }
+        signal.Set();
+        threads[0].Join();
+        threads[1].Join();
+        Expect(order == (OperatingSystem.IsWindows() ? "one all " : "all one "), $"Another order: {order}.");
+    }
+
     /// <summary>A bug, except on Windows: whoever has waited does not have to be the next one.</summary>
     public static void AssumesThatNamedMutexesAreFair()
     {
@@ -301,7 +393,7 @@ public static class WaitHandleTargets
                 try
                 {
                     using var again = Create(false, name, scope, out created);
-                    Expect(created == OnAnotherThread(() => again.WaitOne(0)), "It should be held only if it is the same.");
+                    Expect(created == OnAnotherThread(() => TryUse(again)), "It should be held only if it is the same.");
                     found += created ? other : same;
                 }
                 catch (WaitHandleCannotBeOpenedException)
@@ -436,11 +528,25 @@ public static class WaitHandleTargets
             Expect(WaitHandle.WaitAll(new WaitHandle[] { set, named }), "Both are available.");
             named.ReleaseMutex();
             named.ReleaseMutex();
+            using var again = Mutex.OpenExisting(UniqueName("alone"));
+            Expect(WaitHandle.WaitAny(new WaitHandle[] { again, named }) == 0, "They are the same.");
+            Throws<ArgumentException>(() => WaitHandle.WaitAll(new WaitHandle[] { again, named }));
+            named.ReleaseMutex();
         }
         else
         {
             Throws<PlatformNotSupportedException>(() => WaitHandle.WaitAny(new WaitHandle[] { named, set }));
             Throws<PlatformNotSupportedException>(() => WaitHandle.WaitAll(new WaitHandle[] { named, named }, 0));
+            Thread.CurrentThread.Interrupt();
+            if (ManagesNames)
+            {
+                Throws<PlatformNotSupportedException>(() => WaitHandle.WaitAny(new WaitHandle[] { named, set }));
+                Throws<ThreadInterruptedException>(() => WaitHandle.WaitAny(new WaitHandle[] { set }));
+            }
+            else
+            {
+                Throws<ThreadInterruptedException>(() => WaitHandle.WaitAny(new WaitHandle[] { named, set }));
+            }
         }
         named.ReleaseMutex();
         Expect(OnAnotherThread(() => named.WaitOne(0)), "It should be free again.");

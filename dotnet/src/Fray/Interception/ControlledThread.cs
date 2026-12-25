@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using Fray.Core;
+using Fray.Core.Operations;
 
 namespace Fray.Interception;
 
@@ -149,7 +150,9 @@ public static class ControlledThread
         {
             // The real thread also waits until it is its turn.
             state &= ~ThreadState.WaitSleepJoin;
-            state |= context.State == FrayThreadState.Blocked ? ThreadState.WaitSleepJoin : ThreadState.Running;
+            state |= context.State == FrayThreadState.Blocked && context.PendingOperation is not HandleWaitBlocked { IsHidden: true }
+                ? ThreadState.WaitSleepJoin
+                : ThreadState.Running;
         }
         return state;
     }

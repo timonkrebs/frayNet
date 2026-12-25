@@ -112,6 +112,11 @@ public static class ControlledWaitHandle
         var models = Use(waitHandles!);
         if (models?.Length > 1 && !OperatingSystem.IsWindows() && models.Any(model => model is MutexContext { IsNamed: true }))
         {
+            if (Environment.Version.Major < 11)
+            {
+                // Newer versions of .NET do not look for it before.
+                FrayRuntime.CurrentThreadContext!.CheckInterrupt();
+            }
             throw new PlatformNotSupportedException("Wait operations on multiple wait handles including " +
                 "a named synchronization primitive are not supported on this platform.");
         }
@@ -161,10 +166,20 @@ public static class ControlledWaitHandle
     public static bool WaitAll(WaitHandle[] waitHandles, TimeSpan timeout, bool exitContext) =>
         WaitAll(waitHandles, timeout.ToMilliseconds());
 
-    public static bool WaitAll(WaitHandle[] waitHandles, int millisecondsTimeout) =>
-        UseTogether(waitHandles, maxInApartment: 1) is { } models && waitHandles.Distinct().Count() == waitHandles.Length
-            ? WaitForAll(models, millisecondsTimeout)
-            : WaitHandle.WaitAll(waitHandles, millisecondsTimeout);
+    public static bool WaitAll(WaitHandle[] waitHandles, int millisecondsTimeout)
+    {
+        if (UseTogether(waitHandles, maxInApartment: 1) is not { } models ||
+            waitHandles.Distinct().Count() < waitHandles.Length)
+        {
+            return WaitHandle.WaitAll(waitHandles, millisecondsTimeout);
+        }
+        if (models.Distinct().Count() < models.Length)
+        {
+            // Two instances for a mutex with a name. That is what Windows has to say about it.
+            throw new ArgumentException();
+        }
+        return WaitForAll(models, millisecondsTimeout);
+    }
 
     private static bool WaitForAll(WaitHandleContext[] models, int millisecondsTimeout)
     {

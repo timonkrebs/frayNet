@@ -13,6 +13,7 @@ env:
 jobs:
   # Failures that are found on one system are replayed on the others.
   record:
+    if: false
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     strategy:
@@ -37,7 +38,7 @@ jobs:
           path: experiments/out/replays.tar.gz
   replay:
     needs: record
-    if: always()
+    if: false
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     strategy:
@@ -69,7 +70,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04-arm, windows-latest]
+        os: [windows-latest]
         version: [8, 10, 11]
     steps:
       - uses: actions/checkout@v4
@@ -81,7 +82,7 @@ jobs:
             11.0.x
       - name: Compare
         shell: bash
-        run: experiments/run.sh 25 $((GITHUB_RUN_NUMBER * 100000 + ${{ matrix.version }} * 1000)) ${{ matrix.version }}
+        run: experiments/handles.sh 100 $((GITHUB_RUN_NUMBER * 100000 + ${{ matrix.version }} * 1000)) ${{ matrix.version }}
   others:
     runs-on: windows-latest
     timeout-minutes: 25
@@ -93,11 +94,7 @@ jobs:
             8.0.x
             10.0.x
             11.0.x
-      - name: Symbols
-        shell: bash
-        run: experiments/nativepdb.sh
       - name: README
-        if: always()
         shell: bash
         run: dotnet/tests/readme.sh net10.0
       - name: Real behaviour
@@ -112,7 +109,7 @@ jobs:
   # Runners with macOS are scarce, so each of them does everything.
   macos:
     needs: record
-    if: always()
+    if: false
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:

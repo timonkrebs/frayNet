@@ -5,7 +5,8 @@ set -euo pipefail
 
 framework=$1 # such as net10.0
 root=$(cd "$(dirname "$0")/.." && pwd)
-work=$(mktemp -d)
+work="$(mktemp -d)/Übung 1"
+mkdir "$work"
 if command -v cygpath > /dev/null; then
   work=$(cygpath -w "$work") # NuGet does not accept other paths on Windows.
 fi

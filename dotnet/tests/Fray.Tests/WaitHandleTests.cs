@@ -34,6 +34,8 @@ public class WaitHandleTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("WhoeverReleasesAnAbandonedMutexDoesNotOwnIt")]
     [InlineData("NamedMutexesMayHaveToBeAlone")]
     [InlineData("EverybodyGetsANamedMutex")]
+    [InlineData("AnInterruptMayHaveToWait")]
+    [InlineData("WhoeverWaitsForAllMayHaveToWaitLonger")]
     [InlineData("ApartmentsLimitTheWaits")]
     [InlineData("AutoResetEventsPassTheTurn")]
     [InlineData("EventsKeepTheirState")]
@@ -82,6 +84,7 @@ public class WaitHandleTests : IClassFixture<RewrittenAssemblyFixture>
 
     [Theory]
     [InlineData("AssumesThatAPollSucceeds", "Somebody else has it.")]
+    [InlineData("AssumesThatJoinWaitsForTheMutex", "It has not been abandoned yet.")]
     [InlineData("AssumesThatTheOwnerHasEnded", "The owner still has it.")]
     [InlineData("SemaphoreOfTwoAsMutex", "Lost update")]
     [InlineData("SignalComesLate", "There was a signal, but no item.")]

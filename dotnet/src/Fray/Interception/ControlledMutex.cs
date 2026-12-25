@@ -149,6 +149,9 @@ public static class ControlledMutex
         private const string Session = @"Local\";
         private const string Machine = @"Global\";
 
+        /// <summary>Some tests use a new name in every iteration.</summary>
+        private const int MaxValidNames = 1000;
+
         private static readonly ConcurrentDictionary<string, bool> ValidNames = new();
 
         private readonly string? _name;
@@ -220,7 +223,10 @@ public static class ControlledMutex
             }
             // Just to open one is allowed with any name.
             using var mutex = Create(initiallyOwned: false, out var createdNew);
-            ValidNames.TryAdd(_name!, true);
+            if (ValidNames.Count < MaxValidNames)
+            {
+                ValidNames.TryAdd(_name!, true);
+            }
             return !createdNew;
         }
 

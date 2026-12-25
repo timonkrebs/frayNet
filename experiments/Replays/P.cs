@@ -4,7 +4,7 @@ using Fray.Rewriter;
 // ApiReplay4 explore <Fray.TargetCode.dll> <names file> <seeds> <dir>: explores every buggy target with every scheduler, saves the reports, replays each one right away.
 // ApiReplay4 replay <dir>: replays them in a new process.
 var dir = args[^1];
-string Of(FrayResult r) => r.BugFound == null ? "no bug" : r.BugFound.GetType().Name + ": " + r.BugFound.Message.Split('\n')[0];
+string Of(FrayResult r) => r.BugFound == null ? "no bug" : r.BugFound.GetType().Name + ": " + r.BugFound.Message.Split('\n')[0].TrimEnd('\r');
 Action Target(Assembly assembly, string name) => name.Contains('.') && !name.Contains(':') ? assembly.GetType("Fray.TargetCode." + name.Split('.')[0]).GetMethod(name.Split('.')[1]).CreateDelegate<Action>() : name.Contains(':') ? Bind(assembly, name.Split(':', 2)) : assembly.GetTypes().Where(t => t.Namespace == "Fray.TargetCode").Select(t => t.GetMethod(name, BindingFlags.Public | BindingFlags.Static)).First(m => m != null).CreateDelegate<Action>();
 Action Bind(Assembly assembly, string[] parts) { var m = new[] { "MemoryTargets", "CallbackTargets", "CollectionTargets" }.Select(t => assembly.GetType("Fray.TargetCode." + t).GetMethod(parts[0])).First(x => x != null).CreateDelegate<Action<string>>(); return () => m(parts[1]); }
 var dll = Path.Combine(dir, "Rewritten.dll"); int all = 0, exact = 0;

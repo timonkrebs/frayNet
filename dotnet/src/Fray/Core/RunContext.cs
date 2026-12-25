@@ -859,7 +859,10 @@ public sealed class RunContext
             }
             // Unlike Block, because a signal that has arrived must not get lost:
             // an interrupt that came too late stays pending.
-            context.CheckInterrupt();
+            if (!wait.IsForNameOnUnix)
+            {
+                context.CheckInterrupt();
+            }
             wait.Block();
             context.PendingOperation = new HandleWaitBlocked(wait, blockedUntil);
             context.State = FrayThreadState.Blocked;
@@ -871,7 +874,7 @@ public sealed class RunContext
             {
                 wait.Leave();
             }
-            if (!wait.HasEnded)
+            if (wait.CanBeInterrupted)
             {
                 context.CheckInterrupt();
             }
@@ -892,7 +895,7 @@ public sealed class RunContext
             // .NET 11 no longer leaves this to its platform layer and starts with the last one.
             Array.Reverse(mutexes);
         }
-        // Others may notice that it still owns them after its last operation.
+        // Others may notice that it still owns them, even if they already know that it has ended.
         BeforeHandleOperation(mutexes);
         foreach (var mutex in mutexes)
         {

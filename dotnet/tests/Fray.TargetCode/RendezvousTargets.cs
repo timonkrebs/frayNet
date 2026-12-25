@@ -179,6 +179,20 @@ public static class RendezvousTargets
             $"It starts with {countdown.CurrentCount}, and then with {countdown.InitialCount}.");
     }
 
+    /// <summary>A bug, too: the other thread may have looked up the old count before.</summary>
+    public static void AResetBringsBackTheOldCount()
+    {
+        using var countdown = new CountdownEvent(1);
+        Run(
+            countdown.Reset,
+            () =>
+            {
+                countdown.Reset(2);
+                var count = countdown.CurrentCount;
+                Expect(countdown.CurrentCount == count, "It was reset once more.");
+            });
+    }
+
     // -----------------------------------------------------------------
     // Barrier
     // -----------------------------------------------------------------

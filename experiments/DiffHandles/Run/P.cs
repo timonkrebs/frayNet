@@ -29,7 +29,7 @@ while (clock.Elapsed.TotalSeconds < seconds && mismatches < 5)
     var threads = isFair ? rnd.Next(2, 5) : 2;
     int[] Step()
     {
-        var t = rnd.Next(threads); var op = rnd.Next(100); var flags = (rnd.Next(5) < 2 ? 1 : 0) | (rnd.Next(12) == 0 && (!named || OperatingSystem.IsWindows()) ? 2 : 0);
+        var t = rnd.Next(threads); var op = rnd.Next(100); var flags = (rnd.Next(5) < 2 ? 1 : 0) | (rnd.Next(12) == 0 ? 2 : 0);
         op = op < 30 ? 0 : op < 42 ? 1 : op < 54 ? 2 : op < 60 ? 3 : op < 84 ? 4 : op < 90 ? 5 : op < 93 ? 6 : 7;
         int[] hs = op switch
         {

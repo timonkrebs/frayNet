@@ -305,7 +305,11 @@ public static class ReaderWriterLockTargets
         IDisposable disposable = rwLock;
         Throws<SynchronizationLockException>(() => disposable.Dispose());
         // Not even if this is up to another thread.
-        Run(() => Throws<SynchronizationLockException>(rwLock.Dispose));
+        Run(() =>
+        {
+            Throws<SynchronizationLockException>(rwLock.Dispose);
+            Expect(rwLock is { IsReadLockHeld: false, RecursiveReadCount: 0 }, "It has not entered the lock.");
+        });
         rwLock.ExitReadLock();
         writer.Join();
         rwLock.Dispose();
@@ -337,6 +341,42 @@ public static class ReaderWriterLockTargets
     // -----------------------------------------------------------------
     // Bugs
     // -----------------------------------------------------------------
+
+    /// <summary>A bug: nobody notices that a thread is about to wait.</summary>
+    public static void DisposesTheLockTooEarly()
+    {
+        var rwLock = new ReaderWriterLockSlim();
+        var isDisposed = false;
+        var hasEntered = false;
+        rwLock.EnterReadLock();
+        var writer = new Thread(() =>
+        {
+            try
+            {
+                rwLock.EnterWriteLock();
+                hasEntered = true;
+                rwLock.ExitWriteLock();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        });
+        writer.Start();
+        Run(() =>
+        {
+            try
+            {
+                rwLock.Dispose();
+                isDisposed = true;
+            }
+            catch (SynchronizationLockException)
+            {
+            }
+        });
+        rwLock.ExitReadLock();
+        writer.Join();
+        Expect(!isDisposed || !hasEntered, "It has entered a disposed lock.");
+    }
 
     /// <summary>A bug: somebody else can add the value between the two locks.</summary>
     public static void AddsWhatWasMissingBefore()

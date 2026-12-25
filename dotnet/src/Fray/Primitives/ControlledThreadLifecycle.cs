@@ -37,8 +37,8 @@ internal static class ControlledThreadLifecycle
         finally
         {
             context.IsExiting = true;
-            runContext.AbandonMutexes(context);
             completed?.Invoke();
+            runContext.AbandonMutexes(context);
             runContext.ThreadCompleted(context);
         }
     }

@@ -31,12 +31,9 @@ public static class T
         }
         catch (AbandonedMutexException e) { return $"Abandoned({e.MutexIndex},{(e.Mutex == null ? "-" : Array.IndexOf(h, e.Mutex).ToString())})"; }
         catch (Exception e) when (e.GetType().Namespace.StartsWith("System")) { return e.GetType().Name; }
-        finally
-        {
-            // An interrupt that is still pending must not reach the harness.
-            if ((flags & 2) != 0) { try { Always.WaitOne(0); } catch (ThreadInterruptedException) { } }
-        }
     }
+    // An interrupt that is still pending must not reach the harness.
+    static string Pending() { try { Always.WaitOne(0); return ""; } catch (ThreadInterruptedException) { return "!"; } }
     public static string Run(string kinds, int threads, int[][] steps, int settleMs, bool controlled, string name)
     {
         var handles = kinds.Select(k => Create(k, name)).ToArray();
@@ -57,7 +54,7 @@ public static class T
                     while (true) { try { go[me].Wait(); break; } catch (ThreadInterruptedException) when (!controlled) { } }
                     var step = current[me];
                     if (step[1] == 6) { Volatile.Write(ref busy[me], 0); return; }
-                    var result = Perform(step[1], step[2], step.Skip(3).Select(x => handles[x]).ToArray());
+                    var result = Perform(step[1], step[2], step.Skip(3).Select(x => handles[x]).ToArray()) + Pending();
                     logs[me].Add($"{Array.IndexOf(steps, step)}:{result}");
                     Volatile.Write(ref busy[me], 0);
                 }
@@ -84,7 +81,7 @@ public static class T
             if (ended[t]) continue;
             if (step[1] == 7)
             {
-                if (busy[t] == 0 || WaitsForName(current[t])) continue; // only threads that wait for a handle
+                if (busy[t] == 0) continue; // only threads that wait for a handle
                 workers[t].Interrupt();
                 Settle();
                 continue;

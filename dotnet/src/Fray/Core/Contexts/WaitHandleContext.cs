@@ -6,7 +6,8 @@ namespace Fray.Core.Contexts;
 /// The model of a <see cref="WaitHandle"/>. As in the operating system, the
 /// thread that makes it available also ends the waits that have become
 /// possible, in the order of their arrival. No other thread gets in between,
-/// and waiting threads do not miss an event that is reset again at once.
+/// and waiting threads do not miss an event that is reset again at once. For
+/// exceptions, see <see cref="HandleWait.TakesHandlesItself"/>.
 /// </summary>
 internal abstract class WaitHandleContext
 {
@@ -28,7 +29,14 @@ internal abstract class WaitHandleContext
     {
         while (Waits.Find(wait => wait.CanEnd) is { } wait)
         {
-            wait.End();
+            if (wait.TakesHandlesItself)
+            {
+                wait.LookAgain();
+            }
+            else
+            {
+                wait.End();
+            }
         }
     }
 }
@@ -99,18 +107,7 @@ internal sealed class MutexContext : WaitHandleContext
     {
         _owner!.OwnedMutexes.Remove(this);
         _owner = null;
-        if (IsNamed && !OperatingSystem.IsWindows())
-        {
-            // There, whoever is fast gets it, even if others have been waiting for a long time.
-            foreach (var wait in Waits.ToArray())
-            {
-                wait.Resume(noTimeout: true);
-            }
-        }
-        else
-        {
-            EndWaits();
-        }
+        EndWaits();
     }
 }
 
@@ -184,15 +181,26 @@ internal sealed class HandleWait
     private readonly IReadOnlyList<WaitHandleContext> _handles;
     private readonly bool _all;
     private bool _isBlocked;
+    private bool _looksAgain;
 
     public HandleWait(ThreadContext thread, IReadOnlyList<WaitHandleContext> handles, bool all)
     {
         _thread = thread;
         _handles = handles;
         _all = all;
+        IsForNameOnUnix = !OperatingSystem.IsWindows() && handles.Any(handle => handle is MutexContext { IsNamed: true });
     }
 
     public ResourceInfo ResourceInfo => _handles[0].ResourceInfo;
+
+    /// <summary>Whether the thread waits for a mutex with a name on another system than Windows, which has its own rules.</summary>
+    public bool IsForNameOnUnix { get; }
+
+    /// <summary>
+    /// Whether nobody hands the handles over to the thread, so that others can be faster even if they have
+    /// not waited at all. For several handles, Windows does not do so either.
+    /// </summary>
+    public bool TakesHandlesItself => IsForNameOnUnix || (_all && _handles.Count > 1 && OperatingSystem.IsWindows());
 
     public bool HasEnded { get; private set; }
 
@@ -238,9 +246,20 @@ internal sealed class HandleWait
         }
     }
 
+    /// <summary>Whether an interrupt ends the wait right now, and not only the next one.</summary>
+    public bool CanBeInterrupted => !HasEnded && !_looksAgain && !IsForNameOnUnix;
+
+    /// <summary>Lets the thread find out whether the handles are still available.</summary>
+    public void LookAgain()
+    {
+        _looksAgain = true;
+        Resume(noTimeout: true);
+    }
+
     public void Block()
     {
         _isBlocked = true;
+        _looksAgain = false;
         foreach (var handle in _handles)
         {
             handle.Waits.Add(this);
