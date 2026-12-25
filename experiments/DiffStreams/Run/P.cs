@@ -1,6 +1,7 @@
 using System.Reflection; using Fray; using Fray.Rewriter;
 // Diff7.Run <target dll> <seed> <seconds> <kinds, such as 01234> <s|f> | <target dll> program <numbers> [iterations]
 var dll = Path.GetFullPath(args[0]);
+System.Runtime.Loader.AssemblyLoadContext.Default.Resolving += (c, n) => Path.Combine(Path.GetDirectoryName(dll)!, n.Name + ".dll") is var x && File.Exists(x) ? c.LoadFromAssemblyPath(x) : null;
 var o = Path.Combine(AppContext.BaseDirectory, $"rw-{Environment.ProcessId}.dll");
 AssemblyRewriter.Rewrite(new RewriterOptions { InputPath = dll, OutputPath = o, NewAssemblyName = "rw-" + Environment.ProcessId });
 (Func<int[], int, bool, int, string>, Type) Load(string p) { var t = Assembly.LoadFrom(p).GetType("Diff7.T")!; return (t.GetMethod("Run")!.CreateDelegate<Func<int[], int, bool, int, string>>(), t); }
@@ -13,7 +14,7 @@ Dictionary<string, int> Model(int[] p, int iterations, int seed = 7)
     {
     if (bug != null) break;
     if (Environment.GetEnvironmentVariable("SCHED") is { } only && only != scheduler.ToString()) continue;
-    var r = FrayTestRunner.Run(() => { var l = model(p, 0, true, 0); lock (set) set[l] = set.GetValueOrDefault(l) + 1; }, new FrayConfiguration { Iterations = (iterations + 2) / 3, Seed = seed, Scheduler = scheduler, MaxScheduledSteps = int.Parse(Environment.GetEnvironmentVariable("STEPS") ?? "1000000"), ReportLivelocks = Environment.GetEnvironmentVariable("LIVE") != null, IterationTimeoutMs = 20_000 });
+    var r = FrayTestRunner.Run(() => { var l = model(p, 0, true, 0); lock (set) set[l] = set.GetValueOrDefault(l) + 1; }, new FrayConfiguration { Iterations = (iterations + 2) / 3, Seed = seed, Scheduler = scheduler, MaxScheduledSteps = int.Parse(Environment.GetEnvironmentVariable("STEPS") ?? "1000000"), ReportLivelocks = Environment.GetEnvironmentVariable("LIVE") != null, IterationTimeoutMs = 20_000, AllowUncontrolledThreads = p[0] == 5 });
     if (r.BugFound != null) bug = $"BUG {scheduler} " + r.ErrorReport; else if (r.AbortedIterations > 0) bug = "ABORTED";
     }
     return set;
@@ -31,7 +32,7 @@ int programs = 0, mismatches = 0, retries = 0, several = 0, unseen = 0; var word
 // Whether reality shows something that the model does not know.
 bool Differs(int[] p, out string m, out string r)
 {
-    var set = Model(p, free ? 150 : 6); r = "";
+    var slow = p[0] == 5 && free ? 8 : 1; /* waits in vain for the library */ var set = Model(p, (free ? 150 : 6) / slow); r = "";
     if (bug != null) { m = bug; return true; }
     if (set.Count > 1) { several++; if (!free && Environment.GetEnvironmentVariable("SHOW") != null && several <= 6) { Console.WriteLine($"SEVERAL {string.Join(' ', p)}"); foreach (var (k, v) in set.OrderByDescending(x => x.Value).Take(3)) Console.WriteLine($"   {v} times {k}"); } }
     var seen = new HashSet<string>();
@@ -40,10 +41,13 @@ bool Differs(int[] p, out string m, out string r)
         r = real(p, 1, false, 1 << rnd.Next(12)); seen.Add(r);
         if (set.ContainsKey(r)) continue;
         retries++;
-        foreach (var (k, v) in Model(p, free ? 3000 : 60, 11 + i)) set[k] = set.GetValueOrDefault(k) + v;
+        foreach (var (k, v) in Model(p, (free ? 3000 : 60) / slow, 11 + i)) set[k] = set.GetValueOrDefault(k) + v;
         if (set.ContainsKey(r)) continue;
         // The threads had not come to rest yet?
         foreach (var settle in new[] { 4, 30, 100 }) { r = real(p, settle, false, free ? 1 << rnd.Next(12) : 0); if (set.ContainsKey(r)) break; }
+        if (set.ContainsKey(r)) continue;
+        // Or this is one of the results that Fray only finds in one of many attempts.
+        foreach (var (k, v) in Model(p, (free ? 30000 : 3000) / slow, 99)) set[k] = set.GetValueOrDefault(k) + v;
         if (set.ContainsKey(r)) continue;
         m = string.Join("\n    ----\n    ", set.OrderByDescending(x => x.Value).Take(4).Select(x => x.Value + " times " + x.Key)); return true;
     }

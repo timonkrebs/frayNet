@@ -27,40 +27,58 @@ abstract class Subject
 
 abstract class Async : Subject
 {
-    readonly List<(int Step, bool Moves, bool Held, Func<bool> Done, Func<string> Result)> pending = new();
+    readonly List<(int Step, bool Moves, bool Held, bool Raw, Func<bool> Done, Func<string> Result)> pending = new();
     protected readonly List<string> trace = new(); protected readonly AsyncLocal<string> local = new();
     protected readonly TaskCompletionSource<int>[] gates;
     protected Async(Random r) => gates = Enumerable.Range(0, 4).Select(i => new TaskCompletionSource<int>(r.Next(3) == 0 ? TaskCreationOptions.RunContinuationsAsynchronously : TaskCreationOptions.None)).ToArray();
     protected void Trace(string s) { lock (trace) trace.Add(s + "@" + local.Value); }
     protected static bool IsFirst => Thread.CurrentThread.Name == "0";
     protected bool Moving { get { lock (pending) return pending.Any(p => p.Moves); } }
-    static async Task<string> Await<T>(ValueTask<T> t) => await t + "";
-    static async Task<string> AwaitPlain<T>(ValueTask<T> t) => await t.ConfigureAwait(false) + "";
+    static async Task<string> Await<T>(ValueTask<T> t) => Show(await t);
+    static async Task<string> AwaitPlain<T>(ValueTask<T> t) => Show(await t.ConfigureAwait(false));
     static async Task<string> Await(ValueTask t) { await t; return "ok"; }
     /// way: 0 looks at it from time to time, 1 as a task, 2 and 3 await it, 4 does not use the result at once
     protected string Add<T>(int step, bool moves, int way, ValueTask<T> t)
     {
-        if (Free) return (way % 4) switch { 0 => t.AsTask().Result + "", 1 => t.AsTask().GetAwaiter().GetResult() + "", 2 => Await(t).GetAwaiter().GetResult(), _ => AwaitPlain(t).Result };
+        if (Free) return (way % 4) switch { 0 => Show(t.AsTask().Result), 1 => Show(t.AsTask().GetAwaiter().GetResult()), 2 => Await(t).GetAwaiter().GetResult(), _ => AwaitPlain(t).Result };
         switch (way % 5)
         {
-            case 0: case 4: lock (pending) pending.Add((step, moves, way % 5 == 4, () => t.IsCompleted, () => t.Result + "")); break;
-            default: var task = way % 5 == 1 ? ToText(t.AsTask()) : way % 5 == 2 ? Await(t) : AwaitPlain(t); lock (pending) pending.Add((step, moves, false, () => task.IsCompleted, () => task.GetAwaiter().GetResult())); break;
+            case 0: case 4: lock (pending) pending.Add((step, moves, way % 5 == 4, true, () => t.IsCompleted, () => Show(t.Result))); break;
+            default: var task = way % 5 == 1 ? ToText(t.AsTask()) : way % 5 == 2 ? Await(t) : AwaitPlain(t); lock (pending) pending.Add((step, moves, false, false, () => task.IsCompleted, () => task.GetAwaiter().GetResult())); break;
         }
         return "";
     }
-    static async Task<string> ToText<T>(Task<T> t) => await t + "";
+    static async Task<string> ToText<T>(Task<T> t) => Show(await t);
+    protected string AddHere(int step, int way, Func<bool> done, Func<string> result) { lock (pending) pending.Add((step, true, way % 5 == 4, true, done, result)); return ""; }
+    protected static string ShowIt<T>(T x) => Show(x);
+    /// What somebody sees who does not wait.
+    protected string Look() { lock (pending) return string.Concat(pending.Where(p => p.Raw).OrderBy(p => p.Step).Select(p => p.Step + (IsDone(p.Done) ? "+" : "-"))); }
+    /// Asks for the result of the first one, whether there is one or not.
+    protected string Ask()
+    {
+        (int Step, bool Moves, bool Held, bool Raw, Func<bool> Done, Func<string> Result) first;
+        lock (pending) { first = pending.Where(p => p.Raw).OrderBy(p => p.Step).FirstOrDefault(); }
+        if (first.Result == null) return "nobody";
+        try { var x = first.Result(); lock (pending) pending.RemoveAll(p => p.Step == first.Step); return $"asked {first.Step}={x}"; }
+        catch (Exception e) { if (e is not InvalidOperationException) lock (pending) pending.RemoveAll(p => p.Step == first.Step); return $"asked {first.Step}={e.GetType().Name}"; }
+    }
+#if NET10_0_OR_GREATER
+    static string Show<T>(T x) => Diff7.Library.Tube.Describe(x);
+#else
+    static string Show<T>(T x) => x + "";
+#endif
     protected string Add(int step, bool moves, int way, ValueTask t)
     {
         if (Free) { t.AsTask().GetAwaiter().GetResult(); return "ok"; }
-        if (way % 2 == 0) lock (pending) pending.Add((step, moves, false, () => t.IsCompleted, () => Do(() => t.GetAwaiter().GetResult())));
-        else { var task = Await(t); lock (pending) pending.Add((step, moves, false, () => task.IsCompleted, () => task.GetAwaiter().GetResult())); }
+        if (way % 2 == 0) lock (pending) pending.Add((step, moves, false, true, () => t.IsCompleted, () => Do(() => t.GetAwaiter().GetResult())));
+        else { var task = Await(t); lock (pending) pending.Add((step, moves, false, false, () => task.IsCompleted, () => task.GetAwaiter().GetResult())); }
         return "";
     }
     static bool IsDone(Func<bool> done) { try { return done(); } catch (InvalidOperationException) { return true; } }
-    protected string Release() { lock (pending) { pending.Where(p => p.Held).ToList().ForEach(p => { pending.Remove(p); pending.Add((p.Step, p.Moves, false, p.Done, p.Result)); }); } return "released"; }
+    protected string Release() { lock (pending) { pending.Where(p => p.Held).ToList().ForEach(p => { pending.Remove(p); pending.Add((p.Step, p.Moves, false, p.Raw, p.Done, p.Result)); }); } return "released"; }
     public override string Poll()
     {
-        (int Step, bool Moves, bool Held, Func<bool> Done, Func<string> Result)[] done;
+        (int Step, bool Moves, bool Held, bool Raw, Func<bool> Done, Func<string> Result)[] done;
         lock (pending) { done = pending.Where(p => !p.Held && IsDone(p.Done)).OrderBy(p => p.Step).ToArray(); pending.RemoveAll(p => done.Contains(p)); }
         return string.Join(" ", done.Select(p => $"{p.Step}={Try(p.Result)}"));
     }
@@ -297,21 +315,94 @@ sealed class Each : Async
     public override string State() => base.State() + (Free || e[0] == null ? "" : string.Join(" ", e.Select((x, i) => moving[i] ? "?" : Name(x.Current))));
 }
 
+/// Value tasks of a library, all of which the test completes itself.
+sealed class Foreign : Async
+{
+    readonly Diff7.Library.Box box; readonly Diff7.Library.Source source; readonly Diff7.Library.Tube tube; readonly int v; readonly IAsyncEnumerator<int> all; bool reading, writing, moves;
+    public Foreign(int v) : base(new Random(v)) { this.v = v; box = new(v / 3); source = new(v); tube = new(v); if (v % 3 == 0) all = box.All(Sources[1].Token).GetAsyncEnumerator(); }
+    CancellationToken Token(int b) => b < 5 ? default : Sources[b % 2].Token;
+    async ValueTask<T> Then<T>(ValueTask<T> t, Action after) { try { return await t; } finally { after(); } }
+    public override string Perform(int step, int op, int a, int b) => Try(() =>
+    {
+        if (Free && !IsFirst && op < 8) op = 8 + op;
+        var r = "";
+        switch (v % 3)
+        {
+            case 0:
+                switch (op)
+                {
+                    case 0: case 1: r = Add(step, true, a, box.Take(Token(b))); break;
+                    case 2: r = Add(step, true, a, box.Wait(Token(b))); break;
+                    case 3: r = Free ? "" : Add(step, true, a, box.TakeTwo(Token(b))); break;
+                    case 4: r = Add(step, true, a, box.PutAsync(step, Token(b))); break;
+                    case 5: r = Add(step, true, a, box.WaitForRoom(Token(b))); break;
+                    case 6: r = Free ? "" : moves ? "busy" : Add(step, true, a, Then(Next(), () => moves = false)); break;
+                    case 7: r = box.TryTake(); break;
+                    case 8: case 9: case 10: case 11: case 12: r = "put " + box.Put(step); break;
+                    case 13: r = a > 7 ? "end " + box.End(b > 7 ? new E1("end") : null) : box.TryTake(); break;
+                    case 14: r = a > 5 ? Do(Sources[a % 2].Cancel) : box.TryTake(); break;
+                    case 15: r = Free ? "" : Release(); break;
+                    default: r = Free ? "" : Ask(); break;
+                }
+                break;
+            case 1:
+                switch (op)
+                {
+                    case 0: case 1: case 2: case 3: case 4: case 5: r = b % 3 == 0 ? Add(step, true, a, source.Wait()) : Add(step, true, a, source.Take()); break;
+                    case 6: case 7: case 8: case 9: case 10: case 11: case 12: r = "put " + source.Put(step); break;
+                    case 13: case 14: r = "fail " + source.Fail(a % 2 == 0 ? new E1("own") : new OperationCanceledException()); break;
+                    case 15: r = Free ? "" : Release(); break;
+                    default: r = Free ? "" : Ask(); break;
+                }
+                break;
+            default:
+#if NET10_0_OR_GREATER
+                // Only one thread may read, and one may write.
+                if (Free && Thread.CurrentThread.Name is not ("0" or "1")) return "";
+                if (Free) op = IsFirst ? op % 7 : 7 + op % 7;
+                switch (op)
+                {
+                    case 0: case 1: case 2: case 3: if (reading) return "reading"; reading = true; if (a % 5 is 0 or 4) { r = AddRaw(step, a, tube.ReadRaw(Token(b))); break; } r = Add(step, true, a, Then(tube.Read(Token(b)), () => reading = false)); break;
+                    case 4: r = tube.TryRead(); break;
+                    case 5: tube.Advance(a / 2); r = "advanced"; break;
+                    case 6: if (a > 8) tube.EndReading(b > 8 ? new E1("reader") : null); else tube.CancelRead(); r = "cr"; break;
+                    case 7: case 8: case 9: case 10: case 11: if (writing) return "writing"; writing = true; r = Add(step, true, a, Then(tube.Write(1 + b, Token(a)), () => writing = false)); break;
+                    case 12: tube.CancelFlush(); r = "cf"; break;
+                    case 13: if (a > 6) tube.EndWriting(b > 8 ? new E1("writer") : null); r = "ew"; break;
+                    case 14: r = a > 5 ? Do(Sources[a % 2].Cancel) : ""; break;
+                    case 15: r = Free ? "" : Release(); break;
+                    default: r = Free ? "" : Ask(); break;
+                }
+#endif
+                break;
+        }
+        return Free ? r : r + " " + Look();
+    });
+    /// Until somebody has the result, nobody else may read.
+    string AddRaw<T>(int step, int a, ValueTask<T> t)
+    {
+        if (Free) { try { return Add(step, true, a, t); } finally { reading = false; } }
+        return AddHere(step, a, () => t.IsCompleted, () => { if (t.IsCompleted) reading = false; return ShowIt(t.Result); });
+    }
+    ValueTask<string> Next() { moves = true; return Name(all.MoveNextAsync()); }
+    async ValueTask<string> Name(ValueTask<bool> t) => await t ? all.Current + "" : "end";
+}
+
 public static class T
 {
-    public static int Ops(int kind) => kind switch { 0 => 15, 1 => 14, 2 => 10, 3 => 11, _ => 13 };
+    public static int Ops(int kind) => kind switch { 0 => 15, 1 => 14, 2 => 10, 3 => 11, 5 => 18, _ => 13 };
     static readonly ManualResetEvent Always = new(true);
 
     /// program: kind variant threads free, then the steps. In reality, delay is what the threads do between two steps.
     public static string Run(int[] program, int settleMs, bool controlled, int delay)
     {
         var threads = program[2]; var free = Subject.Free = program[3] == 1;
-        Subject subject = program[0] switch { 0 => new Streams(program[1]), 1 => new Periodic(program[1]), 2 => new Own(program[1]), 3 => new Voids(program[1]), _ => new Each(program[1]) };
+        Subject subject = program[0] switch { 0 => new Streams(program[1]), 1 => new Periodic(program[1]), 2 => new Own(program[1]), 3 => new Voids(program[1]), 5 => new Foreign(program[1]), _ => new Each(program[1]) };
         var steps = program.Skip(4).Chunk(4).ToArray();
         var go = Enumerable.Range(0, threads).Select(_ => new SemaphoreSlim(0)).ToArray();
         var current = new int[threads][]; var busy = new int[threads]; var ended = new bool[threads];
         var logs = Enumerable.Range(0, threads).Select(_ => new List<string>()).ToArray();
-        var isOver = false; var never = new SemaphoreSlim(0); var log = new List<string>(); var start = new ManualResetEventSlim();
+        var isOver = false; var never = new SemaphoreSlim(0); var turns = 0; var log = new List<string>(); var start = new ManualResetEventSlim();
         string Perform(int i) { var s = steps[i]; var r = subject.Perform(i, s[1], s[2], s[3]); return $"{i}:{r}"; }
         var workers = new Thread[threads];
         for (var i = 0; i < threads; i++)
@@ -329,6 +420,8 @@ public static class T
                     {
                         if (Volatile.Read(ref isOver)) break;
                         if (!controlled) Thread.SpinWait(random.Next(delay));
+                        // Some orders need one thread to be much faster than another one.
+                        else if (program[0] == 5) for (var n = new[] { 0, 0, 4, 12, 40 }[Random.Shared.Next(5)]; n > 0; n--) Interlocked.Increment(ref turns);
                         mine.Add($"{k}:{subject.Perform(k, op, a, b)}");
                     }
                     Volatile.Write(ref busy[me], 0); ended[me] = true;
@@ -348,6 +441,16 @@ public static class T
         }
         void Settle()
         {
+            if (controlled && program[0] == 5)
+            {
+                // Before time passes, Fray waits for what a library may still do. Nothing in here takes any time.
+                for (var quiet = 0; quiet < 60;)
+                {
+                    Interlocked.Increment(ref turns); quiet++;
+                    for (var i = 0; i < threads; i++) if (Volatile.Read(ref busy[i]) == 1 && (workers[i].ThreadState & (ThreadState.WaitSleepJoin | ThreadState.Stopped)) == 0) quiet = 0;
+                }
+                return;
+            }
             if (controlled) { never.Wait(10_000); return; } // longer than what may overtake a running thread
             if (settleMs > 1) Thread.Sleep(settleMs);
             for (var calm = 0; calm < 3;)
