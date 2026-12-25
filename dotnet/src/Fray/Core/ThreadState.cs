@@ -49,3 +49,15 @@ internal enum Interrupts
     /// <summary>Also one that has come before.</summary>
     All,
 }
+
+/// <summary>A wait that an interrupt can end.</summary>
+/// <param name="UnsureUntil">
+/// Until when an interrupt can end the wait although the signal came first. That is always so for whatever
+/// .NET builds on <see cref="Monitor.Wait(object)"/>: whoever sends the signal holds a lock, which the
+/// thread needs to go on.
+/// </param>
+internal readonly record struct InterruptibleWait(long BlockedUntil, long UnsureUntil)
+{
+    public const long Never = -1;
+    public const long Always = long.MaxValue;
+}

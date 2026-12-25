@@ -22,18 +22,17 @@ internal static class WithoutFray
     }
 
     /// <summary>
-    /// For code that depends on whether a thread waits: it gets a method that returns once a thread
-    /// does. If a token is canceled right before, .NET 11.0.1 can miss it: an event, and whatever is
-    /// built on it, like a task or a countdown, then keeps on waiting.
+    /// For code that depends on whether a thread waits. Nobody can tell for sure that it does, so the
+    /// code gets a time in milliseconds after which it assumes that. If it fails, it can try again with
+    /// more patience.
     /// </summary>
-    public static void Run(Action<Action<Thread>> target)
+    public static void Run(Action<int> target)
     {
-        // Nobody can tell for sure that a thread really waits, so this tries again with more patience.
         for (var patience = 20; ; patience *= 10)
         {
             try
             {
-                Run(() => target(thread => AwaitBlocked(thread, patience)));
+                Run(() => target(patience));
                 return;
             }
             catch (Exception) when (patience < 1_000)
@@ -42,10 +41,15 @@ internal static class WithoutFray
         }
     }
 
-    private static void AwaitBlocked(Thread thread, int patience)
+    /// <summary>
+    /// The code gets a method that returns once a thread waits. If a token is canceled right before,
+    /// .NET 11.0.1 can miss it: an event, and whatever is built on it, like a task or a countdown, then
+    /// keeps on waiting.
+    /// </summary>
+    public static void Run(Action<Action<Thread>> target) => Run(patience => target(thread =>
     {
         SpinWait.SpinUntil(() => thread.ThreadState.HasFlag(ThreadState.WaitSleepJoin));
         // Before it really waits, it may already have slept for a moment.
         Thread.Sleep(patience);
-    }
+    }));
 }

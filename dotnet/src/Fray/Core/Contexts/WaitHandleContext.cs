@@ -207,10 +207,16 @@ internal sealed class HandleWait
     public bool IgnoresInterrupts { get; }
 
     /// <summary>
-    /// Whether nobody hands the handles over to the thread, so that others can be faster even if they have
-    /// not waited at all. For several handles, Windows does not do so either.
+    /// Whether the thread itself has to find out that it can have all the handles, as on Windows. Until
+    /// then, an interrupt can end the wait.
     /// </summary>
-    public bool TakesHandlesItself => _isForNameOnUnix || (_all && _handles.Count > 1 && OperatingSystem.IsWindows());
+    public bool CollectsHandles => _all && _handles.Count > 1 && OperatingSystem.IsWindows();
+
+    /// <summary>
+    /// Whether nobody hands the handles over to the thread, so that others can be faster even if they have
+    /// not waited at all.
+    /// </summary>
+    public bool TakesHandlesItself => _isForNameOnUnix || CollectsHandles;
 
     public bool HasEnded { get; private set; }
 

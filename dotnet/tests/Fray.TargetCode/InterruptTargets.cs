@@ -1,18 +1,62 @@
 using System.Collections.Concurrent;
+using System.Runtime.ExceptionServices;
 using static Fray.TargetCode.Check;
 
 namespace Fray.TargetCode;
 
 /// <summary>
 /// Plain code that interrupts waiting threads. Whatever comes first ends the wait: after a signal,
-/// or once the wait has taken too long, an interrupt only ends the next one.
+/// or once the wait has taken too long, an interrupt usually only ends the next one. But a thread
+/// that has only just decided to wait can still notice the interrupt first. Nobody can tell for sure
+/// when that is over, so most methods get the time in milliseconds after which they assume it.
 /// </summary>
 public static class InterruptTargets
 {
-    private static void AwaitBlocked(Thread thread)
+    /// <summary>
+    /// Hands an exception to whoever waits for the end of the thread. Outside of Fray, it would end
+    /// the whole process otherwise.
+    /// </summary>
+    private sealed class Worker
     {
-        while (!thread.ThreadState.HasFlag(ThreadState.WaitSleepJoin))
+        private Exception? _failure;
+
+        public Worker(Action body)
         {
+            Thread = new Thread(() =>
+            {
+                try
+                {
+                    body();
+                }
+                catch (Exception e)
+                {
+                    _failure = e;
+                }
+            });
+            Thread.Start();
+        }
+
+        public Thread Thread { get; }
+
+        /// <summary>Also returns if the thread has ended, for example because of an exception.</summary>
+        public void AwaitBlocked(int patience = 0)
+        {
+            while ((Thread.ThreadState & (ThreadState.WaitSleepJoin | ThreadState.Stopped)) == 0)
+            {
+            }
+            if (patience > 0)
+            {
+                Thread.Sleep(patience);
+            }
+        }
+
+        public void Join()
+        {
+            Thread.Join();
+            if (_failure != null)
+            {
+                ExceptionDispatchInfo.Throw(_failure);
+            }
         }
     }
 
@@ -110,133 +154,187 @@ public static class InterruptTargets
         }
     }
 
-    /// <param name="pause">Gets the thread that waits.</param>
-    public static void TheFirstEventCounts(string kind, bool interruptFirst, Action<Thread> pause)
+    /// <summary>
+    /// Sends a signal and an interrupt to a thread, right after each other. Whether the interrupt ends the
+    /// wait, or only the next one.
+    /// </summary>
+    /// <param name="patience">Without any, the thread may only just have decided to wait.</param>
+    public static bool IsInterrupted(string kind, bool interruptFirst, int patience)
     {
         var (wait, signal) = Create(kind);
         using var never = new ManualResetEvent(false);
+        var isThere = false;
         var wasInterrupted = false;
-        var thread = new Thread(() =>
+        var worker = new Worker(() =>
         {
+            Volatile.Write(ref isThere, true);
             wasInterrupted = IsInterrupted(wait);
             if (!wasInterrupted)
             {
                 Expect(IsInterrupted(() => never.WaitOne()), "Nothing else can end this wait.");
             }
         });
-        thread.Start();
-        AwaitBlocked(thread);
-        pause(thread);
+        while (!Volatile.Read(ref isThere))
+        {
+        }
+        // A pulse is lost if nobody waits for it.
+        if (patience > 0 || kind == "Monitor.Wait")
+        {
+            worker.AwaitBlocked(patience);
+        }
         if (interruptFirst)
         {
-            thread.Interrupt();
+            worker.Thread.Interrupt();
             signal();
         }
         else
         {
             signal();
-            thread.Interrupt();
+            worker.Thread.Interrupt();
         }
-        thread.Join();
-        Expect(wasInterrupted == interruptFirst, interruptFirst ? "The interrupt was first." : "The signal was first.");
+        worker.Join();
+        return wasInterrupted;
     }
 
     /// <summary>The thread does not wait yet.</summary>
     public static void TheInterruptCanBeEarly(string kind)
     {
         var (wait, _) = Create(kind);
-        var interrupts = new List<bool>();
-        var thread = new Thread(() =>
+        new Worker(() =>
         {
             Thread.CurrentThread.Interrupt();
-            interrupts.Add(IsInterrupted(wait));
-            interrupts.Add(IsInterrupted(() => Thread.Sleep(0)));
-        });
-        thread.Start();
-        thread.Join();
-        Expect(interrupts[0], "Nothing else can end this wait.");
-        Expect(!interrupts[1], "There was only one interrupt.");
+            Expect(IsInterrupted(wait), "Nothing else can end this wait.");
+            Expect(!IsInterrupted(() => Thread.Sleep(0)), "There was only one interrupt.");
+        }).Join();
     }
 
-    /// <param name="pause">Gets the thread that waits.</param>
-    public static void AnInterruptEndsOnlyOneWait(Action<Thread> pause)
+    public static void AnInterruptEndsOnlyOneWait(int patience)
     {
-        using var never = new ManualResetEvent(false);
-        var gate = new object();
-        var waits = 0;
-        var thread = new Thread(() =>
+        foreach (var kind in new[] { "lock", "AutoResetEvent" })
         {
-            Expect(IsInterrupted(() => never.WaitOne()), "Nothing else can end this wait.");
-            lock (gate)
+            var (wait, signal) = Create(kind);
+            using var never = new ManualResetEvent(false);
+            var waits = 0;
+            var worker = new Worker(() =>
             {
+                Expect(IsInterrupted(() => never.WaitOne()), "Nothing else can end this wait.");
                 Volatile.Write(ref waits, 1);
-                Monitor.Wait(gate);
+                Expect(!IsInterrupted(wait), "The signal was first.");
+                Expect(IsInterrupted(() => never.WaitOne()), "The interrupt was lost.");
+            });
+            worker.AwaitBlocked(patience);
+            worker.Thread.Interrupt();
+            while (Volatile.Read(ref waits) == 0)
+            {
             }
-            Expect(IsInterrupted(() => never.WaitOne()), "The interrupt was lost.");
-        });
-        thread.Start();
-        AwaitBlocked(thread);
-        pause(thread);
-        thread.Interrupt();
-        while (Volatile.Read(ref waits) == 0)
-        {
+            worker.AwaitBlocked(patience);
+            signal();
+            worker.Thread.Interrupt();
+            worker.Join();
         }
-        lock (gate)
-        {
-            Monitor.Pulse(gate);
-        }
-        thread.Interrupt();
-        thread.Join();
     }
 
-    /// <param name="pause">Gets each of the threads that wait.</param>
-    public static void TheTimeoutCanComeFirst(Action<Thread> pause)
+    private static readonly string[] TimedWaits =
     {
-        var gate = new object();
+        "Monitor.TryEnter", "Monitor.Wait", "WaitOne", "WaitAny", "WaitAll", "ManualResetEventSlim", "SemaphoreSlim",
+        "Task.Wait", "ReaderWriterLockSlim, reader", "ReaderWriterLockSlim, writer", "Thread.Sleep",
+    };
+
+    /// <summary>Waits for something that nobody else ever does.</summary>
+    private static void WaitInVain(string kind, int milliseconds, object gate, ReaderWriterLockSlim rwLock)
+    {
         using var never = new ManualResetEvent(false);
-        using var neverSlim = new ManualResetEventSlim();
-        var failures = new ConcurrentQueue<string>();
-        var threads = new Func<bool>[]
+        using var auto = new AutoResetEvent(false);
+        using var slim = new ManualResetEventSlim();
+        using var semaphore = new SemaphoreSlim(0);
+        switch (kind)
         {
-            () => { lock (never) { return Monitor.Wait(never, 10); } },
-            () => Monitor.TryEnter(gate, 10),
-            () => never.WaitOne(10),
-            () => WaitHandle.WaitAny(new WaitHandle[] { never, new AutoResetEvent(false) }, 10) != WaitHandle.WaitTimeout,
-            () => neverSlim.Wait(10),
-            () => new SemaphoreSlim(0).Wait(10),
-            () => new TaskCompletionSource().Task.Wait(10),
-            () => { Thread.Sleep(10); return false; },
-        }.Select((wait, i) => new Thread(() =>
-        {
-            var hasSignal = false;
-            if (IsInterrupted(() => hasSignal = wait()))
-            {
-                failures.Enqueue($"The timeout of wait {i} was first.");
-            }
-            else if (hasSignal)
-            {
-                failures.Enqueue($"Nobody has sent a signal to wait {i}.");
-            }
-            else if (!IsInterrupted(() => never.WaitOne()))
-            {
-                failures.Enqueue($"Nothing else can end the wait after wait {i}.");
-            }
-        })).ToList();
+            case "Monitor.TryEnter":
+                Expect(!Monitor.TryEnter(gate, milliseconds), kind);
+                break;
+            case "Monitor.Wait":
+                lock (never)
+                {
+                    Expect(!Monitor.Wait(never, milliseconds), kind);
+                }
+                break;
+            case "WaitOne":
+                Expect(!never.WaitOne(milliseconds), kind);
+                break;
+            case "WaitAny":
+                Expect(WaitHandle.WaitAny(new WaitHandle[] { never, auto }, milliseconds) == WaitHandle.WaitTimeout, kind);
+                break;
+            case "WaitAll":
+                Expect(!WaitHandle.WaitAll(new WaitHandle[] { never, auto }, milliseconds), kind);
+                break;
+            case "ManualResetEventSlim":
+                Expect(!slim.Wait(milliseconds), kind);
+                break;
+            case "SemaphoreSlim":
+                Expect(!semaphore.Wait(milliseconds), kind);
+                break;
+            case "Task.Wait":
+                Expect(!new TaskCompletionSource().Task.Wait(milliseconds), kind);
+                break;
+            case "ReaderWriterLockSlim, reader":
+                Expect(!rwLock.TryEnterReadLock(milliseconds), kind);
+                break;
+            case "ReaderWriterLockSlim, writer":
+                Expect(!rwLock.TryEnterWriteLock(milliseconds), kind);
+                break;
+            case "Thread.Sleep":
+                Thread.Sleep(milliseconds);
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(kind), kind, null);
+        }
+    }
+
+    /// <summary>
+    /// Lets threads wait for the given time, and interrupts all of them later. Returns which of these waits
+    /// the interrupt has ended.
+    /// </summary>
+    private static string InterruptAfter(int milliseconds, int patience, int timeout, params string[] kinds)
+    {
+        using var never = new ManualResetEvent(false);
+        var gate = new object();
+        var rwLock = new ReaderWriterLockSlim();
+        var interrupted = new ConcurrentQueue<string>();
         lock (gate)
         {
-            threads.ForEach(thread => thread.Start());
-            threads.ForEach(AwaitBlocked);
-            threads.ForEach(pause);
-            Thread.Sleep(1_000);
-            threads.ForEach(thread => thread.Interrupt());
-            threads.ForEach(thread => thread.Join());
+            rwLock.EnterWriteLock();
+            var workers = kinds.Select(kind => new Worker(() =>
+            {
+                if (IsInterrupted(() => WaitInVain(kind, timeout, gate, rwLock)))
+                {
+                    interrupted.Enqueue(kind);
+                }
+                else
+                {
+                    Expect(IsInterrupted(() => never.WaitOne()), "Nothing else can end this wait.");
+                }
+            })).ToList();
+            workers.ForEach(worker => worker.AwaitBlocked(patience));
+            Thread.Sleep(milliseconds);
+            workers.ForEach(worker => worker.Thread.Interrupt());
+            workers.ForEach(worker => worker.Join());
+            rwLock.ExitWriteLock();
         }
-        Expect(failures.IsEmpty, string.Join(" ", failures));
+        return string.Join(" and ", interrupted);
     }
+
+    public static void TheTimeoutCanComeFirst(int patience)
+    {
+        var interrupted = InterruptAfter(1_000, patience, timeout: 10, TimedWaits);
+        Expect(interrupted == "", $"The timeout was first: {interrupted}");
+    }
+
+    /// <summary>Whether the interrupt ends a wait of a second. No thread is punctual.</summary>
+    public static bool IsInterruptedAfter(int milliseconds, string kind) =>
+        InterruptAfter(milliseconds, patience: 0, timeout: 1_000, kind) == kind;
 
     /// <summary>Since .NET 11, only Windows notices it, and only during the wait. The documentation says something else.</summary>
-    /// <param name="pause">Gets the thread that waits.</param>
-    public static void AnInterruptMayEndAJoin(Action<Thread> pause)
+    public static void AnInterruptMayEndAJoin(int patience)
     {
         var isNoticedBefore = Environment.Version.Major < 11;
         var isNoticedDuring = isNoticedBefore || OperatingSystem.IsWindows();
@@ -263,24 +361,21 @@ public static class InterruptTargets
 
             var hasEnded = false;
             var wasInterrupted = false;
-            var isPending = false;
-            var waiting = new Thread(() =>
+            var waiting = new Worker(() =>
             {
                 wasInterrupted = IsInterrupted(() => hasEnded = join(running));
-                isPending = IsInterrupted(() => Thread.Sleep(1));
+                Expect(IsInterrupted(() => Thread.Sleep(1)) != wasInterrupted, "The interrupt was lost, or there were two.");
             });
-            waiting.Start();
-            AwaitBlocked(waiting);
-            pause(waiting);
-            waiting.Interrupt();
+            waiting.AwaitBlocked(patience);
+            waiting.Thread.Interrupt();
             if (isNoticedDuring)
             {
-                waiting.Join();
+                // On Windows, .NET 11.0.1 can lose it.
+                waiting.Thread.Join(10_000);
             }
             end.Set();
             waiting.Join();
             Expect(wasInterrupted == isNoticedDuring && hasEnded != isNoticedDuring, "It should be the other way round.");
-            Expect(isPending != wasInterrupted, "The interrupt was lost, or there were two.");
 
             running.Join();
             Thread.CurrentThread.Interrupt();
@@ -295,43 +390,68 @@ public static class InterruptTargets
         using var first = new ManualResetEvent(false);
         using var second = new ManualResetEvent(true);
         var wasInterrupted = false;
-        var thread = new Thread(() =>
+        var worker = new Worker(() =>
         {
             first.WaitOne();
             wasInterrupted = IsInterrupted(() => second.WaitOne());
         });
-        thread.Start();
-        AwaitBlocked(thread);
+        worker.AwaitBlocked();
         first.Set();
-        thread.Interrupt();
-        thread.Join();
+        worker.Thread.Interrupt();
+        worker.Join();
         return wasInterrupted;
     }
 
-    /// <summary>It has got the signal, but cannot go on yet, because another thread still holds the lock.</summary>
-    public static bool IsInterruptedWhileItWaitsForTheLock()
+    /// <summary>On Windows, the thread has to look itself whether it can have all of them.</summary>
+    public static bool IsInterruptedAfterTheLastOfAllSignals()
+    {
+        using var first = new ManualResetEvent(true);
+        using var last = new AutoResetEvent(false);
+        var wasInterrupted = false;
+        var worker = new Worker(() =>
+            wasInterrupted = IsInterrupted(() => WaitHandle.WaitAll(new WaitHandle[] { first, last })));
+        worker.AwaitBlocked(1_000);
+        last.Set();
+        worker.Thread.Interrupt();
+        worker.Join();
+        Expect(last.WaitOne(0) == wasInterrupted, "The signal was lost, or it is still there.");
+        return wasInterrupted;
+    }
+
+    /// <summary>
+    /// It has got the signal, but cannot go on yet, because another thread still holds the lock.
+    /// Returns null if it could go on before the interrupt.
+    /// </summary>
+    /// <param name="isFreeInBetween">Whether the other thread releases the lock and takes it again.</param>
+    public static bool? IsInterruptedWhileItWaitsForTheLock(bool isFreeInBetween)
     {
         var gate = new object();
+        using var never = new ManualResetEvent(false);
         var wasInterrupted = false;
-        var isPending = false;
-        var hasLock = false;
-        var thread = new Thread(() =>
+        var wasFast = false;
+        var hasGoneOn = false;
+        var worker = new Worker(() =>
         {
-            Monitor.Enter(gate);
-            wasInterrupted = IsInterrupted(() => Monitor.Wait(gate));
-            hasLock = Monitor.IsEntered(gate);
-            isPending = IsInterrupted(() => Thread.Sleep(0));
+            lock (gate)
+            {
+                wasInterrupted = IsInterrupted(() => Monitor.Wait(gate));
+                hasGoneOn = true;
+            }
+            Expect(IsInterrupted(() => never.WaitOne(1)) != wasInterrupted || wasFast, "The interrupt was lost, or there were two.");
         });
-        thread.Start();
-        AwaitBlocked(thread);
+        worker.AwaitBlocked(1_000);
         lock (gate)
         {
             Monitor.Pulse(gate);
-            thread.Interrupt();
+            if (isFreeInBetween)
+            {
+                Monitor.Exit(gate);
+                Monitor.Enter(gate);
+            }
+            wasFast = hasGoneOn;
+            worker.Thread.Interrupt();
         }
-        thread.Join();
-        Expect(hasLock, "It has lost the lock.");
-        Expect(isPending != wasInterrupted, "The interrupt was lost, or there were two.");
-        return wasInterrupted;
+        worker.Join();
+        return wasFast ? null : wasInterrupted;
     }
 }

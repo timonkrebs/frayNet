@@ -52,9 +52,13 @@ public sealed class ThreadContext
 
     /// <summary>
     /// Set if an interrupt has ended the wait of the thread. One that comes after the signal, or after
-    /// the timeout, only ends the next wait.
+    /// the timeout, usually only ends the next wait.
     /// </summary>
     internal bool WaitWasInterrupted { get; set; }
+
+    /// <summary>The wait that the thread is in, even if it has already got its signal, unless no interrupt can end it.</summary>
+    internal InterruptibleWait? Wait { get; set; }
+
     public bool IsExiting { get; set; }
 
     /// <summary>Set if the thread no longer seems to be alive, but cannot be joined yet.</summary>
