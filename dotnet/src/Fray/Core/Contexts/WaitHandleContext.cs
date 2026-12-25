@@ -201,7 +201,9 @@ internal sealed class HandleWait
         IgnoresInterrupts = ignoresInterrupts || (_isForNameOnUnix && NamesIgnoreInterrupts);
     }
 
-    public ResourceInfo ResourceInfo => _handles[0].ResourceInfo;
+    /// <summary>What the thread is waiting for: the first handle that it cannot have at the moment.</summary>
+    public ResourceInfo ResourceInfo =>
+        (_handles.FirstOrDefault(handle => !handle.IsAvailableTo(_thread)) ?? _handles[0]).ResourceInfo;
 
     /// <summary>Whether an interrupt during the wait only ends the next one.</summary>
     public bool IgnoresInterrupts { get; }

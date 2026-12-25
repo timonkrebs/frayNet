@@ -10,8 +10,10 @@ public class WaitHandleTests : IClassFixture<RewrittenAssemblyFixture>
 
     public WaitHandleTests(RewrittenAssemblyFixture fixture) => _fixture = fixture;
 
-    private Action Target(string method) => _fixture.Assembly.GetType("Fray.TargetCode.WaitHandleTargets")!
-        .GetMethod(method)!.CreateDelegate<Action>();
+    private Action Target(string method) => Target<Action>(method);
+
+    private T Target<T>(string method) where T : Delegate =>
+        _fixture.Assembly.GetType("Fray.TargetCode.WaitHandleTargets")!.GetMethod(method)!.CreateDelegate<T>();
 
     private static FrayResult Explore(Action target, SchedulerKind scheduler = SchedulerKind.Random) =>
         FrayTestRunner.Run(target, new FrayConfiguration { Iterations = 300, Seed = 42, Scheduler = scheduler });
@@ -62,9 +64,32 @@ public class WaitHandleTests : IClassFixture<RewrittenAssemblyFixture>
         WithoutFray.Run(Target(method));
     }
 
+    /// <summary>Nobody can say in which order Windows does this.</summary>
+    [Fact]
+    public void MutexesOfOneWaitAreAbandonedOneAfterTheOther() => FindsEveryResult("TwoMutexesAreAbandoned",
+        OperatingSystem.IsWindows() ? new[] { "0", "1" } : new[] { Environment.Version.Major >= 11 ? "1" : "0" });
+
+    /// <summary>Only on Windows, others can already have the first one while the thread still owns the second one.</summary>
+    [Fact]
+    public void MutexesAreAbandonedTogether() => FindsEveryResult("SomebodyLooksAtTwoMutexes", OperatingSystem.IsWindows()
+        ? new[] { "False, False", "False, True", "True, False", "True, True" }
+        : new[] { "False, False", "False, True", "True, True" });
+
+    private void FindsEveryResult(string method, params string[] expected)
+    {
+        var target = Target<Func<string>>(method);
+        var results = new SortedSet<string>(StringComparer.Ordinal);
+        var result = Explore(() => results.Add(target()));
+        Assert.True(result.BugFound == null, result.ErrorReport);
+        Assert.Equal(expected, results);
+
+        WithoutFray.Run(() => Assert.Contains(target(), results));
+    }
+
     [Theory]
     [InlineData("MutexInversion", false)]
     [InlineData("ForgottenReleaseInATask", false)]
+    [InlineData("WaitsForAMutexAndASignal", true)]
     [InlineData("CountsOnEverySignal", true)]
     [InlineData("ResetLosesASignal", true)]
     public void FindsDeadlocks(string method, bool waitsForSignal)
@@ -133,8 +158,7 @@ public class WaitHandleTests : IClassFixture<RewrittenAssemblyFixture>
     [Fact]
     public void IterationsDoNotShareTheStateOfAnEvent()
     {
-        var set = _fixture.Assembly.GetType("Fray.TargetCode.WaitHandleTargets")!.GetMethod("SetSharedEvent")!
-            .CreateDelegate<Action<bool>>();
+        var set = Target<Action<bool>>("SetSharedEvent");
         var target = Target("SharedEventStartsAnew");
         var result = Explore(target);
         Assert.True(result.BugFound == null, result.ErrorReport);

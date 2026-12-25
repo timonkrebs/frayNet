@@ -891,6 +891,12 @@ public sealed class RunContext
         var context = CurrentThread();
         var blockedUntil = DeadlineFor(millisecondsTimeout);
         context.CheckInterrupt();
+        if (all && OperatingSystem.IsWindows() && handles.Count(handle => handle is MutexContext) > 1)
+        {
+            // Nobody can say in which order the thread gets them there. If it never releases them, others get
+            // them in the same order.
+            handles = handles.OrderBy(_ => Randomness.NextInt()).ToArray();
+        }
         var wait = new HandleWait(context, handles, all, ignoresInterrupts);
         while (!wait.TryEnd())
         {
@@ -933,12 +939,15 @@ public sealed class RunContext
             // .NET 11 no longer leaves this to its platform layer and starts with the last one.
             Array.Reverse(mutexes);
         }
-        // Others may notice that it still owns them, even if they already know that it has ended. For
-        // mutexes that it got together, by a WaitAll, Windows does not always keep this order.
-        BeforeHandleOperation(mutexes);
-        foreach (var mutex in mutexes)
+        // Others may notice that it still owns them, even if they already know that it has ended. On Windows, they
+        // can already have one of them while it still owns the next one.
+        foreach (var together in mutexes.Chunk(OperatingSystem.IsWindows() ? 1 : mutexes.Length))
         {
-            mutex.Abandon();
+            BeforeHandleOperation(together);
+            foreach (var mutex in together)
+            {
+                mutex.Abandon();
+            }
         }
     }
 

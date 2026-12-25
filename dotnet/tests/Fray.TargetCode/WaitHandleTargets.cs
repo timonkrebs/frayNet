@@ -144,6 +144,9 @@ public static class WaitHandleTargets
         owner.Join();
     }
 
+    private static readonly bool AbandonsTheLastOneFirst =
+        Environment.Version.Major >= 11 && !OperatingSystem.IsWindows();
+
     public static void MutexesAreAbandonedOneAfterTheOther()
     {
         var mutexes = new[] { new Mutex(), new Mutex(), new Mutex() };
@@ -159,10 +162,62 @@ public static class WaitHandleTargets
         owner.Start();
         taken.WaitOne();
         var e = Throws<AbandonedMutexException>(() => WaitHandle.WaitAny(mutexes));
-        var lastOneFirst = Environment.Version.Major >= 11 && !OperatingSystem.IsWindows();
-        Expect(e.MutexIndex == (lastOneFirst ? 2 : 1), $"Got mutex {e.MutexIndex}.");
+        Expect(e.MutexIndex == (AbandonsTheLastOneFirst ? 2 : 1), $"Got mutex {e.MutexIndex}.");
         mutexes[e.MutexIndex].ReleaseMutex();
         owner.Join();
+    }
+
+    /// <summary>A thread never releases what it has got together. Returns which of the mutexes somebody else gets.</summary>
+    public static string TwoMutexesAreAbandoned()
+    {
+        var mutexes = new[] { new Mutex(), new Mutex() };
+        using var taken = new ManualResetEvent(false);
+        var owner = new Thread(() =>
+        {
+            WaitHandle.WaitAll(mutexes);
+            taken.Set();
+            Thread.Sleep(1_500); // Long enough for the other thread to wait.
+        });
+        owner.Start();
+        taken.WaitOne();
+        var e = Throws<AbandonedMutexException>(() => WaitHandle.WaitAny(mutexes));
+        mutexes[e.MutexIndex].ReleaseMutex();
+        owner.Join();
+        return e.MutexIndex.ToString();
+    }
+
+    /// <summary>
+    /// Returns whether somebody else can have the mutexes while their owner ends, starting with the one that
+    /// becomes free first.
+    /// </summary>
+    public static string SomebodyLooksAtTwoMutexes()
+    {
+        var mutexes = new[] { new Mutex(), new Mutex() };
+        using var taken = new ManualResetEvent(false);
+        var owner = new Thread(() =>
+        {
+            mutexes[0].WaitOne();
+            mutexes[1].WaitOne();
+            taken.Set();
+        });
+        owner.Start();
+        taken.WaitOne();
+        var (first, second) = AbandonsTheLastOneFirst ? (mutexes[1], mutexes[0]) : (mutexes[0], mutexes[1]);
+        var result = $"{CanHave(first)}, {CanHave(second)}";
+        owner.Join();
+        return result;
+    }
+
+    private static bool CanHave(Mutex mutex)
+    {
+        try
+        {
+            return mutex.WaitOne(0);
+        }
+        catch (AbandonedMutexException)
+        {
+            return true;
+        }
     }
 
     public static void ClosedHandlesAreRejected()
@@ -256,15 +311,7 @@ public static class WaitHandleTargets
         var owner = new Thread(() => mutex.WaitOne());
         owner.Start();
         wait(owner);
-        var isAvailable = true;
-        try
-        {
-            isAvailable = mutex.WaitOne(0);
-        }
-        catch (AbandonedMutexException)
-        {
-        }
-        Expect(isAvailable, "It has not been abandoned yet.");
+        Expect(CanHave(mutex), "It has not been abandoned yet.");
         mutex.ReleaseMutex();
     }
 
@@ -1070,6 +1117,18 @@ public static class WaitHandleTargets
     }
 
     /// <summary>Two signals become one if nobody waits in between.</summary>
+    /// <summary>The mutex becomes free, but there is no signal.</summary>
+    public static void WaitsForAMutexAndASignal()
+    {
+        using var mutex = new Mutex(initiallyOwned: true);
+        using var signal = new ManualResetEvent(false);
+        var thread = new Thread(() => WaitHandle.WaitAll(new WaitHandle[] { mutex, signal }));
+        thread.Start();
+        Thread.Sleep(1_000);
+        mutex.ReleaseMutex();
+        thread.Join();
+    }
+
     public static void CountsOnEverySignal()
     {
         using var signal = new AutoResetEvent(false);
