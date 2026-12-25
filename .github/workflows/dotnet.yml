@@ -24,11 +24,6 @@ jobs:
           # There are few runners with macOS, so one of them does everything.
           - os: macos-latest
             configurations: Debug Release
-          # Trial only
-          - os: ubuntu-24.04-arm
-            configurations: Release
-          - os: windows-11-arm
-            configurations: Release
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4

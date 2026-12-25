@@ -27,9 +27,11 @@ snippet() {
 
 fail() { echo "FAILED: $1"; exit 1; }
 
-# Runs the tests of the solution. The output has to contain every one of the texts.
+# Runs a command that may fail and keeps its output, with the same paths on Windows as elsewhere.
+run() { ("$@" 2>&1 || true) | tr '\\' '/' > "$work/output.txt"; }
+
+# The output of the last command has to contain every one of the texts.
 expect() {
-  dotnet test Shop.Tests > "$work/output.txt" 2>&1 || true
   for text in "$@"; do
     grep -qF -- "$text" "$work/output.txt" || { cat "$work/output.txt"; fail "The output does not contain \"$text\"."; }
   done
@@ -89,12 +91,28 @@ EOF
 } > Shop.Tests/StockTests.cs
 
 echo "Without rewriting, Fray says so."
+run dotnet test Shop.Tests
 expect "StockTests.NeverSellsTooMuch [FAIL]" "Not rewritten: Shop.dll, Shop.Tests.dll"
 
 add_to_tests "$(snippet '<Target Name="RewriteForFray"')"
 
 for build in "The build rewrites both assemblies." "Another build without a change does not break them."; do
   echo "$build"
+  run dotnet test Shop.Tests
   expect "StockTests.SellsTooMuch [FAIL]" "Fray found" "Expected: 0" "Failed:     1, Passed:     1"
 done
+
+echo "Warnings name the right file, whatever it is called."
+cat > "Shop/Łódź.cs" <<'EOF'
+namespace Shop;
+
+public static class Reminder
+{
+    public static void Start(WaitHandle signal, WaitOrTimerCallback remind) =>
+        ThreadPool.RegisterWaitForSingleObject(signal, remind, null, Timeout.Infinite, true);
+}
+EOF
+# In German, the command line uses another character set on Windows.
+run env DOTNET_CLI_UI_LANGUAGE=de dotnet build Shop.Tests
+expect "/Übung 1/solution/Shop/Łódź.cs(6): warning FRAY001: System.Threading.ThreadPool is not controlled by Fray"
 echo "Everything works."
