@@ -8,29 +8,26 @@ using Xunit;
 namespace Fray.Tests;
 
 /// <summary>
-/// Rewrites the plain (Fray-free) <c>Fray.TargetCode</c> assembly once and
-/// loads it for all rewriter tests.
+/// The plain (Fray-free) <c>Fray.TargetCode</c> assembly, rewritten. All tests share
+/// it, because .NET loads an assembly with the same name only once.
 /// </summary>
 public sealed class RewrittenAssemblyFixture
 {
-    public Assembly Assembly { get; }
-    public RewriteResult Result { get; }
+    private static readonly Lazy<RewriteResult> Rewritten =
+        new(() => Rewrite("Fray.TargetCode.Rewritten", instrumentMemoryAccesses: true));
+    private static readonly Lazy<RewriteResult> CallsOnly =
+        new(() => Rewrite("Fray.TargetCode.CallsOnly", instrumentMemoryAccesses: false));
+
+    public RewriteResult Result { get; } = Rewritten.Value;
+    public Assembly Assembly { get; } = Assembly.LoadFrom(Rewritten.Value.OutputPath);
 
     /// <summary>Has fewer scheduling points: memory accesses are not instrumented.</summary>
-    public Assembly CallsOnlyAssembly { get; }
-
-    public RewrittenAssemblyFixture()
-    {
-        Result = Rewrite("Fray.TargetCode.Rewritten", instrumentMemoryAccesses: true);
-        Assembly = Assembly.LoadFrom(Result.OutputPath);
-        CallsOnlyAssembly = Assembly.LoadFrom(
-            Rewrite("Fray.TargetCode.CallsOnly", instrumentMemoryAccesses: false).OutputPath);
-    }
+    public Assembly CallsOnlyAssembly { get; } = Assembly.LoadFrom(CallsOnly.Value.OutputPath);
 
     private static RewriteResult Rewrite(string assemblyName, bool instrumentMemoryAccesses)
     {
-        var directory = Path.Combine(Path.GetTempPath(), $"fray-rewrite-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(directory);
+        // The next run overwrites it.
+        var directory = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, "rewritten")).FullName;
         return AssemblyRewriter.Rewrite(new RewriterOptions
         {
             InputPath = Path.Combine(AppContext.BaseDirectory, "Fray.TargetCode.dll"),
