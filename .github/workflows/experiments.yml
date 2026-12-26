@@ -214,6 +214,29 @@ jobs:
       - name: Compare
         shell: bash
         run: experiments/valuetasks.sh 900 $((GITHUB_RUN_NUMBER * 100000 + ${{ matrix.version }} * 1000)) ${{ matrix.version }}
+  # Again where the last one took too long, with other programs. The tool says what it is doing if something takes longer than a minute.
+  slow:
+    if: contains(github.event.head_commit.message, 'the slow experiment')
+    name: slow (${{ matrix.os }}, .NET ${{ matrix.version }}, ${{ matrix.part }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest]
+        version: [10, 11]
+        part: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+            11.0.x
+      - name: Compare
+        shell: bash
+        run: experiments/valuetasks.sh 900 $((GITHUB_RUN_NUMBER * 100000 + ${{ matrix.version }} * 1000 + ${{ matrix.part }} * 10)) ${{ matrix.version }}
   # Systems and processors that the CI does not cover.
   platforms:
     if: contains(github.event.head_commit.message, 'the platforms experiment')
