@@ -58,5 +58,9 @@ public static class UnsafeObjectHooks
         var (locks, uses) = UnsafeObjectType.FindUses(obj, method, isVirtual);
         runContext.CallOfNet(locks, uses.Select(use => new UnsafeObjectOperation(use.Object, obj, use.Use,
             caller ?? $"{TypeNames.Of(obj.GetType())}.{method}")));
+        if (obj is Random random)
+        {
+            RandomHooks.OnUse(random);
+        }
     }
 }

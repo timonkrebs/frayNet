@@ -1011,6 +1011,10 @@ public static class UnsafeObjectTargets
                 var random = new Random(1);
                 Expect(random.Next(10) < 10 && random.NextDouble() < 1, kind);
                 break;
+            case "random numbers without a seed":
+                var unseeded = new Random();
+                Expect(unseeded.Next(10) < 10 && Random.Shared.NextDouble() < 1, kind);
+                break;
             case "stream":
                 using (var stream = new MemoryStream())
                 {
@@ -1092,6 +1096,12 @@ public static class UnsafeObjectTargets
                 random.Next();
                 await Task.CompletedTask;
                 random.Next();
+                break;
+            case "random numbers without a seed":
+                var unseeded = new Random();
+                unseeded.Next();
+                await Task.CompletedTask;
+                unseeded.Next();
                 break;
             case "list":
                 var list = new List<int> { 1, 2 };

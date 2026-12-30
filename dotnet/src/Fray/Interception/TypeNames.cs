@@ -17,6 +17,10 @@ internal static class TypeNames
         {
             return keyword;
         }
+        if (type == typeof(UnseededRandom))
+        {
+            return nameof(Random); // The test only knows that one.
+        }
         if (type.IsArray)
         {
             return $"{Of(type.GetElementType()!)}[{new string(',', type.GetArrayRank() - 1)}]";

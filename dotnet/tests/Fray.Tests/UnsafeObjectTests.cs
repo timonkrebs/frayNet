@@ -150,13 +150,15 @@ public class UnsafeObjectTests : IClassFixture<RewrittenAssemblyFixture>
         "text can get lost or mixed up, and this call or a later one can fail or never return")]
     [InlineData("Random.Next and Random.Next", "Random",
         "both can get the same numbers, and a Random with a seed may only return 0 from then on")]
+    [InlineData("Random.Next and Random.Next (without a seed)", "Random",
+        "both can get the same numbers, and a Random with a seed may only return 0 from then on")]
     [InlineData("MemoryStream.Write and MemoryStream.WriteByte", "MemoryStream",
         "data can get lost or mixed up, and this call or a later one can fail")]
     public void TheReportSaysWhatCanHappen(string calls, string type, string consequences)
     {
         var result = Explore(() => Target<Action<string>>("CallsAtTheSameTime")(calls));
 
-        var methods = calls.Split(" and ");
+        var methods = calls.Split(" (")[0].Split(" and ");
         Assert.Contains(result.BugFound?.Message, new[] { (0, 1), (1, 0) }.Select(order =>
             $"Two threads use the same {type} at the same time, although it is not thread-safe: " +
             $"one calls {methods[order.Item1]}, and the other one calls {methods[order.Item2]}. In reality, {consequences}. " +
@@ -370,6 +372,7 @@ public class UnsafeObjectTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("interpolated string")]
     [InlineData("loop")]
     [InlineData("random numbers")]
+    [InlineData("random numbers without a seed")]
     [InlineData("stream")]
     [InlineData("reader and writer")]
     [InlineData("file")]
@@ -383,6 +386,7 @@ public class UnsafeObjectTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("text")]
     [InlineData("stream")]
     [InlineData("random numbers")]
+    [InlineData("random numbers without a seed")]
     [InlineData("list")]
     [InlineData("array")]
     public void PrivateObjectsOfAsyncMethodsNeedNoSteps(string kind) => Assert.Equal(0, Steps.Count(() =>
