@@ -1,0 +1,1028 @@
+using System.Diagnostics;
+using static Fray.TargetCode.LoopEnd;
+
+namespace Fray.TargetCode;
+
+/// <summary>What ends a loop that looks at a clock.</summary>
+public enum LoopEnd
+{
+    /// <summary>Nothing but the time.</summary>
+    Time,
+
+    /// <summary>The time, unless something else has done so before.</summary>
+    TimeOrMore,
+}
+
+/// <summary>
+/// What ends the loops of a method, in the order in which the code looks at a clock for that. Other looks do not count.
+/// </summary>
+[AttributeUsage(AttributeTargets.Method)]
+public sealed class EndsWithAttribute : Attribute
+{
+    public EndsWithAttribute(params LoopEnd[] ends) => Ends = ends;
+
+    public LoopEnd[] Ends { get; }
+}
+
+public interface IOwnClock
+{
+    DateTime UtcNow { get; }
+
+    DateTimeOffset GetNow();
+
+    DateTime Convert(DateTime time);
+
+    int Count { get; }
+}
+
+/// <summary>
+/// Loops that look at a clock in every way that one can think of. They are never run: the tests check what the
+/// rewriter knows about them.
+/// </summary>
+public static class TimedLoopTargets
+{
+    private static readonly TimeSpan Duration = TimeSpan.FromSeconds(1);
+    private static readonly DateTime End = DateTime.MaxValue;
+    private static volatile bool _isDone;
+    private static int _number;
+    private static double _tokens;
+    private static DateTime _latest;
+
+    private static void Work() => _number++;
+
+    private static bool TryWork() => _number++ % 3 == 0;
+
+    /// <summary>For the loops that something else can also end.</summary>
+    public static void Stop() => _isDone = true;
+
+    // -----------------------------------------------------------------
+    // Every clock, and what one can calculate with it
+    // -----------------------------------------------------------------
+
+    [EndsWith(Time)]
+    public static void Elapsed()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.Elapsed < Duration)
+        {
+            Work();
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void ElapsedMilliseconds()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.ElapsedMilliseconds < 100)
+        {
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void ElapsedTicks()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.ElapsedTicks < 5 * Stopwatch.Frequency)
+        {
+            Work();
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void TotalSeconds()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.Elapsed.TotalSeconds < 0.5)
+        {
+            Work();
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void SecondsOfATimeSpan()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.Elapsed.TotalSeconds / 2 <= 5)
+        {
+            Work();
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void UtcNow()
+    {
+        var end = DateTime.UtcNow.AddSeconds(1);
+        while (DateTime.UtcNow < end)
+        {
+            Work();
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void UtcNowOnTheOtherSide()
+    {
+        var end = DateTime.UtcNow.AddSeconds(1);
+        while (end > DateTime.UtcNow)
+        {
+            Work();
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void Now()
+    {
+        var end = DateTime.Now + Duration;
+        while (DateTime.Now <= end)
+        {
+            Work();
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void Offset()
+    {
+        var end = DateTimeOffset.Now.AddSeconds(1);
+        while (!(DateTimeOffset.UtcNow >= end))
+        {
+            Work();
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void UnixTime()
+    {
+        var end = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 100;
+        while (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() < end)
+        {
+            Work();
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void Difference()
+    {
+        var start = DateTime.UtcNow;
+        while (DateTime.UtcNow - start < Duration)
+        {
+            Work();
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void DifferenceInMilliseconds()
+    {
+        var start = DateTime.Now;
+        while (DateTime.Now.Subtract(start).TotalMilliseconds <= 200)
+        {
+            Work();
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void Remaining()
+    {
+        while (End - DateTime.UtcNow > TimeSpan.Zero)
+        {
+            Work();
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void Negated()
+    {
+        while (-(DateTime.UtcNow - End) > TimeSpan.Zero)
+        {
+            Work();
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void CompareTo()
+    {
+        while (DateTime.UtcNow.CompareTo(End) < 0)
+        {
+            Work();
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void Compare()
+    {
+        while (DateTime.Compare(End, DateTime.UtcNow) > 0)
+        {
+            Work();
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void TickCount64()
+    {
+        var end = Environment.TickCount64 + 100;
+        while (Environment.TickCount64 < end)
+        {
+            Work();
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void TickCount()
+    {
+        var start = Environment.TickCount;
+        while (Environment.TickCount - start < 100)
+        {
+            Work();
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void TickCountWithoutASign()
+    {
+        var start = Environment.TickCount;
+        while (unchecked((uint)(Environment.TickCount - start)) < 100u)
+        {
+            Work();
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void Timestamp()
+    {
+        var start = Stopwatch.GetTimestamp();
+        while ((Stopwatch.GetTimestamp() - start) * 1000.0 / Stopwatch.Frequency < 20)
+        {
+            Work();
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void ElapsedSinceATimestamp()
+    {
+        var start = Stopwatch.GetTimestamp();
+        while (Stopwatch.GetElapsedTime(start) < Duration)
+        {
+            Work();
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void ElapsedBetweenTimestamps()
+    {
+        var start = Stopwatch.GetTimestamp();
+        while (Stopwatch.GetElapsedTime(start, Stopwatch.GetTimestamp()) < Duration)
+        {
+            Work();
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void RemainingUntilATimestamp()
+    {
+        var end = Stopwatch.GetTimestamp() + Stopwatch.Frequency;
+        while (Stopwatch.GetElapsedTime(Stopwatch.GetTimestamp(), end) > TimeSpan.Zero)
+        {
+            Work();
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void Rounded()
+    {
+        var start = DateTime.UtcNow;
+        while (Math.Floor((DateTime.UtcNow - start).TotalSeconds) < 3)
+        {
+            Work();
+        }
+    }
+
+    /// <summary>Until the next millisecond, for example to get a number that nobody else has.</summary>
+    [EndsWith(Time)]
+    public static void SameMillisecond()
+    {
+        var start = Environment.TickCount64;
+        while (Environment.TickCount64 == start)
+        {
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void SameTime()
+    {
+        var start = DateTime.UtcNow;
+        while (DateTime.UtcNow.Equals(start))
+        {
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // Clocks that the test does not get directly from .NET
+    // -----------------------------------------------------------------
+
+    [EndsWith(Time)]
+    public static void Provider(TimeProvider time)
+    {
+        var end = time.GetUtcNow() + Duration;
+        while (time.GetUtcNow() < end)
+        {
+            Work();
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void ProviderSinceATimestamp(TimeProvider time)
+    {
+        var start = time.GetTimestamp();
+        while (time.GetElapsedTime(start) < Duration)
+        {
+            Work();
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void ProviderBetweenTimestamps(TimeProvider time)
+    {
+        var start = time.GetTimestamp();
+        while (time.GetElapsedTime(start, time.GetTimestamp()) < Duration)
+        {
+            Work();
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void OwnClock(IOwnClock clock)
+    {
+        while (clock.UtcNow < End)
+        {
+            Work();
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void OwnClockWithOffset(IOwnClock clock)
+    {
+        var end = clock.GetNow() + Duration;
+        while (clock.GetNow() < end)
+        {
+            Work();
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void Delegate(Func<DateTime> now)
+    {
+        while (now() < End)
+        {
+            Work();
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void OwnMethod()
+    {
+        static long GetMilliseconds() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var end = GetMilliseconds() + 100;
+        while (GetMilliseconds() < end)
+        {
+            Work();
+        }
+    }
+
+    private static bool IsOver => DateTime.UtcNow >= End;
+
+    [EndsWith(Time)]
+    public static void OwnProperty()
+    {
+        while (!IsOver)
+        {
+            Work();
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void OwnMethodOfAnotherOne()
+    {
+        static bool IsReallyOver() => IsOver;
+        while (!IsReallyOver())
+        {
+            Work();
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void OwnMethodThatIsTrueForAWhile()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        bool IsEarly() => stopwatch.Elapsed < Duration;
+        while (IsEarly())
+        {
+            Work();
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // Every kind of loop
+    // -----------------------------------------------------------------
+
+    [EndsWith(Time)]
+    public static void DoWhile()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        do
+        {
+            Work();
+        }
+        while (stopwatch.Elapsed < Duration);
+    }
+
+    [EndsWith(Time)]
+    public static int For()
+    {
+        var rounds = 0;
+        for (var stopwatch = Stopwatch.StartNew(); stopwatch.Elapsed < Duration; rounds++)
+        {
+            Work();
+        }
+        return rounds;
+    }
+
+    [EndsWith(Time)]
+    public static void Break()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (true)
+        {
+            if (stopwatch.Elapsed > Duration)
+            {
+                break;
+            }
+            Work();
+        }
+        Work();
+    }
+
+    [EndsWith(Time)]
+    public static void BreakInTheEnd()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (true)
+        {
+            Work();
+            if (stopwatch.Elapsed >= Duration)
+            {
+                break;
+            }
+        }
+        Work();
+    }
+
+    [EndsWith(Time)]
+    public static void Return()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (true)
+        {
+            Work();
+            if (stopwatch.Elapsed >= Duration)
+            {
+                return;
+            }
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void Continue()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.Elapsed < Duration)
+        {
+            if (TryWork())
+            {
+                continue;
+            }
+            Work();
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void Variable()
+    {
+        var remaining = Duration;
+        while (remaining > TimeSpan.Zero)
+        {
+            Work();
+            remaining = End - DateTime.UtcNow;
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void VariableThatIsTrueForAWhile()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        var goesOn = true;
+        while (goesOn)
+        {
+            Work();
+            goesOn = stopwatch.Elapsed < Duration;
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void AnotherLoopInside()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.Elapsed < Duration)
+        {
+            for (var i = 0; i < 10; i++)
+            {
+                Work();
+            }
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void AnotherLoopAround()
+    {
+        for (var i = 0; i < 10; i++)
+        {
+            var stopwatch = Stopwatch.StartNew();
+            while (stopwatch.Elapsed < Duration)
+            {
+                Work();
+            }
+        }
+    }
+
+    [EndsWith(Time, Time)]
+    public static void TwoTimedLoops()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.Elapsed < Duration)
+        {
+            var inner = Stopwatch.StartNew();
+            while (inner.ElapsedMilliseconds < 10)
+            {
+                Work();
+            }
+        }
+    }
+
+    [EndsWith(Time, Time)]
+    public static void TwoClocks()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.Elapsed < Duration && DateTime.UtcNow < End)
+        {
+            Work();
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void Lock(object gate)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.Elapsed < Duration)
+        {
+            lock (gate)
+            {
+                Work();
+            }
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void TryCatch()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.Elapsed < Duration)
+        {
+            try
+            {
+                Work();
+            }
+            catch (InvalidOperationException)
+            {
+                _number = 0;
+            }
+        }
+    }
+
+    /// <summary>A failure is nothing that a loop waits for.</summary>
+    [EndsWith(Time)]
+    public static void MayFail()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.Elapsed < Duration)
+        {
+            if (!TryWork())
+            {
+                throw new InvalidOperationException($"{_number} is wrong.");
+            }
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void Switch()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.Elapsed < Duration)
+        {
+            switch (_number % 5)
+            {
+                case 0:
+                    Work();
+                    break;
+                case 1:
+                    _number += 2;
+                    break;
+                case 2:
+                    _number += 3;
+                    break;
+                case 3:
+                    _number += 9;
+                    break;
+                default:
+                    _number--;
+                    break;
+            }
+        }
+    }
+
+    [EndsWith(Time)]
+    public static async Task Async()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.Elapsed < Duration)
+        {
+            await Task.Delay(1);
+            Work();
+        }
+    }
+
+    [EndsWith(Time)]
+    public static async Task<int> AsyncWithResult()
+    {
+        var end = DateTime.UtcNow + Duration;
+        var rounds = 0;
+        while (DateTime.UtcNow < end)
+        {
+            await Task.Yield();
+            rounds++;
+        }
+        return rounds;
+    }
+
+    [EndsWith(Time)]
+    public static async Task AsyncWithinTry()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        try
+        {
+            while (stopwatch.Elapsed < Duration)
+            {
+                await Task.Delay(1);
+                Work();
+            }
+        }
+        finally
+        {
+            _number = 1;
+        }
+    }
+
+    [EndsWith(Time)]
+    public static async Task AsyncVariable()
+    {
+        var remaining = Duration;
+        while (remaining > TimeSpan.Zero)
+        {
+            await Task.Delay(1);
+            remaining = End - DateTime.UtcNow;
+        }
+    }
+
+    [EndsWith(Time)]
+    public static async ValueTask<T> AsyncGeneric<T>(T result)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.Elapsed < Duration)
+        {
+            await Task.Delay(1);
+        }
+        return result;
+    }
+
+    // -----------------------------------------------------------------
+    // Loops that something else can also end
+    // -----------------------------------------------------------------
+
+    [EndsWith(TimeOrMore)]
+    public static void UntilDone()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (!_isDone && stopwatch.Elapsed < Duration)
+        {
+            Work();
+        }
+    }
+
+    [EndsWith(TimeOrMore)]
+    public static void UntilDoneTheOtherWayAround()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (!(stopwatch.Elapsed > Duration || _isDone))
+        {
+            Work();
+        }
+    }
+
+    [EndsWith(TimeOrMore)]
+    public static bool UntilDoneOrTooLate()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (!_isDone)
+        {
+            if (stopwatch.Elapsed > Duration)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    [EndsWith(TimeOrMore)]
+    public static void UntilDoneOrAnException()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (!_isDone)
+        {
+            if (stopwatch.Elapsed > Duration)
+            {
+                throw new TimeoutException();
+            }
+        }
+    }
+
+    /// <summary>It never ends in another way, but nobody waits for an exception.</summary>
+    [EndsWith(TimeOrMore)]
+    public static void UntilAnException()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (true)
+        {
+            if (stopwatch.Elapsed > Duration)
+            {
+                throw new TimeoutException();
+            }
+            Work();
+        }
+    }
+
+    [EndsWith(TimeOrMore)]
+    public static void UntilItWorks()
+    {
+        var end = DateTime.UtcNow + Duration;
+        while (DateTime.UtcNow < end)
+        {
+            if (TryWork())
+            {
+                return;
+            }
+        }
+    }
+
+    [EndsWith(TimeOrMore)]
+    public static void ALimitedNumberOfTimes()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        for (var i = 0; i < 100 && stopwatch.Elapsed < Duration; i++)
+        {
+            Work();
+        }
+    }
+
+    [EndsWith(TimeOrMore)]
+    public static bool WaitWithADeadline(object gate)
+    {
+        var end = DateTime.UtcNow + Duration;
+        lock (gate)
+        {
+            while (!_isDone)
+            {
+                var remaining = end - DateTime.UtcNow;
+                if (remaining <= TimeSpan.Zero)
+                {
+                    return false;
+                }
+                Monitor.Wait(gate, remaining);
+            }
+        }
+        return true;
+    }
+
+    [EndsWith(TimeOrMore)]
+    public static async Task<bool> AsyncUntilDone()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (!_isDone)
+        {
+            if (stopwatch.Elapsed > Duration)
+            {
+                return false;
+            }
+            await Task.Delay(10);
+        }
+        return true;
+    }
+
+    [EndsWith(TimeOrMore)]
+    public static async Task AsyncUntilCanceled(CancellationToken token)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (!token.IsCancellationRequested && stopwatch.Elapsed < Duration)
+        {
+            await Task.Delay(10);
+        }
+    }
+
+    [EndsWith(TimeOrMore)]
+    public static void OwnMethodThatKnowsMore()
+    {
+        static bool IsOverOrDone() => _isDone || DateTime.UtcNow > End;
+        while (!IsOverOrDone())
+        {
+            Work();
+        }
+    }
+
+    /// <summary>The inner loop also ends after ten rounds.</summary>
+    [EndsWith(TimeOrMore)]
+    public static void ReturnFromAnotherLoop()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (true)
+        {
+            for (var i = 0; i < 10; i++)
+            {
+                Work();
+                if (stopwatch.Elapsed > Duration)
+                {
+                    return;
+                }
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // Looks that do not end a loop as soon as it is late enough
+    // -----------------------------------------------------------------
+
+    [EndsWith]
+    public static long Once()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        Work();
+        return stopwatch.ElapsedMilliseconds;
+    }
+
+    [EndsWith]
+    public static void AfterALoop()
+    {
+        while (!_isDone)
+        {
+            Work();
+        }
+        _number = Environment.TickCount;
+    }
+
+    [EndsWith]
+    public static void Log(List<DateTime> log)
+    {
+        for (var i = 0; i < 100; i++)
+        {
+            log.Add(DateTime.UtcNow);
+        }
+    }
+
+    /// <summary>It goes on because it is late.</summary>
+    [EndsWith]
+    public static void CatchUp()
+    {
+        var next = End;
+        while (next <= DateTime.UtcNow)
+        {
+            next += Duration;
+        }
+    }
+
+    [EndsWith]
+    public static void CatchUpWithABreak()
+    {
+        var next = End;
+        while (true)
+        {
+            if (DateTime.UtcNow < next)
+            {
+                break;
+            }
+            next += Duration;
+        }
+    }
+
+    [EndsWith]
+    public static void ReportEverySecond()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (!_isDone)
+        {
+            Work();
+            if (stopwatch.Elapsed > Duration)
+            {
+                _number = 7;
+                stopwatch.Restart();
+            }
+        }
+    }
+
+    [EndsWith]
+    public static void Expire(Queue<DateTime> queue)
+    {
+        while (queue.Count > 0 && queue.Peek() < DateTime.UtcNow)
+        {
+            queue.Dequeue();
+        }
+    }
+
+    [EndsWith]
+    public static void ExpireSome(List<DateTime> times)
+    {
+        foreach (var time in times)
+        {
+            if (DateTime.UtcNow - time > Duration)
+            {
+                Work();
+            }
+        }
+    }
+
+    [EndsWith]
+    public static void Refill()
+    {
+        static bool TryTake()
+        {
+            var now = DateTime.UtcNow;
+            _tokens = Math.Min(10, _tokens + (now - _latest).TotalSeconds);
+            _latest = now;
+            if (_tokens < 1)
+            {
+                return false;
+            }
+            _tokens--;
+            return true;
+        }
+
+        while (TryTake())
+        {
+            Work();
+        }
+    }
+
+    /// <summary>It comes again every minute.</summary>
+    [EndsWith]
+    public static void AtACertainSecond()
+    {
+        while (DateTime.UtcNow.Second != 30)
+        {
+            Work();
+        }
+    }
+
+    [EndsWith]
+    public static void CheckTheTime()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (!_isDone)
+        {
+            Check.Expect(stopwatch.Elapsed < Duration, "It takes too long.");
+        }
+    }
+
+    [EndsWith]
+    public static void AnswerThatHasNothingToDoWithTheTime(IOwnClock clock)
+    {
+        var time = End;
+        while (clock.Count < 10 && clock.Convert(time) < End)
+        {
+            Work();
+        }
+    }
+
+    /// <summary>Such a method ends whenever it has another element.</summary>
+    [EndsWith]
+    public static IEnumerable<int> Iterator()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.Elapsed < Duration)
+        {
+            yield return _number;
+        }
+    }
+}

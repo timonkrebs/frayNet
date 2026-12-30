@@ -7,7 +7,21 @@ namespace Fray.Core;
 /// <param name="UtcNow">The date and the time of day.</param>
 /// <param name="TickCount">See <see cref="Environment.TickCount64"/>.</param>
 /// <param name="Timestamp">See <see cref="Stopwatch.GetTimestamp"/>, but independent of the machine.</param>
-public sealed record ClockStart(DateTime UtcNow, TimeSpan TickCount, TimeSpan Timestamp);
+public sealed record ClockStart(DateTime UtcNow, TimeSpan TickCount, TimeSpan Timestamp)
+{
+    /// <summary>What the real clocks show.</summary>
+    internal static ClockStart Now => new(DateTime.UtcNow, TimeSpan.FromMilliseconds(Environment.TickCount64),
+        Stopwatch.GetElapsedTime(0, Stopwatch.GetTimestamp()));
+
+    internal ClockStart Add(long ticks) =>
+        new(UtcNow.AddTicks(ticks), TickCount + new TimeSpan(ticks), Timestamp + new TimeSpan(ticks));
+
+    /// <summary>The later one of both, for every clock by itself.</summary>
+    internal ClockStart OrLater(ClockStart other) => new(
+        other.UtcNow > UtcNow ? other.UtcNow : UtcNow,
+        other.TickCount > TickCount ? other.TickCount : TickCount,
+        other.Timestamp > Timestamp ? other.Timestamp : Timestamp);
+}
 
 /// <summary>What all the clocks of .NET show at the same moment.</summary>
 internal readonly struct Moment
@@ -43,16 +57,19 @@ internal sealed class ShownTime
     /// </summary>
     private const int LooksOutsideOfTime = 100;
 
-    /// <summary>A static field can have a time from an earlier execution. This one must not begin before that.</summary>
-    private static ShownTime? _previous;
-
     private static readonly TimeSpan MaxLead = TimeSpan.FromDays(10_000);
+
+    /// <summary>
+    /// The latest that any execution has shown. A static field can have it from then on, so the next execution
+    /// must not begin before that.
+    /// </summary>
+    private static ClockStart? _latestOfAll;
+    private static readonly object Gate = new();
 
     private readonly IRandomness _randomness;
     private readonly ClockStart _start;
     private long _looks;
     private long _latest;
-    private long _latestForAnyone;
     private int _decisionOfLatest = -2;
     private int _looksOfStaticConstructors;
 
@@ -65,24 +82,19 @@ internal sealed class ShownTime
         {
             recording.Start = _start;
         }
-        _previous = this;
     }
 
     private static ClockStart StartNow()
     {
-        var now = new ClockStart(DateTime.UtcNow, TimeSpan.FromMilliseconds(Environment.TickCount64),
-            Stopwatch.GetElapsedTime(0, Stopwatch.GetTimestamp()));
-        if (_previous is not { } previous)
+        var now = ClockStart.Now;
+        lock (Gate)
         {
-            return now;
+            if (_latestOfAll?.UtcNow - now.UtcNow > MaxLead)
+            {
+                _latestOfAll = null;
+            }
+            return _latestOfAll == null ? now : now.OrLater(_latestOfAll);
         }
-        var ticks = previous._latestForAnyone + 1;
-        var end = new ClockStart(previous._start.UtcNow.AddTicks(ticks), previous._start.TickCount + new TimeSpan(ticks),
-            previous._start.Timestamp + new TimeSpan(ticks));
-        return end.UtcNow - now.UtcNow > MaxLead ? now : new ClockStart(
-            end.UtcNow > now.UtcNow ? end.UtcNow : now.UtcNow,
-            end.TickCount > now.TickCount ? end.TickCount : now.TickCount,
-            end.Timestamp > now.Timestamp ? end.Timestamp : now.Timestamp);
     }
 
     /// <summary>A thread looks at a clock.</summary>
@@ -121,7 +133,11 @@ internal sealed class ShownTime
 
     private Moment Show(long ticksSinceStart)
     {
-        _latestForAnyone = Math.Max(_latestForAnyone, ticksSinceStart);
+        var shown = _start.Add(ticksSinceStart);
+        lock (Gate)
+        {
+            _latestOfAll = _latestOfAll?.OrLater(shown) ?? shown;
+        }
         return new Moment(_start, ticksSinceStart);
     }
 }

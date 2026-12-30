@@ -179,6 +179,35 @@ public class TimeTests : IClassFixture<RewrittenAssemblyFixture>
         }
     }
 
+    /// <summary>It begins at an earlier time, but whatever follows must not.</summary>
+    [Fact]
+    public void AReplayDoesNotTurnBackTheClock()
+    {
+        var look = Target<Func<DateTime>>("LooksAtTheClock");
+        var latest = DateTime.MinValue;
+        void Fail() => throw new InvalidOperationException($"{look():O}");
+        void Sleep()
+        {
+            Assert.True(look() > latest, "The clock has been turned back.");
+            FrayThread.Sleep(3_600_000);
+            latest = look();
+        }
+
+        var directory = Directory.CreateTempSubdirectory("fray-time-");
+        try
+        {
+            var failure = FrayTestRunner.Run(Fail, new FrayConfiguration { ReportDirectory = directory.FullName });
+            AssertPasses(Explore(Sleep), SchedulerKind.Random);
+            var replay = FrayTestRunner.Run(Fail, FrayConfiguration.Replay(failure.ReportPath!));
+            Assert.Equal(failure.BugFound!.Message, replay.BugFound?.Message);
+            AssertPasses(Explore(Sleep), SchedulerKind.Random);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
     [Fact]
     public void TimePassesFromOneIterationToTheNext()
     {
