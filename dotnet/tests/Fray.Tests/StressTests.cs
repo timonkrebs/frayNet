@@ -1,0 +1,138 @@
+using Fray.Core;
+using Xunit;
+
+namespace Fray.Tests;
+
+/// <summary>
+/// Threads that only stop once somebody tells them to do so after some time, although time does not pass while threads
+/// work. A timeout for work that takes many steps does not elapse in spite of that.
+/// </summary>
+public class StressTests : IClassFixture<RewrittenAssemblyFixture>
+{
+    private readonly RewrittenAssemblyFixture _fixture;
+
+    public StressTests(RewrittenAssemblyFixture fixture) => _fixture = fixture;
+
+    private TDelegate Target<TDelegate>(string method) where TDelegate : Delegate =>
+        _fixture.Assembly.GetType("Fray.TargetCode.StressTargets")!.GetMethod(method)!.CreateDelegate<TDelegate>();
+
+    private static void AssertPasses(FrayResult result, string context)
+    {
+        Assert.True(result.BugFound == null, $"{context}: {result.ErrorReport}");
+        Assert.True(result.AbortedIterations == 0, $"{context}: {result.AbortedIterations} executions were cut off.");
+    }
+
+    [Theory]
+    [InlineData("UntilASleepIsOver")]
+    [InlineData("UntilADelayIsOver")]
+    [InlineData("UntilAnAwaitedDelayIsOver")]
+    [InlineData("UntilManySleepsAreOver")]
+    [InlineData("UntilATimerTicks")]
+    [InlineData("UntilATimersTimerElapses")]
+    [InlineData("UntilATokenIsCanceled")]
+    [InlineData("UntilALinkedTokenIsCanceled")]
+    [InlineData("UntilATokenThrows")]
+    [InlineData("UntilATokenIsCanceledAfterASleep")]
+    [InlineData("UntilAStopwatchSaysSo")]
+    [InlineData("UntilTheirOwnStopwatchSaysSo")]
+    public void ThreadsStop(string method)
+    {
+        var target = Target<Func<TimeSpan, int>>(method);
+        foreach (var scheduler in Enum.GetValues<SchedulerKind>())
+        {
+            var result = FrayTestRunner.Run(() => { target(TimeSpan.FromSeconds(5)); }, new FrayConfiguration
+            {
+                Iterations = 4,
+                Seed = 42,
+                Scheduler = scheduler,
+                // Whoever looks at a clock gives the others more time.
+                MaxScheduledSteps = method.Contains("Stopwatch") ? 100_000 : 20_000,
+            });
+            AssertPasses(result, scheduler.ToString());
+        }
+
+        WithoutFray.Run(() => target(TimeSpan.FromMilliseconds(50)));
+    }
+
+    [Theory]
+    [InlineData("LongWorkIsFasterThanATimeout")]
+    [InlineData("LongWorkIsFasterThanADelay")]
+    [InlineData("LongWorkIsFasterThanACancellation")]
+    public void NoTimeoutElapses(string method)
+    {
+        var target = Target<Action>(method);
+        foreach (var scheduler in Enum.GetValues<SchedulerKind>())
+        {
+            var result = FrayTestRunner.Run(target, new FrayConfiguration
+            {
+                Iterations = 5,
+                Seed = 42,
+                Scheduler = scheduler,
+                // Whoever sleeps would wake up after half of them.
+                MaxScheduledSteps = 6_000,
+            });
+            AssertPasses(result, scheduler.ToString());
+        }
+
+        WithoutFray.Run(target);
+    }
+
+    [Theory]
+    [InlineData("LongWorkIsFasterThanItsOwnToken")]
+    [InlineData("LongWorkIsFasterThanASleep")]
+    public void OthersCanDoALotBeforeTimePasses(string method)
+    {
+        foreach (var scheduler in Enum.GetValues<SchedulerKind>())
+        {
+            AssertPasses(FrayTestRunner.Run(Target<Action>(method),
+                new FrayConfiguration { Iterations = 5, Seed = 42, Scheduler = scheduler }), scheduler.ToString());
+        }
+    }
+
+    [Fact]
+    public void FindsABugInAStressTest()
+    {
+        foreach (var scheduler in new[] { SchedulerKind.Random, SchedulerKind.Pct, SchedulerKind.Pos })
+        {
+            var result = FrayTestRunner.Run(Target<Action>("IncrementsWithoutALock"),
+                new FrayConfiguration { Iterations = 50, Seed = 42, Scheduler = scheduler });
+            Assert.Equal("An increment is missing.", result.BugFound?.Message);
+        }
+    }
+
+    [Theory]
+    [InlineData("UntilASleepIsOver")]
+    [InlineData("UntilATokenIsCanceled")]
+    public void LaterExecutionsAreLessPatient(string method)
+    {
+        var target = Target<Func<TimeSpan, int>>(method);
+        var totals = new List<int>();
+        var directory = Directory.CreateTempSubdirectory("fray-stress-");
+        try
+        {
+            void Test()
+            {
+                totals.Add(target(TimeSpan.FromHours(1)));
+                if (totals.Count >= 10)
+                {
+                    throw new InvalidOperationException($"They have done {totals[^1]}.");
+                }
+            }
+
+            var failure = FrayTestRunner.Run(Test,
+                new FrayConfiguration { Iterations = 20, Seed = 42, ReportDirectory = directory.FullName });
+            Assert.Equal(10, failure.Iterations);
+            Assert.True(totals[0] > 5_000, $"The first ones had to stop after {totals[0]}.");
+            Assert.InRange(totals[^1], 100, 1_000);
+
+            // It has not learned that by itself.
+            var replay = FrayTestRunner.Run(Test, FrayConfiguration.Replay(failure.ReportPath!));
+            Assert.Null(replay.ReplayDivergence);
+            Assert.Equal(failure.BugFound!.Message, replay.BugFound?.Message);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+}

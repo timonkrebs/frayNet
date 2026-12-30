@@ -233,7 +233,7 @@ internal sealed class Clock
                 // This is the first time.
                 _patience.LoseSteps(deadlineKind);
             }
-            _limits = _limits.Halve(deadlineKind, MinStepsPerPause);
+            _limits = _limits.Lower(deadlineKind, MinStepsPerPause);
             _latestWait = step;
             PassUnlessTaskCompletes(timeLeft);
             _fairness.OnTimePassed();

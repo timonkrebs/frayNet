@@ -51,7 +51,7 @@ public class ClockTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("PollsAnArrayAndSleepsForNoTime")]
     public void PollingLetsTimePass(string method)
     {
-        foreach (var scheduler in new[] { SchedulerKind.Random, SchedulerKind.Pos })
+        foreach (var scheduler in Enum.GetValues<SchedulerKind>())
         {
             var result = Explore(Target(method), scheduler);
             Assert.True(result.BugFound == null, $"{scheduler}: {result.ErrorReport}");

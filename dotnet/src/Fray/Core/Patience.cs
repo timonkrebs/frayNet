@@ -27,9 +27,10 @@ public sealed record StepLimits(int Pause, int EndOfLoops)
         _ => int.MaxValue,
     };
 
-    internal StepLimits Halve(DeadlineKind kind, int min)
+    /// <summary>What counts from now on because they have not stopped working by then. No matter how often this happens, all of them together are not many more.</summary>
+    internal StepLimits Lower(DeadlineKind kind, int min)
     {
-        var limit = Math.Max(Math.Min(min, For(kind)), For(kind) / 2);
+        var limit = Math.Max(Math.Min(min, For(kind)), For(kind) / 4);
         return kind == DeadlineKind.Pause ? this with { Pause = limit } : this with { EndOfLoops = limit };
     }
 }
@@ -73,5 +74,5 @@ internal sealed class Patience
 
     public void Lose() => Milliseconds = Math.Max(MinMilliseconds, Milliseconds / 2);
 
-    public void LoseSteps(DeadlineKind kind) => Steps = Steps.Halve(kind, MinSteps);
+    public void LoseSteps(DeadlineKind kind) => Steps = Steps.Lower(kind, MinSteps);
 }
