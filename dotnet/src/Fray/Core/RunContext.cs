@@ -506,10 +506,10 @@ public sealed class RunContext
         thread.Loop = default;
         if (thread.StaticConstructorDepth > 0)
         {
-            return _clock.IsReal ? null : _shownTime.LookFromStaticConstructor(_clock.Now);
+            return ShowsRealTime ? null : _shownTime.LookFromStaticConstructor(_clock.Now);
         }
         BeforeObjectOperation(_shownTime, MemoryOpType.MemoryWrite);
-        if (_clock.IsReal)
+        if (ShowsRealTime)
         {
             return null;
         }
@@ -518,7 +518,9 @@ public sealed class RunContext
     }
 
     /// <summary>What the clocks show without a look at them. Null if they are the real ones.</summary>
-    internal Moment? PeekAtClock() => _clock.IsReal ? null : _shownTime.Peek(_clock.Now);
+    internal Moment? PeekAtClock() => ShowsRealTime ? null : _shownTime.Peek(_clock.Now);
+
+    private bool ShowsRealTime => _clock.IsReal || Config.RealClocks;
 
     /// <summary>
     /// Blocks the current thread until <paramref name="attempt"/> succeeds. It is

@@ -34,10 +34,9 @@ public class FrayFactAttribute : FactAttribute
     /// <summary>
     /// Cuts an iteration off after this many scheduling steps; 0 disables the
     /// limit. With the Random scheduler this fails the test as a possible endless
-    /// loop. It proves nothing with a scheduler that can starve a correct
-    /// spin-wait, or while a thread waits for a timeout: then the test only fails
-    /// if no iteration finished, and otherwise its output says how many were cut
-    /// off.
+    /// loop. With another one, or while a thread waits for a timeout, the test only
+    /// fails if no iteration finished, and otherwise its output says how many were
+    /// cut off.
     /// </summary>
     public int MaxScheduledSteps { get; set; } = 100_000;
 
@@ -56,6 +55,13 @@ public class FrayFactAttribute : FactAttribute
     /// for a single reader.
     /// </summary>
     public bool AllowCollectionRaces { get; set; }
+
+    /// <summary>
+    /// Do not let the clocks of .NET, such as <see cref="DateTime.UtcNow"/> and
+    /// <see cref="System.Diagnostics.Stopwatch"/>, show how much time has passed in the test.
+    /// Timeouts still take no real time.
+    /// </summary>
+    public bool RealClocks { get; set; }
 
     /// <summary>
     /// Saves the failing schedule in a folder named after the test below this

@@ -108,6 +108,15 @@ public class FrayFactOutcomeTests
     }
 
     [Fact]
+    public async Task ClocksShowTheTimeOfTheTestUnlessTheyHaveToBeReal()
+    {
+        var failure = await Fails(nameof(FrayFactTargets.LooksAtTheClock));
+        Assert.Contains("An hour has passed.", failure.Messages[0]);
+
+        await Passes(nameof(FrayFactTargets.LooksAtTheRealClock));
+    }
+
+    [Fact]
     public async Task SavedFailureCanBeReplayed()
     {
         try
@@ -369,6 +378,21 @@ internal class FrayFactTargets
 
     [FrayFact(Iterations = 100, Seed = 1, AllowCollectionRaces = true)]
     public void AllowedCollectionRace() => CollectionRace();
+
+    [FrayFact(Iterations = 1)]
+    public void LooksAtTheClock()
+    {
+        // The rewriter would insert these calls.
+        var start = ControlledDateTime.GetUtcNow();
+        FrayThread.Sleep(3_600_000);
+        if (ControlledDateTime.GetUtcNow() >= start.AddHours(1))
+        {
+            throw new InvalidOperationException("An hour has passed.");
+        }
+    }
+
+    [FrayFact(Iterations = 1, RealClocks = true)]
+    public void LooksAtTheRealClock() => LooksAtTheClock();
 
     [FrayFact(Iterations = 1, ReportDirectory = Reports)]
     public void SavesItsFailure()

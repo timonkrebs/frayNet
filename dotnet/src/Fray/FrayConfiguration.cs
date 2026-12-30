@@ -48,10 +48,9 @@ public sealed class FrayConfiguration
 
     /// <summary>
     /// Report an iteration that exceeds <see cref="MaxScheduledSteps"/> as a bug,
-    /// unless a thread waits for a timeout that could still end it. Conclusive
-    /// with <see cref="SchedulerKind.Random"/>, which lets every thread run sooner
-    /// or later. FIFO, PCT and POS can starve the very thread that a correct
-    /// spin-wait is waiting for.
+    /// unless a thread waits for a timeout that could still end it. Most conclusive
+    /// with <see cref="SchedulerKind.Random"/>: with the others, the very thread that a
+    /// correct spin-wait is waiting for may have to wait for thousands of steps itself.
     /// </summary>
     public bool ReportLivelocks { get; set; }
 
@@ -85,7 +84,8 @@ public sealed class FrayConfiguration
     /// <summary>
     /// Lets timeouts that are up to half a second apart elapse in any order,
     /// because threads are not punctual in reality either, and does not wait for
-    /// them. Time only passes while no thread has anything else to do.
+    /// them. Time only passes while no thread has anything else to do, or if the others
+    /// do not stop working for a long time.
     /// </summary>
     public bool IgnoreTimedBlock { get; set; } = true;
 
@@ -95,6 +95,14 @@ public sealed class FrayConfiguration
     /// one instead of waiting for it.
     /// </summary>
     public bool VirtualClock { get; set; }
+
+    /// <summary>
+    /// Do not let the clocks of .NET, such as <see cref="DateTime.UtcNow"/> and
+    /// <see cref="System.Diagnostics.Stopwatch"/>, show how much time has passed in the test. They
+    /// always show the real time if timeouts take as long as in reality, which is the case if
+    /// both <see cref="IgnoreTimedBlock"/> and <see cref="VirtualClock"/> are disabled.
+    /// </summary>
+    public bool RealClocks { get; set; }
 
     /// <summary>Explore spurious wakeups of waits, as permitted by monitor semantics.</summary>
     public bool AllowSpuriousWakeups { get; set; } = true;

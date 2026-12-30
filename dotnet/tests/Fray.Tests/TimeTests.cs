@@ -59,7 +59,7 @@ public class TimeTests : IClassFixture<RewrittenAssemblyFixture>
 
     [Theory]
     [MemberData(nameof(Clocks))]
-    public void WithoutFrayTheClocksAreReal(string clock)
+    public void ClocksCanBeReal(string clock)
     {
         var measure = Target<Func<Action, TimeSpan>>(clock);
         // Some of them only move every 16 milliseconds.
@@ -72,6 +72,12 @@ public class TimeTests : IClassFixture<RewrittenAssemblyFixture>
             Assert.True(measure(() => FrayThread.Sleep(50)).TotalMilliseconds > 30);
             Assert.True(Stopwatch.GetElapsedTime(start).TotalMilliseconds > 30);
         }, new FrayConfiguration { Iterations = 2, Seed = 42, IgnoreTimedBlock = false });
+        AssertPasses(result, SchedulerKind.Random);
+
+        // Whoever does not want to wait can still have them.
+        result = FrayTestRunner.Run(
+            () => Assert.InRange(measure(() => FrayThread.Sleep(3_600_000)).TotalMinutes, 0, 10),
+            new FrayConfiguration { Iterations = 2, Seed = 42, RealClocks = true });
         AssertPasses(result, SchedulerKind.Random);
     }
 
@@ -87,7 +93,6 @@ public class TimeTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("CachesForgetAfterSomeTime")]
     [InlineData("AWaitWithADeadlineLastsLongEnough")]
     [InlineData("AWaitWithADeadlineEnds")]
-    [InlineData("StaticConstructorsLookAtTheClock")]
     public void BehavesLikeInDotNet(string method)
     {
         var target = Target<Action>(method);
@@ -119,10 +124,13 @@ public class TimeTests : IClassFixture<RewrittenAssemblyFixture>
         WithoutFray.Run(target);
     }
 
-    [Fact]
-    public void ALongLoopDoesNotTakeMoreRounds()
+    [Theory]
+    [InlineData("WorksForAMinute")]
+    [InlineData("StaticConstructorsLookAtTheClock")]
+    public void AlsoPasses(string method)
     {
-        var target = Target<Action>("WorksForAMinute");
+        // Without Fray, the first one takes a minute, and the second one can have a time that is still to come.
+        var target = Target<Action>(method);
         foreach (var scheduler in Schedulers)
         {
             AssertPasses(Explore(target, scheduler), scheduler);
