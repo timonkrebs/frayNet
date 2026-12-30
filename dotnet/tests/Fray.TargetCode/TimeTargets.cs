@@ -472,6 +472,59 @@ public static class TimeTargets
         }
     }
 
+    /// <summary>No matter how often the code gets to it, a loop can do a lot in a short time.</summary>
+    public static void LoopsBeginAnew()
+    {
+        static async Task<int> Work()
+        {
+            var rounds = 0;
+            for (var stopwatch = Stopwatch.StartNew(); stopwatch.ElapsedMilliseconds < 5; rounds++)
+            {
+                await Task.Yield();
+            }
+            return rounds;
+        }
+
+        static async Task<int[]> WorkAgain()
+        {
+            var all = new List<int>();
+            for (var i = 0; i < 5; i++)
+            {
+                var rounds = 0;
+                var stopwatch = Stopwatch.StartNew();
+                while (stopwatch.ElapsedMilliseconds < 5)
+                {
+                    rounds++;
+                    await Task.Yield();
+                }
+                all.Add(rounds);
+            }
+            return all.ToArray();
+        }
+
+        for (var i = 0; i < 10; i++)
+        {
+            var rounds = 0;
+            var stopwatch = Stopwatch.StartNew();
+            while (stopwatch.ElapsedMilliseconds < 5)
+            {
+                rounds++;
+            }
+            Expect(rounds >= 20, $"Loop {i} has ended after {rounds} rounds.");
+
+            rounds = 0;
+            stopwatch.Restart();
+            do
+            {
+                rounds++;
+            }
+            while (stopwatch.ElapsedMilliseconds < 5);
+            Expect(rounds >= 20, $"The other loop {i} has ended after {rounds} rounds.");
+        }
+        Expect(Work().Result >= 20 && Work().Result >= 20, "An async method has not begun anew.");
+        Expect(WorkAgain().Result is var all && all.All(rounds => rounds >= 20), $"There were {string.Join(", ", all)} rounds.");
+    }
+
     /// <summary>Gives up after ten seconds, but the other thread is faster in spite of all that it does.</summary>
     public static void DoesNotGiveUpTooEarly()
     {

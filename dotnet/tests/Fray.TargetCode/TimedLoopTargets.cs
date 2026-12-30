@@ -526,6 +526,50 @@ public static class TimedLoopTargets
     }
 
     [EndsWith(Time)]
+    public static void Flag()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        var isOver = false;
+        while (!isOver)
+        {
+            Work();
+            if (stopwatch.Elapsed > Duration)
+            {
+                isOver = true;
+            }
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void FlagOrWork()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        var goesOn = true;
+        do
+        {
+            if (stopwatch.Elapsed >= Duration)
+            {
+                goesOn = false;
+            }
+            else
+            {
+                Work();
+            }
+        }
+        while (goesOn);
+    }
+
+    [EndsWith(Time, Time)]
+    public static void TwoClocksInOneCondition()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.Elapsed < Duration && DateTime.UtcNow < End)
+        {
+            Work();
+        }
+    }
+
+    [EndsWith(Time)]
     public static void AnotherLoopInside()
     {
         var stopwatch = Stopwatch.StartNew();
@@ -569,9 +613,13 @@ public static class TimedLoopTargets
     public static void TwoClocks()
     {
         var stopwatch = Stopwatch.StartNew();
-        while (stopwatch.Elapsed < Duration && DateTime.UtcNow < End)
+        while (stopwatch.Elapsed < Duration)
         {
             Work();
+            if (DateTime.UtcNow > End)
+            {
+                break;
+            }
         }
     }
 
@@ -700,6 +748,21 @@ public static class TimedLoopTargets
     }
 
     [EndsWith(Time)]
+    public static async Task AsyncFlag()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        var isOver = false;
+        while (!isOver)
+        {
+            await Task.Delay(1);
+            if (stopwatch.Elapsed > Duration)
+            {
+                isOver = true;
+            }
+        }
+    }
+
+    [EndsWith(Time)]
     public static async ValueTask<T> AsyncGeneric<T>(T result)
     {
         var stopwatch = Stopwatch.StartNew();
@@ -731,6 +794,103 @@ public static class TimedLoopTargets
         while (!(stopwatch.Elapsed > Duration || _isDone))
         {
             Work();
+        }
+    }
+
+    [EndsWith(TimeOrMore)]
+    public static void BreakIfDone()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (true)
+        {
+            if (stopwatch.Elapsed > Duration || _isDone)
+            {
+                break;
+            }
+            Work();
+        }
+    }
+
+    [EndsWith(TimeOrMore)]
+    public static void FlagWithTwoReasons()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        var isOver = false;
+        while (!isOver)
+        {
+            Work();
+            isOver = stopwatch.Elapsed > Duration || _isDone;
+        }
+    }
+
+    [EndsWith(TimeOrMore)]
+    public static void FlagThatSomethingElseSetsToo()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        var isOver = false;
+        while (!isOver)
+        {
+            if (stopwatch.Elapsed > Duration)
+            {
+                isOver = true;
+            }
+            else if (TryWork())
+            {
+                isOver = true;
+            }
+        }
+    }
+
+    [EndsWith(TimeOrMore)]
+    public static void FlagInCaseOfAnException()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        var isOver = false;
+        while (!isOver)
+        {
+            try
+            {
+                Work();
+                if (stopwatch.Elapsed > Duration)
+                {
+                    isOver = true;
+                }
+            }
+            catch (InvalidOperationException)
+            {
+                isOver = true;
+            }
+        }
+    }
+
+    [EndsWith(TimeOrMore)]
+    public static void FlagWithAnotherCondition()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        var isOver = false;
+        while (!isOver)
+        {
+            if (stopwatch.Elapsed > Duration)
+            {
+                if (TryWork())
+                {
+                    isOver = true;
+                }
+            }
+        }
+    }
+
+    [EndsWith(TimeOrMore)]
+    public static void LastRound()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        for (var i = 0; i < 1_000; i++)
+        {
+            Work();
+            if (stopwatch.Elapsed > Duration)
+            {
+                i = 1_000;
+            }
         }
     }
 
@@ -853,6 +1013,39 @@ public static class TimedLoopTargets
         }
     }
 
+    /// <summary>It would end just as well if it had started with more.</summary>
+    [EndsWith(TimeOrMore)]
+    public static void Total()
+    {
+        var total = TimeSpan.Zero;
+        while (total < Duration)
+        {
+            var stopwatch = Stopwatch.StartNew();
+            Work();
+            total += stopwatch.Elapsed;
+        }
+    }
+
+    /// <summary>In a method, nobody looks any further than that.</summary>
+    [EndsWith(TimeOrMore)]
+    public static void OwnMethodWithSeveralResults()
+    {
+        static bool IsOver()
+        {
+            if (DateTime.UtcNow > End)
+            {
+                return true;
+            }
+            Work();
+            return false;
+        }
+
+        while (!IsOver())
+        {
+            Work();
+        }
+    }
+
     /// <summary>The inner loop also ends after ten rounds.</summary>
     [EndsWith(TimeOrMore)]
     public static void ReturnFromAnotherLoop()
@@ -938,6 +1131,35 @@ public static class TimedLoopTargets
             {
                 _number = 7;
                 stopwatch.Restart();
+            }
+        }
+    }
+
+    [EndsWith]
+    public static void SlowDown()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        var pause = 1;
+        while (!_isDone)
+        {
+            if (stopwatch.Elapsed > Duration)
+            {
+                pause = 10;
+            }
+            Thread.Sleep(pause);
+        }
+    }
+
+    [EndsWith]
+    public static void MoreRounds()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        var rounds = 10;
+        for (var i = 0; i < rounds; i++)
+        {
+            if (stopwatch.Elapsed > Duration)
+            {
+                rounds = 100;
             }
         }
     }

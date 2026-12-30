@@ -166,7 +166,7 @@ internal sealed class TimedLoops
             return new ClockResult(IsCertain: true, IsMoreLater: true, IsTruthValue: false, DependsOnMore: false);
         }
         // A derived class or another assembly can do something else.
-        if (method.DeclaringType.Scope == _module && method.TryResolve() is { IsAbstract: false } definition && definition.HasCode())
+        if (method.DeclaringType.Scope == _module && method.TryResolve() is { } definition && definition.HasCode())
         {
             return ResultOf(definition);
         }
@@ -209,20 +209,19 @@ internal sealed class TimedLoops
                 continue;
             }
             // Where the loop ends because it is late enough
-            ControlFlow.Exit? FindExit(ClockFlow.Decision decision) => loop.Code.Contains(decision.Branch) && decision.LaterTarget is { } target
-                ? flow.Control.FindExit(loop, decision.Branch, target)
-                : null;
-            var lateExits = flow.DecisionsOf(call).Select(FindExit).OfType<ControlFlow.Exit>().ToList();
+            var exits = flow.Control.ExitsOf(loop);
+            bool IsLate(ControlFlow.Exit exit, ClockFlow.Decision decision) =>
+                exit.From == decision.Branch && exit.To == decision.LaterTarget;
+            var lateExits = exits.FindAll(exit => flow.DecisionsOf(call).Any(decision => IsLate(exit, decision)));
             if (lateExits.Count == 0)
             {
                 continue;
             }
             // Two clocks can end the same loop.
-            var exitsOfTime = flow.Looks.Where(look => look.Call == call || look.Result.IsCertain)
-                .SelectMany(look => flow.DecisionsOf(look.Call)).Where(decision => !decision.DependsOnMore)
-                .Select(decision => (decision.Branch, FindExit(decision)?.To)).ToHashSet();
+            var timeDecisions = flow.Looks.Where(look => look.Call == call || look.Result.IsCertain)
+                .SelectMany(look => flow.DecisionsOf(look.Call)).Where(decision => !decision.DependsOnMore).ToList();
             var endsOtherwise = lateExits.TrueForAll(exit => exit.IsFailure) ||
-                flow.Control.ExitsOf(loop).Exists(exit => !exit.IsFailure && !exitsOfTime.Contains((exit.From, exit.To)));
+                exits.Exists(exit => !exit.IsFailure && !timeDecisions.Exists(decision => IsLate(exit, decision)));
             found.Add(new TimedLook(call, IsClock((MethodReference)call.Operand), endsOtherwise, loop));
         }
         return found;
@@ -240,6 +239,9 @@ internal sealed record ClockResult(bool IsCertain, bool IsMoreLater, bool IsTrut
 internal sealed class ControlFlow
 {
     private readonly Instruction[] _instructions;
+
+    /// <summary>Where the method begins, and what it does after an exception.</summary>
+    private readonly List<Instruction> _starts;
     private readonly Dictionary<Instruction, int> _positions = new();
     private readonly List<Loop> _loops = new();
 
@@ -258,6 +260,8 @@ internal sealed class ControlFlow
     public ControlFlow(MethodBody body)
     {
         _instructions = body.Instructions.ToArray();
+        _starts = body.ExceptionHandlers.SelectMany(handler => new[] { handler.HandlerStart, handler.FilterStart })
+            .Where(start => start != null).Append(_instructions[0]).ToList();
         for (var i = 0; i < _instructions.Length; i++)
         {
             _positions[_instructions[i]] = i;
@@ -301,55 +305,17 @@ internal sealed class ControlFlow
         .Select(edge => new Exit(edge.from, edge.to, IsFailure(edge.to)))
         .ToList();
 
-    /// <summary>
-    /// Where the code leaves the loop if it goes on at <paramref name="target"/>, or null if it stays. A condition with
-    /// several parts may first store that one of them is not fulfilled, and then ask for that.
-    /// </summary>
-    public Exit? FindExit(Loop loop, Instruction from, Instruction target)
-    {
-        var stack = new Stack<int>();
-        var variables = new Dictionary<object, int>();
-        for (var steps = 0; loop.Code.Contains(target); steps++)
-        {
-            var next = target.Next;
-            switch (target.OpCode.Code)
-            {
-                case Code.Nop:
-                    break;
-                case Code.Br:
-                    next = (Instruction)target.Operand;
-                    break;
-                case Code.Ldc_I4:
-                    stack.Push((int)target.Operand);
-                    break;
-                case Code.Stloc when stack.TryPop(out var stored):
-                    variables[target.Operand] = stored;
-                    break;
-                case Code.Ldloc when variables.TryGetValue(target.Operand, out var loaded):
-                    stack.Push(loaded);
-                    break;
-                case Code.Ceq when stack.Count >= 2:
-                    stack.Push(stack.Pop() == stack.Pop() ? 1 : 0);
-                    break;
-                case Code.Brtrue or Code.Brfalse when stack.TryPop(out var condition):
-                    from = target;
-                    next = condition != 0 == (target.OpCode.Code == Code.Brtrue) ? (Instruction)target.Operand : next;
-                    break;
-                default:
-                    return null;
-            }
-            if (steps > _instructions.Length)
-            {
-                return null;
-            }
-            target = next;
-        }
-        return new Exit(from, target, IsFailure(target));
-    }
-
-    /// <summary>All places that the code can reach from the instruction, unless it passes one of <paramref name="barriers"/> before.</summary>
+    /// <summary>All places that the code can reach after the instruction, unless it passes a barrier before.</summary>
     public HashSet<Instruction> ReachableAfter(Instruction instruction, Func<Instruction, bool> isBarrier) =>
-        Reach(Successors(instruction), next => isBarrier(next) ? Enumerable.Empty<Instruction>() : Successors(next));
+        ReachableFrom(Successors(instruction), isBarrier);
+
+    /// <summary>The same including the instructions themselves.</summary>
+    public HashSet<Instruction> ReachableFrom(IEnumerable<Instruction> instructions, Func<Instruction, bool> isBarrier) =>
+        Reach(instructions, next => isBarrier(next) ? Enumerable.Empty<Instruction>() : Successors(next));
+
+    /// <summary>All places that the method can reach although it never gets directly from one instruction to the other.</summary>
+    public HashSet<Instruction> ReachableWithout(Instruction from, Instruction to) =>
+        Reach(_starts, next => next == from ? Successors(next).Where(target => target != to) : Successors(next));
 
     /// <summary>The method only returns there until the task that it waits for has completed.</summary>
     private bool IsAwait(Instruction start) => Reach(new[] { start }, i => IsSuspension(i) ? Enumerable.Empty<Instruction>() : Successors(i).Take(1))
@@ -446,9 +412,35 @@ internal sealed class ClockFlow
             foreach (var (call, result) in Looks)
             {
                 _decisions[call] = new List<Decision>();
-                Follow(call, call, result, new HashSet<(Instruction, bool)>());
+                var known = new HashSet<(Instruction, bool)>();
+                Follow(call, call, result, known);
+                foreach (var (constant, isCertain) in FindLateConstants(call))
+                {
+                    Follow(call, constant, new ClockResult(result.IsCertain, IsMoreLater: (int)constant.Operand != 0,
+                        IsTruthValue: true, DependsOnMore: !isCertain), known);
+                }
             }
         }
+    }
+
+    /// <summary>
+    /// The constants that the code only gets to when it is late, as in <c>if (isLate) { isDone = true; }</c>. The compiler
+    /// does something like that itself if a condition has several parts.
+    /// </summary>
+    private List<(Instruction Constant, bool IsCertain)> FindLateConstants(Instruction look)
+    {
+        var constants = new List<(Instruction Constant, bool IsCertain)>();
+        foreach (var decision in _decisions[look])
+        {
+            if (decision.LaterTarget is { } target)
+            {
+                var early = Control.ReachableWithout(decision.Branch, target);
+                constants.AddRange(_body.Instructions.Where(i => i.OpCode.Code == Code.Ldc_I4 && !early.Contains(i))
+                    // Whether it always gets there then, instead of looking again
+                    .Select(i => (i, !decision.DependsOnMore && !Control.ReachableFrom(new[] { target }, next => next == i).Contains(look))));
+            }
+        }
+        return constants.OrderByDescending(constant => constant.IsCertain).ToList();
     }
 
     public ControlFlow Control { get; }
@@ -526,16 +518,44 @@ internal sealed class ClockFlow
         HashSet<(Instruction, bool)> known)
     {
         bool IsStore(Instruction i) => i.OpCode.Code == store.OpCode.Code && isSamePlace(i);
-        _dependent.Add(store);
+        bool IsLoad(Instruction i) => i.OpCode.Code is Code.Ldloc or Code.Ldloca or Code.Ldfld or Code.Ldflda && isSamePlace(i);
+        if (IsMadeFrom(store, IsLoad))
+        {
+            // As in i++, where it also matters what it was in the beginning.
+            value = value with { DependsOnMore = true };
+        }
+        else
+        {
+            _dependent.Add(store);
+        }
         // What it contains before the loop does not matter for long.
         var others = (Control.InnermostLoopAround(look)?.Code ?? _body.Instructions.AsEnumerable())
             .Where(i => i != store && IsStore(i) && !_dependent.Contains(i))
             .Select(other => Control.ReachableAfter(other, IsStore)).ToList();
-        foreach (var load in Control.ReachableAfter(store, IsStore).Where(i => isSamePlace(i) &&
-            i.OpCode.Code is Code.Ldloc or Code.Ldloca or Code.Ldfld or Code.Ldflda))
+        foreach (var load in Control.ReachableAfter(store, IsStore).Where(IsLoad))
         {
             Follow(look, load, others.Exists(reached => reached.Contains(load)) ? value with { DependsOnMore = true } : value, known);
         }
+    }
+
+    /// <summary>Whether one of the instructions has pushed a part of what the instruction uses.</summary>
+    private bool IsMadeFrom(Instruction user, Func<Instruction, bool> isSource)
+    {
+        var sources = new HashSet<Instruction>();
+        var pending = new Stack<Instruction>(new[] { user });
+        while (pending.TryPop(out var instruction))
+        {
+            foreach (var origin in Enumerable.Range(0, _operands.CountOf(instruction))
+                .SelectMany(operand => _operands.OriginsOf(instruction, operand)).Where(sources.Add))
+            {
+                if (isSource(origin))
+                {
+                    return true;
+                }
+                pending.Push(origin);
+            }
+        }
+        return false;
     }
 
     /// <summary>What the result of an instruction tells about the time if one of its operands is <paramref name="value"/>.</summary>

@@ -651,6 +651,9 @@ moment can see the same time, as in .NET.
 - If others work in the meantime without looking at a clock, they get at least one step
   for every millisecond. Such a stress test of a minute takes 60,000 steps. A much
   shorter one finds the same bugs.
+- Threads are not punctual here either: a `Sleep(100)` can take up to half a second longer if
+  another thread sleeps or waits with a timeout at the same time. A test that does not allow
+  for that fails, as it can on a busy machine.
 - A replay shows the same times again, except for those that the test only looks at once for
   all iterations: in the constructor of the test class, or for a static field.
 - Whatever else has a time takes it from the real clock: files, certificates, databases, and
