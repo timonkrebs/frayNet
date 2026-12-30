@@ -32,6 +32,13 @@ public static class RandomTargets
         }
     }
 
+    private sealed class RandomWithSeed : Random
+    {
+        public RandomWithSeed() : base(5)
+        {
+        }
+    }
+
     /// <summary>All of its numbers are from the lower half.</summary>
     private sealed class HalfRandom : Random
     {
@@ -200,6 +207,12 @@ public static class RandomTargets
         yield return random.NextBinaryFloat<double>();
 #endif
     }
+
+    /// <summary>All of them have the seed 5.</summary>
+    public static int[] DrawsWithSeed() => new[]
+    {
+        new Random(5).Next(), new RandomWithSeed().Next(), Dice.CreateWithSeed(5).Next(), Dice.CreateLoaded(5).Next(),
+    };
 
     public static int[] DrawsFromLowerHalf()
     {

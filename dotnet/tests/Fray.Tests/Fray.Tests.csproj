@@ -9,6 +9,8 @@
 
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
+    <!-- Many tests block threads of the pool, and .NET adds new ones only slowly if the computer is busy. -->
+    <ThreadPoolMinThreads>100</ThreadPoolMinThreads>
   </PropertyGroup>
 
   <ItemGroup>

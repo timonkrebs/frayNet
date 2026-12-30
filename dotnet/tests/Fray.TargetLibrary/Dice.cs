@@ -17,4 +17,16 @@ public static class Dice
 
     /// <summary>Like a container for dependencies.</summary>
     public static T Create<T>() => Activator.CreateInstance<T>();
+
+    public static Random CreateWithSeed(int seed) => new(seed);
+
+    /// <summary>Nobody can tell whether the class has chosen a seed.</summary>
+    public static Random CreateLoaded(int seed) => new LoadedDice(seed);
+
+    private sealed class LoadedDice : Random
+    {
+        public LoadedDice(int seed) : base(seed)
+        {
+        }
+    }
 }

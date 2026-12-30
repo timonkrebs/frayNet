@@ -342,6 +342,8 @@ scheduling points around memory accesses:
   your code like .NET does: without a lock, so another thread can be faster
 - calls on a `StringBuilder`, a `Random`, a stream, or a reader or writer get
   `UnsafeObjectHooks` for the same reason (see [below](#stringbuilder-random-and-streams))
+- random numbers without a seed come from Fray, so that a replay gets the same ones
+  again (see [below](#random-numbers))
 - release builds run without optimizations, like debug builds: Fray recognizes
   places in the code by their stack traces, where inlined methods would be missing
 - static constructors are marked, because the runtime blocks every other thread
@@ -621,6 +623,28 @@ A test can also have a `TimeProvider` of its own and pass it to `Task.Delay`,
 `Task.WaitAsync` or a `CancellationTokenSource`. If it creates timers of its own, the
 timeouts elapse when one of the threads of the test says so.
 
+## Random numbers
+
+Code that does not choose a seed gets other random numbers in every iteration, as usual.
+But a replay gets the same ones again, and so does a test that sets a `Seed`. That goes for
+
+- `new Random()`, also in a static field, `Random.Shared`, and classes of yours that are
+  derived from `Random`,
+- `RandomNumberGenerator`, and `Shuffle()` of LINQ,
+- the order and the hash codes of what `Guid.NewGuid()` and `Guid.CreateVersion7()` return.
+  As a whole, a Guid is still a new one every time, because tests use them as names of
+  files or databases that may still be there.
+
+It does not go for
+
+- what a library draws, unless you rewrite it as well, or pass it one of your `Random`s,
+- random numbers that a static field gets once and for all, as in
+  `static readonly int Salt = Random.Shared.Next()`: they only change with the process,
+- seeds from the clock, as in `new Random(Environment.TickCount)`, and
+  `Path.GetRandomFileName()`,
+- hash codes of strings, `HashCode.Combine`, and objects without a `GetHashCode` of their
+  own: .NET chooses them anew in every process.
+
 ## Endless loops
 
 An iteration that takes more than `MaxScheduledSteps` steps (100,000 by
@@ -648,8 +672,9 @@ With `ReportDirectory` set, the first failing iteration writes:
 
 - `recording.json` — every scheduling decision up to the bug
 - `random.json` — all random values drawn, by the scheduler as well as by the
-  engine itself (spurious wakeups, signal choice), and whether the
-  [tasks of libraries](#tasks-of-libraries) had completed whenever that mattered
+  engine itself (spurious wakeups, signal choice, [random numbers](#random-numbers) of the
+  test), and whether the [tasks of libraries](#tasks-of-libraries) had completed whenever
+  that mattered
 - `schedule.json` — the scheduler and its state
 - `error.txt` — the failure. For a deadlock, it lists the threads that are blocked, and the
   async methods that wait for something
@@ -681,10 +706,9 @@ Five things to know when a replay diverges:
   therefore diverge when it is replayed in a new process. Setting `Seed` instead
   avoids that, because it starts over with the first iteration.
 - What the test reads from files or the network has to be the same again. It does not
-  matter whether that takes more or less time. The same goes for random numbers:
-  `new Random(5)` returns the same ones again, `new Random()` and `Random.Shared` do not.
-  On another machine, it also goes for what the test learns about that, such as
-  `Environment.ProcessorCount`.
+  matter whether that takes more or less time. The same goes for the few
+  [random numbers](#random-numbers) that Fray does not control. On another machine, it also
+  goes for what the test learns about that, such as `Environment.ProcessorCount`.
 - `SchedulerKind.Surw` recognizes places in the code by their stack traces, which
   change when .NET optimizes the code. It does not do that with rewritten code and
   debug builds. Release builds that only use the wrappers can diverge.

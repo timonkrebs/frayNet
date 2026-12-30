@@ -335,8 +335,11 @@ public static class BlockingCollectionTargets
                 }
                 catch (ObjectDisposedException e)
                 {
-                    // Without the type of the items.
-                    result = e.ObjectName.Split('`')[0];
+                    // Without the type of the items. .NET can also name the handle of the semaphore that it is about
+                    // to wait for.
+                    result = e.ObjectName == "Microsoft.Win32.SafeHandles.SafeWaitHandle"
+                        ? typeof(SemaphoreSlim).FullName!
+                        : e.ObjectName.Split('`')[0];
                 }
             },
             items.Dispose);
