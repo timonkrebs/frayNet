@@ -1039,6 +1039,20 @@ public static class LibraryTaskTargets
         Throws<InvalidOperationException>(() => next.AsTask().Wait());
     }
 
+    /// <summary>Nobody will ever know whether a letter has arrived.</summary>
+    public static void SleepsAfterItHasReplacedAMailbox()
+    {
+        var mailbox = new Mailbox();
+        var letters = mailbox.WaitForLettersAsync();
+        Expect(!letters.IsCompleted, "Nobody has written yet.");
+        mailbox.Replace();
+        for (var i = 0; i < 10; i++)
+        {
+            Thread.Sleep(1000);
+        }
+        Throws<InvalidOperationException>(() => _ = letters.IsCompleted);
+    }
+
     /// <summary>Nothing depends on what the server does.</summary>
     public static void SleepsWhileAServerWaits()
     {
@@ -1056,6 +1070,15 @@ public static class LibraryTaskTargets
     }
 
     public static void NobodyWrites() => new Mailbox().WaitForLettersAsync().AsTask().Wait();
+
+    public static void NobodyWritesToTheOldMailbox()
+    {
+        var mailbox = new Mailbox();
+        var letters = mailbox.WaitForLettersAsync().AsTask();
+        mailbox.Replace();
+        mailbox.Add();
+        letters.Wait();
+    }
 
     public static void NobodyWritesAnyLetters() =>
         new Inbox().TakeAllAsync().GetAsyncEnumerator().MoveNextAsync().AsTask().Wait();

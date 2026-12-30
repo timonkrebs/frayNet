@@ -67,7 +67,7 @@ public class LibraryTaskTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("OpensLettersElsewhere")]
     public void WaitsForWhatHappensElsewhere(string method) => BehavesLikeInDotNet(Target(method), iterations: 50);
 
-    /// <summary>What a library waits for does not need any real time if only the test can do it.</summary>
+    /// <summary>What a library waits for does not need any real time if only the test can do it, or nobody.</summary>
     [Theory]
     [InlineData("AnAnswerTakesTenSeconds")]
     [InlineData("ALibraryGoesOnInTheTest")]
@@ -75,6 +75,7 @@ public class LibraryTaskTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("ALibraryEnumeratesTheTest")]
     [InlineData("ALibraryReadsAChannel")]
     [InlineData("ALibraryAwaitsASource")]
+    [InlineData("SleepsAfterItHasReplacedAMailbox")]
     public void DoesNotWaitForItself(string method)
     {
         var result = Explore(Target(method), iterations: 20);
@@ -508,6 +509,7 @@ public class LibraryTaskTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("NobodyConnects")]
     [InlineData("NobodyWrites")]
     [InlineData("NobodyWritesAnyLetters")]
+    [InlineData("NobodyWritesToTheOldMailbox")]
     public void FindsDeadlocks(string method)
     {
         var result = Explore(Target(method), iterations: 1);
@@ -517,7 +519,7 @@ public class LibraryTaskTests : IClassFixture<RewrittenAssemblyFixture>
             "NobodyConnects" => Environment.Version.Major >= 11 ? "a Task<TcpClient>" : "TcpListener.AcceptTcpClientAsync",
             "NobodyWrites" => "a value task of Mailbox",
             "NobodyWritesAnyLetters" => "Inbox.TakeAllAsync",
-            // Only the threads of the test can do it.
+            // Only the threads of the test can do it, or nobody.
             _ => null,
         };
         Assert.Equal(name == null

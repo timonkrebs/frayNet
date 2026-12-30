@@ -23,6 +23,13 @@ public sealed class Mailbox : IValueTaskSource<int>
         }
     }
 
+    /// <summary>Whoever has been waiting for letters does not hear about any new ones.</summary>
+    public void Replace()
+    {
+        _letters = 0;
+        _firstLetter.Reset();
+    }
+
     /// <summary>Somebody else writes the letter.</summary>
     public void AddLater(int delayMs) => ThreadPool.QueueUserWorkItem(_ =>
     {
