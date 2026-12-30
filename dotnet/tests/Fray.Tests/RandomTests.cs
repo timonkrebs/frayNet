@@ -1,6 +1,8 @@
 using System.Reflection;
 using System.Runtime.Loader;
+using System.Security.Cryptography;
 using Fray.Core;
+using Fray.Interception;
 using Xunit;
 
 namespace Fray.Tests;
@@ -152,19 +154,31 @@ public class RandomTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("Random.Shared")]
     [InlineData("a derived class")]
     [InlineData("a library")]
-    public void AllMethodsOfRandomAreRepeatable(string kind) =>
-        AssertRepeatable(() => Target<Func<string, IEnumerable<object>>>("CallsAllMethodsOfRandom")(kind).ToArray());
+    public void AllMethodsOfRandomAreRepeatable(string kind)
+    {
+        var results = AssertRepeatable(Target<Func<string, IEnumerable<object>>>("CallsAllMethodsOfRandom"), kind);
+        // There may be others in a newer version of .NET.
+        Assert.Equal(typeof(Random).GetMethods(OwnMethods | BindingFlags.Instance).Length, results.Length);
+    }
 
     [Fact]
-    public void AllMethodsOfRandomNumberGeneratorAreRepeatable() =>
-        AssertRepeatable(() => Target<Func<IEnumerable<object>>>("CallsAllMethodsOfRandomNumberGenerator")().ToArray());
-
-    private static void AssertRepeatable(Func<object[]> draw)
+    public void AllMethodsOfRandomNumberGeneratorAreRepeatable()
     {
-        var first = Run(draw);
-        Assert.Equal(first, Run(draw));
-        var other = Run(draw, new FrayConfiguration { Seed = 43 });
+        AssertRepeatable(_ => Target<Func<IEnumerable<object>>>("CallsAllMethodsOfRandomNumberGenerator")(), "");
+        static IEnumerable<string?> Names(Type type) => type.GetMethods(OwnMethods | BindingFlags.Static)
+            .Where(method => !method.IsDefined(typeof(ObsoleteAttribute))).Select(method => method.ToString()).Order();
+        Assert.Equal(Names(typeof(RandomNumberGenerator)), Names(typeof(ControlledRandomNumberGenerator)));
+    }
+
+    private const BindingFlags OwnMethods = BindingFlags.Public | BindingFlags.DeclaredOnly;
+
+    private static object[] AssertRepeatable(Func<string, IEnumerable<object>> draw, string kind)
+    {
+        var first = Run(() => draw(kind).ToArray());
+        Assert.Equal(first, Run(() => draw(kind).ToArray()));
+        var other = Run(() => draw(kind).ToArray(), new FrayConfiguration { Seed = 43 });
         Assert.All(first.Zip(other), pair => Assert.NotEqual(pair.First, pair.Second));
+        return first;
     }
 
     /// <summary>Whoever chooses a seed gets the numbers that belong to it.</summary>

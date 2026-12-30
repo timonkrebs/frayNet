@@ -626,24 +626,27 @@ timeouts elapse when one of the threads of the test says so.
 ## Random numbers
 
 Code that does not choose a seed gets other random numbers in every iteration, as usual.
-But a replay gets the same ones again, and so does a test that sets a `Seed`. That goes for
+But a replay gets the same ones again, and so does a test with the same `Seed`. This works in
+[rewritten](#testing-plain-code-with-the-il-rewriter) code, for:
 
 - `new Random()`, also in a static field, `Random.Shared`, and classes of yours that are
-  derived from `Random`,
-- `RandomNumberGenerator`, and `Shuffle()` of LINQ,
+  derived from `Random`
+- `RandomNumberGenerator`, and `Shuffle()` of LINQ
 - the order and the hash codes of what `Guid.NewGuid()` and `Guid.CreateVersion7()` return.
   As a whole, a Guid is still a new one every time, because tests use them as names of
-  files or databases that may still be there.
+  files or databases that may still be there
 
-It does not go for
+The following is different every time, so a replay can diverge if it decides what the test
+does:
 
-- what a library draws, unless you rewrite it as well, or pass it one of your `Random`s,
-- random numbers that a static field gets once and for all, as in
-  `static readonly int Salt = Random.Shared.Next()`: they only change with the process,
+- what a library draws, unless you rewrite it as well, or pass it one of your `Random`s
+- what the test draws only once for all iterations: in the constructor of the test class, or
+  for a static field, as in `static readonly int Salt = Random.Shared.Next()`
 - seeds from the clock, as in `new Random(Environment.TickCount)`, and
-  `Path.GetRandomFileName()`,
-- hash codes of strings, `HashCode.Combine`, and objects without a `GetHashCode` of their
-  own: .NET chooses them anew in every process.
+  `Path.GetRandomFileName()`
+- hash codes of strings and `HashCode.Combine`, which .NET changes with every process
+- hash codes of objects without a `GetHashCode` of their own, and the ids of threads and
+  tasks
 
 ## Endless loops
 
