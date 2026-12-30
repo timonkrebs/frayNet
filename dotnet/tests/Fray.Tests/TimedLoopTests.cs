@@ -66,6 +66,17 @@ public class TimedLoopTests : IClassFixture<RewrittenAssemblyFixture>
         }
     }
 
+    /// <summary>The runtime does not insist on it, but nothing else would be valid.</summary>
+    [Fact]
+    public void FieldsOfGenericTypesHaveTypeArguments()
+    {
+        using var module = ModuleDefinition.ReadModule(_fixture.Result.OutputPath);
+        var code = module.GetTypes().SelectMany(type => type.Methods).Where(method => method.HasBody)
+            .SelectMany(method => method.Body.Instructions).ToList();
+        Assert.Contains(code, i => i.Operand is FieldReference { DeclaringType: GenericInstanceType } field && field.Name.StartsWith("<>fray", StringComparison.Ordinal));
+        Assert.DoesNotContain(code, i => i.Operand is FieldDefinition { DeclaringType.HasGenericParameters: true });
+    }
+
     /// <summary>The code of an async method is somewhere else.</summary>
     private static Mono.Cecil.Cil.MethodBody CodeOf(ModuleDefinition module, string name)
     {

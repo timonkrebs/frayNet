@@ -472,20 +472,44 @@ public static class TimeTargets
         }
     }
 
+    /// <summary>The time passes quickly as well if there is an exception in every round.</summary>
+    public static void FailsForAMinute()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        var rounds = 0;
+        while (true)
+        {
+            try
+            {
+                throw new InvalidOperationException();
+            }
+            catch (InvalidOperationException)
+            {
+                if (stopwatch.Elapsed > TimeSpan.FromMinutes(1))
+                {
+                    break;
+                }
+            }
+            finally
+            {
+                rounds++;
+            }
+        }
+        Expect(rounds < 1_000, $"There were {rounds} rounds.");
+    }
+
     /// <summary>No matter how often the code gets to it, a loop can do a lot in a short time.</summary>
     public static void LoopsBeginAnew()
     {
-        static async Task<int> Work()
+        static void FailIf(bool condition)
         {
-            var rounds = 0;
-            for (var stopwatch = Stopwatch.StartNew(); stopwatch.ElapsedMilliseconds < 5; rounds++)
+            if (condition)
             {
-                await Task.Yield();
+                throw new InvalidOperationException();
             }
-            return rounds;
         }
 
-        static async Task<int[]> WorkAgain()
+        static async Task<int[]> Work<T>(T item)
         {
             var all = new List<int>();
             for (var i = 0; i < 5; i++)
@@ -520,9 +544,57 @@ public static class TimeTargets
             }
             while (stopwatch.ElapsedMilliseconds < 5);
             Expect(rounds >= 20, $"The other loop {i} has ended after {rounds} rounds.");
+
+            rounds = 0;
+            if (i % 3 > 0)
+            {
+                stopwatch = Stopwatch.StartNew();
+            }
+            else
+            {
+                stopwatch.Restart();
+            }
+            while (stopwatch.ElapsedMilliseconds < 5)
+            {
+                rounds++;
+            }
+            Expect(rounds >= 20, $"Loop {i} has ended after {rounds} rounds although it began in another way.");
+
+            rounds = 0;
+            stopwatch.Restart();
+            try
+            {
+                while (stopwatch.ElapsedMilliseconds < 5)
+                {
+                    rounds++;
+                    FailIf(i % 2 == 0 && rounds == 15);
+                }
+                Expect(rounds >= 20, $"Loop {i} has ended after {rounds} rounds, and an exception has ended the one before.");
+            }
+            catch (InvalidOperationException) when (i % 2 == 0)
+            {
+            }
         }
-        Expect(Work().Result >= 20 && Work().Result >= 20, "An async method has not begun anew.");
-        Expect(WorkAgain().Result is var all && all.All(rounds => rounds >= 20), $"There were {string.Join(", ", all)} rounds.");
+        foreach (var all in new[] { Work("").Result, Work((byte)0).Result })
+        {
+            Expect(Array.TrueForAll(all, rounds => rounds >= 20), $"There were {string.Join(", ", all)} rounds.");
+        }
+
+        // Others may need more time in the beginning, but not every time.
+        for (var i = 0; i < 300; i++)
+        {
+            var rounds = 0;
+            var stopwatch = Stopwatch.StartNew();
+            while (rounds < 100)
+            {
+                rounds++;
+                if (stopwatch.ElapsedMilliseconds >= 5)
+                {
+                    break;
+                }
+            }
+            Expect(rounds >= 5, $"After waiting {i} times, there were only {rounds} rounds.");
+        }
     }
 
     /// <summary>Gives up after ten seconds, but the other thread is faster in spite of all that it does.</summary>

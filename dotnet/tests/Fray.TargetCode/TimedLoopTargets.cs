@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using static Fray.TargetCode.LoopEnd;
 
 namespace Fray.TargetCode;
@@ -51,6 +52,9 @@ public static class TimedLoopTargets
     private static void Work() => _number++;
 
     private static bool TryWork() => _number++ % 3 == 0;
+
+    [DoesNotReturn]
+    private static void Fail() => throw new TimeoutException();
 
     /// <summary>For the loops that something else can also end.</summary>
     public static void Stop() => _isDone = true;
@@ -285,6 +289,26 @@ public static class TimedLoopTargets
     }
 
     [EndsWith(Time)]
+    public static void RemainingTicks()
+    {
+        var end = Environment.TickCount64 + 1_000;
+        while (end - Environment.TickCount64 > 0)
+        {
+            Work();
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void LimitOnTheLeft()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (1_000 > stopwatch.ElapsedMilliseconds)
+        {
+            Work();
+        }
+    }
+
+    [EndsWith(Time)]
     public static void Rounded()
     {
         var start = DateTime.UtcNow;
@@ -370,6 +394,15 @@ public static class TimedLoopTargets
     public static void Delegate(Func<DateTime> now)
     {
         while (now() < End)
+        {
+            Work();
+        }
+    }
+
+    [EndsWith(Time, Time)]
+    public static void OneOfTwoClocks(IOwnClock one, IOwnClock other)
+    {
+        while ((_isDone ? one.UtcNow : other.UtcNow) < End)
         {
             Work();
         }
@@ -489,6 +522,20 @@ public static class TimedLoopTargets
     }
 
     [EndsWith(Time)]
+    public static int ReturnOrFail()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (true)
+        {
+            Work();
+            if (stopwatch.Elapsed > Duration)
+            {
+                return _number > 0 ? _number : throw new InvalidOperationException("It has done nothing.");
+            }
+        }
+    }
+
+    [EndsWith(Time)]
     public static void Continue()
     {
         var stopwatch = Stopwatch.StartNew();
@@ -559,6 +606,25 @@ public static class TimedLoopTargets
         while (goesOn);
     }
 
+    [EndsWith(Time)]
+    public static void FlagWithinAnotherCondition()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        var isOver = false;
+        while (!isOver)
+        {
+            var isLate = stopwatch.Elapsed > Duration;
+            if (isLate | TryWork())
+            {
+                Work();
+                if (isLate)
+                {
+                    isOver = true;
+                }
+            }
+        }
+    }
+
     [EndsWith(Time, Time)]
     public static void TwoClocksInOneCondition()
     {
@@ -591,6 +657,24 @@ public static class TimedLoopTargets
             while (stopwatch.Elapsed < Duration)
             {
                 Work();
+            }
+        }
+    }
+
+    /// <summary>Only an exception ends the other one.</summary>
+    [EndsWith(Time)]
+    public static void EndlessLoopAround()
+    {
+        while (true)
+        {
+            var stopwatch = Stopwatch.StartNew();
+            while (stopwatch.Elapsed < Duration)
+            {
+                Work();
+            }
+            if (_isDone)
+            {
+                throw new InvalidOperationException();
             }
         }
     }
@@ -798,6 +882,38 @@ public static class TimedLoopTargets
     }
 
     [EndsWith(TimeOrMore)]
+    public static void WithoutAShortCircuit()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.Elapsed < Duration & !_isDone)
+        {
+            Work();
+        }
+    }
+
+    [EndsWith(TimeOrMore)]
+    public static void ReturnBeforeATry()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.Elapsed < Duration)
+        {
+            if (TryWork())
+            {
+                Work();
+                return;
+            }
+            try
+            {
+                Work();
+            }
+            catch (InvalidOperationException)
+            {
+                Work();
+            }
+        }
+    }
+
+    [EndsWith(TimeOrMore)]
     public static void BreakIfDone()
     {
         var stopwatch = Stopwatch.StartNew();
@@ -820,6 +936,25 @@ public static class TimedLoopTargets
         {
             Work();
             isOver = stopwatch.Elapsed > Duration || _isDone;
+        }
+    }
+
+    [EndsWith(TimeOrMore)]
+    public static void FlagAfterAnother()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        var isOver = false;
+        while (!isOver)
+        {
+            var isLate = stopwatch.Elapsed > Duration;
+            if (TryWork())
+            {
+                isLate = true;
+            }
+            if (isLate)
+            {
+                isOver = true;
+            }
         }
     }
 
@@ -859,6 +994,110 @@ public static class TimedLoopTargets
             catch (InvalidOperationException)
             {
                 isOver = true;
+            }
+        }
+    }
+
+    /// <summary>Normally, there is none.</summary>
+    [EndsWith(Time)]
+    public static void NothingMoreAfterAnException()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.Elapsed < Duration)
+        {
+            try
+            {
+                Work();
+            }
+            catch (InvalidOperationException)
+            {
+                break;
+            }
+        }
+    }
+
+    /// <summary>The same, but this one goes on.</summary>
+    [EndsWith(Time)]
+    public static void AnotherRoundAfterAnException()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.Elapsed < Duration)
+        {
+            try
+            {
+                Work();
+            }
+            catch (InvalidOperationException)
+            {
+                Work();
+            }
+            finally
+            {
+                Work();
+            }
+        }
+    }
+
+    [EndsWith(TimeOrMore)]
+    public static int Retry()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (true)
+        {
+            try
+            {
+                Work();
+                return 1;
+            }
+            catch (InvalidOperationException)
+            {
+                if (stopwatch.Elapsed > Duration)
+                {
+                    return 0;
+                }
+            }
+        }
+    }
+
+    [EndsWith(TimeOrMore)]
+    public static void RetryOrThrow()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        for (var isDone = false; !isDone;)
+        {
+            try
+            {
+                Work();
+                isDone = true;
+            }
+            catch (InvalidOperationException) when (Duration > TimeSpan.Zero)
+            {
+                if (stopwatch.Elapsed > Duration)
+                {
+                    throw;
+                }
+            }
+        }
+    }
+
+    [EndsWith(TimeOrMore)]
+    public static async Task AsyncRetry()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (true)
+        {
+            try
+            {
+                await Task.Yield();
+                return;
+            }
+            catch (InvalidOperationException) when (Duration > TimeSpan.Zero)
+            {
+                if (stopwatch.Elapsed > Duration)
+                {
+                    throw;
+                }
+                await Task.Yield();
             }
         }
     }
@@ -917,6 +1156,33 @@ public static class TimedLoopTargets
             if (stopwatch.Elapsed > Duration)
             {
                 throw new TimeoutException();
+            }
+        }
+    }
+
+    [EndsWith(TimeOrMore)]
+    public static void UntilDoneOrAFailure()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (!_isDone)
+        {
+            if (stopwatch.Elapsed > Duration)
+            {
+                Fail();
+            }
+        }
+    }
+
+    [EndsWith(TimeOrMore)]
+    public static void UntilAFailure()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (true)
+        {
+            Work();
+            if (stopwatch.Elapsed > Duration)
+            {
+                Environment.FailFast("Too late");
             }
         }
     }
@@ -1023,6 +1289,24 @@ public static class TimedLoopTargets
             var stopwatch = Stopwatch.StartNew();
             Work();
             total += stopwatch.Elapsed;
+        }
+    }
+
+    [EndsWith(TimeOrMore)]
+    public static void OwnMethodWithAnotherReason()
+    {
+        static bool IsOver()
+        {
+            if (_isDone)
+            {
+                return true;
+            }
+            return DateTime.UtcNow > End;
+        }
+
+        while (!IsOver())
+        {
+            Work();
         }
     }
 
@@ -1212,6 +1496,34 @@ public static class TimedLoopTargets
     public static void AtACertainSecond()
     {
         while (DateTime.UtcNow.Second != 30)
+        {
+            Work();
+        }
+    }
+
+    [EndsWith]
+    public static void InTheFirstHalfOfAMinute()
+    {
+        while (DateTime.UtcNow.Second < 30)
+        {
+            Work();
+        }
+    }
+
+    /// <summary>Nobody can say what it means.</summary>
+    [EndsWith]
+    public static void OwnMethodWithOppositeResults()
+    {
+        static bool Ask()
+        {
+            if (_isDone)
+            {
+                return DateTime.UtcNow < End;
+            }
+            return DateTime.UtcNow > End;
+        }
+
+        while (Ask())
         {
             Work();
         }

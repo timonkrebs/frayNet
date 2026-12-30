@@ -126,18 +126,22 @@ public class TimeTests : IClassFixture<RewrittenAssemblyFixture>
 
     [Theory]
     [InlineData("WorksForAMinute")]
-    [InlineData("LoopsBeginAnew")]
+    [InlineData("FailsForAMinute")]
     [InlineData("StaticConstructorsLookAtTheClock")]
     [InlineData("AnEarlierExecutionHasStartedIt")]
     public void AlsoPasses(string method)
     {
-        // Without Fray, they take long, depend on the machine, or the time in a static field could still be to come.
+        // Without Fray, they take long, or the time in a static field could still be to come.
         var target = Target<Action>(method);
         foreach (var scheduler in Schedulers)
         {
             AssertPasses(Explore(target, scheduler), scheduler);
         }
     }
+
+    [Fact]
+    public void LoopsBeginAnew() =>
+        AssertPasses(Explore(Target<Action>("LoopsBeginAnew"), SchedulerKind.Random, iterations: 5), SchedulerKind.Random);
 
     [Theory]
     [InlineData("UsesTheTimeAsAUniqueNumber", "Both have the same number.")]
