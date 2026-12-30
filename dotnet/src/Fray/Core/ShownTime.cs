@@ -52,6 +52,7 @@ internal sealed class ShownTime
     private readonly ClockStart _start;
     private long _looks;
     private long _latest;
+    private long _latestForAnyone;
     private int _decisionOfLatest = -2;
     private int _looksOfStaticConstructors;
 
@@ -75,7 +76,7 @@ internal sealed class ShownTime
         {
             return now;
         }
-        var ticks = previous._latest + 1;
+        var ticks = previous._latestForAnyone + 1;
         var end = new ClockStart(previous._start.UtcNow.AddTicks(ticks), previous._start.TickCount + new TimeSpan(ticks),
             previous._start.Timestamp + new TimeSpan(ticks));
         return end.UtcNow - now.UtcNow > MaxLead ? now : new ClockStart(
@@ -100,7 +101,7 @@ internal sealed class ShownTime
         _latest = At(now);
         _decisionOfLatest = decision;
         thread.LatestLook = _latest;
-        return new Moment(_start, _latest);
+        return Show(_latest);
     }
 
     /// <summary>A static constructor looks at a clock.</summary>
@@ -110,11 +111,17 @@ internal sealed class ShownTime
         {
             _looks += _looksOfStaticConstructors;
         }
-        return new Moment(_start, At(now) + 1);
+        return Show(At(now) + 1);
     }
 
     /// <summary>The time without anybody looking at a clock.</summary>
-    public Moment Peek(long now) => new(_start, At(now));
+    public Moment Peek(long now) => Show(At(now));
 
     private long At(long now) => now * TimeSpan.TicksPerMillisecond + _looks;
+
+    private Moment Show(long ticksSinceStart)
+    {
+        _latestForAnyone = Math.Max(_latestForAnyone, ticksSinceStart);
+        return new Moment(_start, ticksSinceStart);
+    }
 }

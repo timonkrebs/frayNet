@@ -127,9 +127,10 @@ public class TimeTests : IClassFixture<RewrittenAssemblyFixture>
     [Theory]
     [InlineData("WorksForAMinute")]
     [InlineData("StaticConstructorsLookAtTheClock")]
+    [InlineData("AnEarlierExecutionHasStartedIt")]
     public void AlsoPasses(string method)
     {
-        // Without Fray, the first one takes a minute, and the second one can have a time that is still to come.
+        // Without Fray, they take long, or the time in a static field could still be to come.
         var target = Target<Action>(method);
         foreach (var scheduler in Schedulers)
         {

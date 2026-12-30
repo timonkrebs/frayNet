@@ -534,6 +534,27 @@ public static class TimeTargets
         Expect(time <= now, "It has started in the future.");
     }
 
+    private static class LateStartup
+    {
+        public static readonly DateTime Time;
+
+        static LateStartup() => Time = DateTime.UtcNow;
+    }
+
+    private static bool _hasStartedLate;
+
+    /// <summary>Nobody else looks at the clock in the first execution.</summary>
+    public static void AnEarlierExecutionHasStartedIt()
+    {
+        if (Volatile.Read(ref _hasStartedLate))
+        {
+            Expect(LateStartup.Time < DateTime.UtcNow, "It has started in the future.");
+        }
+        Thread.Sleep(3_600_000);
+        RuntimeHelpers.RunClassConstructor(typeof(LateStartup).TypeHandle);
+        Volatile.Write(ref _hasStartedLate, true);
+    }
+
     // -----------------------------------------------------------------
     // Bugs
     // -----------------------------------------------------------------

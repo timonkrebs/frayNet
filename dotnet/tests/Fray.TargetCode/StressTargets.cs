@@ -194,7 +194,7 @@ public static class StressTargets
     public static void LongWorkIsFasterThanItsOwnToken()
     {
         using var source = new CancellationTokenSource(10_000);
-        Task.WaitAll(StartLongWork(source.Token.ThrowIfCancellationRequested));
+        Task.WaitAll(StartLongWork(() => source.Token.ThrowIfCancellationRequested()));
     }
 
     public static void LongWorkIsFasterThanASleep()
