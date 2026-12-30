@@ -646,7 +646,8 @@ moment can see the same time, as in .NET.
 - A loop like `while (stopwatch.Elapsed < duration)` ends after a hundred rounds or two, no
   matter how long the duration is: the longer it runs, the more time passes with every
   round. If it can also end earlier, as in `while (!isDone && stopwatch.Elapsed < timeout)`,
-  time only passes once the other threads have nothing to do.
+  time only passes once the other threads have nothing to do. The rewriter has to find such a
+  loop. If it depends on a delegate, for example, time passes after 50,000 steps, as above.
 - If others work in the meantime without looking at a clock, they get at least one step
   for every millisecond. Such a stress test of a minute takes 60,000 steps. A much
   shorter one finds the same bugs.

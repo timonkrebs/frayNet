@@ -17,7 +17,7 @@ internal enum DeadlineKind
 /// How many steps others can do until time passes, although they still work. For a timeout, it never does.
 /// </summary>
 /// <param name="Pause">For a thread that sleeps, or for a timer.</param>
-/// <param name="EndOfLoops">For a cancellation token that loops look at again and again.</param>
+/// <param name="EndOfLoops">For a cancellation token or a clock that loops look at again and again.</param>
 public sealed record StepLimits(int Pause, int EndOfLoops)
 {
     internal int For(DeadlineKind kind) => kind switch
@@ -27,7 +27,10 @@ public sealed record StepLimits(int Pause, int EndOfLoops)
         _ => int.MaxValue,
     };
 
-    /// <summary>What counts from now on because they have not stopped working by then. No matter how often this happens, all of them together are not many more.</summary>
+    /// <summary>
+    /// What counts from now on because they have not stopped working by then. No matter how often this happens, all
+    /// of them together are not many more.
+    /// </summary>
     internal StepLimits Lower(DeadlineKind kind, int min)
     {
         var limit = Math.Max(Math.Min(min, For(kind)), For(kind) / 4);

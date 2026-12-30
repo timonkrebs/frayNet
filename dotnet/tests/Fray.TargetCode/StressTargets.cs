@@ -197,6 +197,17 @@ public static class StressTargets
         Task.WaitAll(StartLongWork(() => source.Token.ThrowIfCancellationRequested()));
     }
 
+    /// <summary>They only look at the clock to measure how long something takes.</summary>
+    public static void LongWorkWithManyMeasurementsIsFasterThanATimeout()
+    {
+        long total = 0;
+        Expect(Task.WaitAll(StartLongWork(() =>
+        {
+            var start = Stopwatch.GetTimestamp();
+            Interlocked.Add(ref total, Stopwatch.GetTimestamp() - start);
+        }), 5_000), "Gave up.");
+    }
+
     public static void LongWorkIsFasterThanASleep()
     {
         var work = StartLongWork();

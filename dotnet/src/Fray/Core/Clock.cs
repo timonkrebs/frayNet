@@ -15,8 +15,9 @@ namespace Fray.Core;
 /// a timeout ends. A loop that itself ends after some time does not have to do as many
 /// rounds as in reality: the longer it runs, the more time passes with each of them.
 ///
-/// Others may work until a thread that sleeps tells them to stop. Fray cannot know that, so it
-/// wakes this one if they have not come to an end after many steps (see <see cref="StepLimits"/>).
+/// Others may work until a thread that sleeps tells them to stop, or until a clock does in a way that
+/// the rewriter does not see. Fray cannot know that, so time passes for them as well if they have not
+/// come to an end after many steps (see <see cref="StepLimits"/>).
 /// </summary>
 internal sealed class Clock
 {
@@ -37,9 +38,9 @@ internal sealed class Clock
     private static readonly int MaxTicksInVain = Environment.Is64BitProcess ? 1000 : 250;
 
     /// <summary>
-    /// So many rounds of a loop that only ends after some time are free, so that it does enough of whatever it
-    /// does, no matter how short that time is. The time that then passes with a round grows by 5% each: a loop
-    /// ends after a hundred rounds if it runs for a second, and after two hundred if it runs for a minute.
+    /// So many rounds of a loop that only ends after some time are free, so that it does enough of whatever
+    /// it does, no matter how short that time is. The time that then passes with a round grows by 5% each: a
+    /// loop ends after a hundred rounds if it runs for a second, and after two hundred if it runs for a minute.
     /// </summary>
     private const int FreeRounds = 20;
     private const double QuickGrowth = 1.05;
@@ -50,12 +51,6 @@ internal sealed class Clock
     /// </summary>
     private const int PatientRounds = 1000;
     private const double SlowGrowth = 1.01;
-
-    /// <summary>
-    /// If an execution looks so often at a clock while no time passes, a loop does that, although the
-    /// rewriter has not found it.
-    /// </summary>
-    private const int MaxLooksInVain = 2000;
 
     /// <summary>A thread that only waits for time to pass does not wait any longer for others that do not stop working.</summary>
     private const int RoundsForOthers = 10;
@@ -78,6 +73,8 @@ internal sealed class Clock
     private int _looksInVain;
     private int _step;
     private int _latestPass;
+
+    /// <summary>In which step time has passed for the last time because nobody could or did stop working.</summary>
     private int _latestWait;
     private int _period = 1;
     private int _round;
@@ -148,9 +145,27 @@ internal sealed class Clock
 
     private void BeginPeriod()
     {
-        _looksInVain = 0;
         _latestPass = _step;
         _period++;
+    }
+
+    /// <summary>The threads could not go on without that, or have not stopped working for too long.</summary>
+    private void OnWait()
+    {
+        _latestWait = _step;
+        _looksInVain = 0;
+        _fairness.OnTimePassed();
+    }
+
+    /// <summary>Threads have worked for longer than they were allowed to.</summary>
+    private void LoseSteps(DeadlineKind kind)
+    {
+        if (_limits.For(kind) == _limitsAtStart.For(kind))
+        {
+            // This is the first time.
+            _patience.LoseSteps(kind);
+        }
+        _limits = _limits.Lower(kind, MinStepsPerPause);
     }
 
     /// <summary>A thread looks at a clock of .NET. If it does so in order to wait, time has to pass.</summary>
@@ -159,10 +174,9 @@ internal sealed class Clock
     /// <param name="canWait">Whether others can run before the thread looks again.</param>
     public void OnLook(ThreadContext thread, TimedLoop loop, bool canWait)
     {
-        _looksInVain++;
         var time = loop switch
         {
-            { Round: 0 } => _looksInVain <= MaxLooksInVain ? 0 : Grow(SlowGrowth, _looksInVain - MaxLooksInVain),
+            { Round: 0 } => TimeOfUnknownLook(),
             { EndsOtherwise: true } => PollTimeOf(loop.Round),
             _ => loop.Round <= FreeRounds ? 0 : Grow(QuickGrowth, loop.Round - FreeRounds),
         };
@@ -174,6 +188,23 @@ internal sealed class Clock
         {
             Pass(time);
         }
+    }
+
+    /// <summary>
+    /// How many milliseconds pass with a look that belongs to no loop, as far as the rewriter knows. If the threads
+    /// still have not stopped working after many steps, it probably does.
+    /// </summary>
+    private int TimeOfUnknownLook()
+    {
+        if (_looksInVain == 0)
+        {
+            if (_step - _latestWait <= _limits.For(DeadlineKind.EndOfLoops))
+            {
+                return 0;
+            }
+            LoseSteps(DeadlineKind.EndOfLoops);
+        }
+        return Grow(SlowGrowth, _looksInVain++);
     }
 
     /// <summary>A thread has looked for something in vain.</summary>
@@ -228,15 +259,9 @@ internal sealed class Clock
         }
         else if (FindOverdue(threads, out var deadlineKind) is > 0 and var timeLeft)
         {
-            if (_limits.For(deadlineKind) == _limitsAtStart.For(deadlineKind))
-            {
-                // This is the first time.
-                _patience.LoseSteps(deadlineKind);
-            }
-            _limits = _limits.Lower(deadlineKind, MinStepsPerPause);
-            _latestWait = step;
+            LoseSteps(deadlineKind);
             PassUnlessTaskCompletes(timeLeft);
-            _fairness.OnTimePassed();
+            OnWait();
         }
         Elapse(threads, Now);
         while (HasToWait(threads, hasSuspendedCode))
@@ -248,9 +273,8 @@ internal sealed class Clock
                 return;
             }
             _now = Math.Max(_now, next);
-            _latestWait = step;
             BeginPeriod();
-            _fairness.OnTimePassed();
+            OnWait();
             // The real clock is coarse and may lag behind the sleep.
             while (_isReal && Now < next)
             {
@@ -273,13 +297,7 @@ internal sealed class Clock
     }
 
     /// <summary>Time passes although threads can run.</summary>
-    private void Pass(long time)
-    {
-        var looks = _looksInVain;
-        MoveTo(_now + time);
-        // Otherwise, a loop would have to begin anew with that.
-        _looksInVain = looks > MaxLooksInVain ? looks : 0;
-    }
+    private void Pass(long time) => MoveTo(_now + time);
 
     /// <summary>How much time passes now because threads wait for that, although they can run.</summary>
     /// <param name="threads">All threads.</param>

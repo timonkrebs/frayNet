@@ -79,6 +79,7 @@ public class StressTests : IClassFixture<RewrittenAssemblyFixture>
 
     [Theory]
     [InlineData("LongWorkIsFasterThanItsOwnToken")]
+    [InlineData("LongWorkWithManyMeasurementsIsFasterThanATimeout")]
     [InlineData("LongWorkIsFasterThanASleep")]
     public void OthersCanDoALotBeforeTimePasses(string method)
     {
