@@ -41,14 +41,33 @@ public class SpinWaitTests : IClassFixture<RewrittenAssemblyFixture>
         WithoutFray.Run(Target(method));
     }
 
-    [Fact]
-    public void FindsRaces()
+    /// <summary>The others need 200 steps. It should not take many more, no matter how long a round of the loop is.</summary>
+    [Theory]
+    [InlineData("WorksInTheMeantime", 6_000)]
+    [InlineData("WorksALotInTheMeantime", 15_000)]
+    public void OthersGetTheirShare(string method, int maxSteps)
+    {
+        foreach (var scheduler in Enum.GetValues<SchedulerKind>())
+        {
+            var result = FrayTestRunner.Run(Target(method),
+                new FrayConfiguration { Iterations = 30, Seed = 42, Scheduler = scheduler, MaxScheduledSteps = maxSteps });
+            Assert.True(result.BugFound == null, $"{scheduler}: {result.ErrorReport}");
+            Assert.True(result.AbortedIterations == 0, $"{scheduler}: {result.AbortedIterations} executions were cut off.");
+        }
+
+        WithoutFray.Run(Target(method));
+    }
+
+    [Theory]
+    [InlineData("LeavesTheLockTooEarly", "An increment is missing.")]
+    [InlineData("GivesUpAfterAFewRounds", "It gave up.")]
+    public void FindsRaces(string method, string message)
     {
         foreach (var scheduler in new[] { SchedulerKind.Random, SchedulerKind.Pct, SchedulerKind.Pos })
         {
-            var result = FrayTestRunner.Run(Target("LeavesTheLockTooEarly"),
+            var result = FrayTestRunner.Run(Target(method),
                 new FrayConfiguration { Iterations = 1_000, Seed = 42, Scheduler = scheduler });
-            Assert.Equal("An increment is missing.", result.BugFound?.Message);
+            Assert.Equal(message, result.BugFound?.Message);
         }
     }
 }

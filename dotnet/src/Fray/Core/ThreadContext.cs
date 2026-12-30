@@ -85,6 +85,12 @@ public sealed class ThreadContext
     /// <summary>In which step the thread was blocked (see <see cref="Clock"/>).</summary>
     internal int BlockedSince { get; private set; }
 
+    /// <summary>
+    /// When the thread gives up what it waits for (see <see cref="TimeLimit"/>), or <see cref="BlockedOperation.NotTimed"/>.
+    /// Even if it can run, it may find out that it has to go on waiting.
+    /// </summary>
+    internal long GivesUpAt { get; set; } = BlockedOperation.NotTimed;
+
     /// <summary>What the rewriter knows about the place where the thread is about to look at a clock.</summary>
     internal TimedLoop Loop { get; set; }
 

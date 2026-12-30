@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using static Fray.TargetCode.Check;
 
@@ -126,6 +127,29 @@ public static class StressTargets
         });
     }
 
+    /// <summary>The one who waits would give up some time later, and says so.</summary>
+    public static int UntilASleepIsOverUnlessAStopwatchIsFaster(TimeSpan duration)
+    {
+        var isOver = false;
+        return Stress(() => Volatile.Read(ref isOver), () =>
+        {
+            var sleeper = Task.Run(() =>
+            {
+                Thread.Sleep(duration);
+                Volatile.Write(ref isOver, true);
+            });
+            var stopwatch = Stopwatch.StartNew();
+            while (!Volatile.Read(ref isOver))
+            {
+                if (stopwatch.Elapsed > 10 * duration)
+                {
+                    throw new TimeoutException("Gave up.");
+                }
+            }
+            sleeper.Wait();
+        });
+    }
+
     public static int UntilTheirOwnStopwatchSaysSo(TimeSpan duration)
     {
         var stopwatch = Stopwatch.StartNew();
@@ -191,6 +215,36 @@ public static class StressTargets
         Task.WaitAll(StartLongWork(), source.Token);
     }
 
+    /// <summary>The loop does not have to run until then, so nobody is in a hurry.</summary>
+    public static void LongWorkIsFasterThanAWaitingLoop() => WaitInALoop(1_000, () => { });
+
+    /// <summary>It gives up before the end of the sleep.</summary>
+    public static void LongWorkIsFasterThanAWaitingLoopNextToASleep()
+    {
+        _ = Task.Run(() => Thread.Sleep(20_000));
+        WaitInALoop(10_000, () => { });
+    }
+
+    public static void LongWorkIsFasterThanASleepingLoopNextToASleep()
+    {
+        _ = Task.Run(() => Thread.Sleep(20_000));
+        WaitInALoop(10_000, () => Thread.Sleep(10));
+    }
+
+    private static void WaitInALoop(int timeout, Action pause)
+    {
+        var work = Task.WhenAll(StartLongWork());
+        var stopwatch = Stopwatch.StartNew();
+        while (!work.IsCompleted)
+        {
+            if (stopwatch.ElapsedMilliseconds > timeout)
+            {
+                throw new TimeoutException("Gave up.");
+            }
+            pause();
+        }
+    }
+
     public static void LongWorkIsFasterThanItsOwnToken()
     {
         using var source = new CancellationTokenSource(10_000);
@@ -208,6 +262,176 @@ public static class StressTargets
         }), 5_000), "Gave up.");
     }
 
+    // -----------------------------------------------------------------
+    // The same if a timeout comes before the end of a sleep. The thread that waits can always run at first, and
+    // some do so again in between.
+    // -----------------------------------------------------------------
+
+    public static void WaitsForATask() => WaitNextToASleep(work => Task.WhenAll(work).Wait(5_000));
+
+    public static void WaitsForTasks() => WaitNextToASleep(work => Task.WaitAll(work, 5_000));
+
+    public static void WaitsForAThread() => WaitNextToASleep(work =>
+    {
+        var thread = new Thread(() => Task.WaitAll(work));
+        thread.Start();
+        return thread.Join(5_000);
+    });
+
+    public static void WaitsForAHandle() => WaitNextToASleep(work =>
+    {
+        var isDone = new AutoResetEvent(false);
+        Then(work, () => isDone.Set());
+        return isDone.WaitOne(5_000);
+    });
+
+    public static void WaitsForAnEvent() => WaitNextToASleep(work =>
+    {
+        var isDone = new ManualResetEventSlim();
+        Then(work, isDone.Set);
+        return isDone.Wait(5_000);
+    });
+
+    public static void WaitsForASemaphore() => WaitNextToASleep(work =>
+    {
+        var done = new SemaphoreSlim(0);
+        Then(work, () => done.Release());
+        return done.Wait(5_000);
+    });
+
+    public static void WaitsForACountdown() => WaitNextToASleep(work =>
+    {
+        var countdown = new CountdownEvent(1);
+        Then(work, () => countdown.Signal());
+        return countdown.Wait(5_000);
+    });
+
+    public static void WaitsForABarrier() => WaitNextToASleep(work =>
+    {
+        var barrier = new Barrier(2);
+        Then(work, barrier.SignalAndWait);
+        return barrier.SignalAndWait(5_000);
+    });
+
+    public static void WaitsForAnItem() => WaitNextToASleep(work =>
+    {
+        var items = new BlockingCollection<int>();
+        Then(work, () => items.Add(1));
+        return items.TryTake(out _, 5_000);
+    });
+
+    public static void WaitsForRoom() => WaitNextToASleep(work =>
+    {
+        var items = new BlockingCollection<int>(1) { 1 };
+        Then(work, () => items.Take());
+        return items.TryAdd(2, 5_000);
+    });
+
+    public static void WaitsForACondition() =>
+        WaitNextToASleep(work => SpinWait.SpinUntil(() => work.All(task => task.IsCompleted), 5_000));
+
+    public static void WaitsForAPulse() => WaitNextToASleep(work =>
+    {
+        var gate = new object();
+        var isDone = false;
+        Then(work, () =>
+        {
+            lock (gate)
+            {
+                isDone = true;
+                Monitor.Pulse(gate);
+            }
+        });
+        lock (gate)
+        {
+            return isDone || Monitor.Wait(gate, 5_000);
+        }
+    });
+
+    public static void WaitsForALock() => WaitNextToASleep(work =>
+    {
+        var gate = new object();
+        var hasEntered = new ManualResetEventSlim();
+        new Thread(() =>
+        {
+            lock (gate)
+            {
+                hasEntered.Set();
+                Task.WaitAll(work);
+            }
+        }).Start();
+        hasEntered.Wait();
+        return Monitor.TryEnter(gate, 5_000);
+    });
+
+    public static void WaitsForAReader() => WaitNextToASleep(work =>
+    {
+        var gate = new ReaderWriterLockSlim();
+        var hasEntered = new ManualResetEventSlim();
+        new Thread(() =>
+        {
+            gate.EnterReadLock();
+            hasEntered.Set();
+            Task.WaitAll(work);
+            gate.ExitReadLock();
+        }).Start();
+        hasEntered.Wait();
+        return gate.TryEnterWriteLock(5_000);
+    });
+
+    private static void WaitNextToASleep(Func<Task[], bool> wait)
+    {
+        _ = Task.Run(() => Thread.Sleep(10_000));
+        Expect(wait(StartLongWork()), "Gave up.");
+    }
+
+    private static void Then(Task[] work, Action action) => new Thread(() =>
+    {
+        Task.WaitAll(work);
+        action();
+    }).Start();
+
+    // -----------------------------------------------------------------
+    // How long others can work before a thread that sleeps wakes up
+    // -----------------------------------------------------------------
+
+    /// <summary>It does not matter how long they have worked before.</summary>
+    public static void LongWorkIsFasterThanALateSleep()
+    {
+        Task.WaitAll(StartLongWork(rounds: 5_000));
+        LongWorkIsFasterThanASleep();
+    }
+
+    /// <summary>They can work as long again after everybody has had to wait.</summary>
+    public static void LongWorkWithPausesIsFasterThanASleep()
+    {
+        var isOver = false;
+        var sleeper = Task.Run(() =>
+        {
+            Thread.Sleep(10_000);
+            Volatile.Write(ref isOver, true);
+        });
+        for (var i = 0; i < 6; i++)
+        {
+            Task.WaitAll(StartLongWork());
+            Thread.Sleep(1);
+        }
+        Expect(!Volatile.Read(ref isOver), "It was not fast enough.");
+        sleeper.Wait();
+    }
+
+    /// <summary>The loop needs so many steps that time passes whenever somebody looks at a clock, but that ends with the pause.</summary>
+    public static void WorkWithMeasurementsIsFasterThanATimeoutAfterAPause()
+    {
+        var end = DateTime.UtcNow.AddSeconds(1);
+        Func<bool> isOver = () => DateTime.UtcNow > end;
+        while (!isOver())
+        {
+        }
+        Thread.Sleep(1);
+        Expect(Task.WaitAll(StartLongWork(() => Stopwatch.GetTimestamp(), rounds: 200), 5_000), "Gave up.");
+    }
+
     public static void LongWorkIsFasterThanASleep()
     {
         var work = StartLongWork();
@@ -215,12 +439,13 @@ public static class StressTargets
         Expect(work.All(task => task.IsCompleted), "It was not fast enough.");
     }
 
-    private static Task[] StartLongWork(Action? check = null)
+    /// <summary>Every round has at least two steps.</summary>
+    private static Task[] StartLongWork(Action? check = null, int rounds = 1_000)
     {
         var number = 0;
         return Enumerable.Range(0, 2).Select(_ => Task.Run(() =>
         {
-            for (var i = 0; i < 1_000; i++)
+            for (var i = 0; i < rounds; i++)
             {
                 check?.Invoke();
                 Interlocked.Increment(ref number);

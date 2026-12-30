@@ -108,6 +108,7 @@ public class TimeTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("WorksForASecond")]
     [InlineData("TwoThreadsWorkForASecond")]
     [InlineData("WorksAsynchronouslyForASecond")]
+    [InlineData("WaitsAsynchronouslyForASecond")]
     [InlineData("WorksNextToOneThatDoesNotStop")]
     [InlineData("WorksUntilAMethodSaysThatItIsOver")]
     [InlineData("WaitsForShortMoments")]
@@ -118,7 +119,7 @@ public class TimeTests : IClassFixture<RewrittenAssemblyFixture>
         var target = Target<Action>(method);
         foreach (var scheduler in Schedulers)
         {
-            AssertPasses(Explore(target, scheduler), scheduler);
+            AssertPasses(Explore(target, scheduler, iterations: 30), scheduler);
         }
 
         WithoutFray.Run(target);
@@ -126,6 +127,7 @@ public class TimeTests : IClassFixture<RewrittenAssemblyFixture>
 
     [Theory]
     [InlineData("WorksForAMinute")]
+    [InlineData("SleepsNextToALongLoop")]
     [InlineData("FailsForAMinute")]
     [InlineData("StaticConstructorsLookAtTheClock")]
     [InlineData("AnEarlierExecutionHasStartedIt")]

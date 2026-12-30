@@ -101,11 +101,12 @@ public static class ControlledSemaphoreSlim
             ControlledTask.Await(runContext, wait, ResourceType.Semaphore);
             return wait.GetAwaiter().GetResult();
         }
+        using var limit = runContext.LimitWait(milliseconds);
         model.BlockedThreads++;
         try
         {
-            return runContext.WaitUntil(semaphore, ResourceType.Semaphore, model.TryTake,
-                runContext.DeadlineFor(milliseconds), cancellationToken);
+            return runContext.WaitUntil(semaphore, ResourceType.Semaphore, model.TryTake, limit.Deadline,
+                cancellationToken);
         }
         finally
         {

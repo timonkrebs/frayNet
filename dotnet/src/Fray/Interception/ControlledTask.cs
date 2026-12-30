@@ -549,12 +549,13 @@ public static class ControlledTask
             return task.Wait(millisecondsTimeout, cancellationToken);
         }
         task = Controlled(task);
+        using var limit = runContext.LimitWait(millisecondsTimeout);
         if (millisecondsTimeout == 0)
         {
             // Does not even look at the token.
             LookAt(task);
         }
-        else if (!Join(runContext, task, runContext.DeadlineFor(millisecondsTimeout), cancellationToken))
+        else if (!Join(runContext, task, limit.Deadline, cancellationToken))
         {
             return false;
         }
@@ -585,7 +586,8 @@ public static class ControlledTask
         if (FrayRuntime.ControlledContext() is { } runContext && HasToWait(tasks) &&
             millisecondsTimeout >= Timeout.Infinite)
         {
-            var blockedUntil = runContext.DeadlineFor(millisecondsTimeout);
+            using var limit = runContext.LimitWait(millisecondsTimeout);
+            var blockedUntil = limit.Deadline;
             if (blockedUntil == BlockedOperation.NotTimed && !cancellationToken.CanBeCanceled)
             {
                 // The first ones may need the last ones to complete.

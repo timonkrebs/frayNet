@@ -80,7 +80,7 @@ public static class ControlledBlockingCollection
         {
             return UncontrolledCode.Signal(() => collection.TryAdd(item, millisecondsTimeout, cancellationToken));
         }
-        var blockedUntil = runContext.DeadlineFor(millisecondsTimeout);
+        using var limit = runContext.LimitWait(millisecondsTimeout);
         runContext.BeforeObjectOperation(collection, MemoryOpType.MemoryWrite);
         var waits = false;
         var collections = new[] { collection };
@@ -93,7 +93,7 @@ public static class ControlledBlockingCollection
             }
             waits = true;
             return Add(runContext, collections, () => collection.TryAdd(item, 0, cancellationToken) ? 0 : -1);
-        }, blockedUntil, cancellationToken) == 0;
+        }, limit.Deadline, cancellationToken) == 0;
     }
 
     public static int AddToAny<T>(BlockingCollection<T>[] collections, T item) =>
@@ -119,7 +119,7 @@ public static class ControlledBlockingCollection
             return UncontrolledCode.Signal(() =>
                 BlockingCollection<T>.TryAddToAny(collections, item, millisecondsTimeout, cancellationToken));
         }
-        var blockedUntil = runContext.DeadlineFor(millisecondsTimeout);
+        using var limit = runContext.LimitWait(millisecondsTimeout);
         BeforeOperation(runContext, collections);
         var waits = false;
         return TryAddToAny(runContext, collections, () =>
@@ -156,7 +156,7 @@ public static class ControlledBlockingCollection
             var decisive = usable.Any(IsAddingCompleted) ? usable : collections;
             return Add(runContext, collections,
                 () => BlockingCollection<T>.TryAddToAny(decisive, item, 0, cancellationToken));
-        }, blockedUntil, cancellationToken);
+        }, limit.Deadline, cancellationToken);
     }
 
     /// <summary>
@@ -260,10 +260,10 @@ public static class ControlledBlockingCollection
         {
             return collection.TryTake(out item, millisecondsTimeout, cancellationToken);
         }
-        var blockedUntil = runContext.DeadlineFor(millisecondsTimeout);
+        using var limit = runContext.LimitWait(millisecondsTimeout);
         runContext.BeforeObjectOperation(collection, MemoryOpType.MemoryWrite);
         return TryTakeFromAny(runContext, new[] { collection },
-            () => (collection.TryTake(out var taken, 0, cancellationToken) ? 0 : -1, taken), out item, blockedUntil,
+            () => (collection.TryTake(out var taken, 0, cancellationToken) ? 0 : -1, taken), out item, limit.Deadline,
             cancellationToken) == 0;
     }
 
@@ -298,7 +298,7 @@ public static class ControlledBlockingCollection
         {
             return BlockingCollection<T>.TryTakeFromAny(collections, out item, millisecondsTimeout, cancellationToken);
         }
-        var blockedUntil = runContext.DeadlineFor(millisecondsTimeout);
+        using var limit = runContext.LimitWait(millisecondsTimeout);
         runContext.BeforeObjectOperation(collections[0], MemoryOpType.MemoryWrite);
         var waits = false;
         return TryTakeFromAny(runContext, collections, () =>
@@ -346,7 +346,7 @@ public static class ControlledBlockingCollection
             }
             ThrowIfDisposed(collections);
             return (-1, default);
-        }, out item, blockedUntil, cancellationToken);
+        }, out item, limit.Deadline, cancellationToken);
     }
 
     /// <param name="take">Returns the index of the collection that contained the item, or -1.</param>

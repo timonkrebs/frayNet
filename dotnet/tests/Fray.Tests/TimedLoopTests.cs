@@ -82,7 +82,7 @@ public class TimedLoopTests : IClassFixture<RewrittenAssemblyFixture>
     {
         var method = module.GetType(typeof(TimedLoopTargets).FullName).Methods.Single(m => m.Name == name);
         var stateMachine = method.CustomAttributes.SingleOrDefault(a => a.AttributeType.Name is
-            nameof(AsyncStateMachineAttribute) or nameof(IteratorStateMachineAttribute));
+            nameof(AsyncStateMachineAttribute) or nameof(IteratorStateMachineAttribute) or nameof(AsyncIteratorStateMachineAttribute));
         return stateMachine == null
             ? method.Body
             : ((TypeReference)stateMachine.ConstructorArguments[0].Value).Resolve().Methods.Single(m => m.Name == "MoveNext").Body;

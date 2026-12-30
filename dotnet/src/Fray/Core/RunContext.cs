@@ -115,6 +115,10 @@ public sealed class RunContext
             : _clock.Now + millisecondsTimeout;
     }
 
+    /// <summary>The current thread begins to wait for something. Dispose the result as soon as it no longer does.</summary>
+    /// <param name="millisecondsTimeout">See <see cref="DeadlineFor"/>.</param>
+    internal TimeLimit LimitWait(long millisecondsTimeout) => new(CurrentThread(), DeadlineFor(millisecondsTimeout));
+
     public RunContext(FrayConfiguration config, IScheduler scheduler, IRandomness randomness, IReadOnlyList<IScheduleObserver> observers)
         : this(config, scheduler, randomness, observers, new Patience(config))
     {
@@ -684,8 +688,8 @@ public sealed class RunContext
         UnlockImpl(lockContext, context, unlockBecauseOfWait: false);
     }
 
-    public bool ObjectWait(object lockObject, long blockedUntil, bool canInterrupt) =>
-        WaitImpl(GetObjectNotifyContext(lockObject), ObjectIds.Of(lockObject), blockedUntil, canInterrupt);
+    public bool ObjectWait(object lockObject, int millisecondsTimeout, bool canInterrupt) =>
+        WaitImpl(GetObjectNotifyContext(lockObject), ObjectIds.Of(lockObject), millisecondsTimeout, canInterrupt);
 
     public void ObjectPulse(object lockObject, bool all) => ObjectPulseImpl(lockObject, all, checkHolder: true);
 
@@ -706,8 +710,11 @@ public sealed class RunContext
     public void LockLock(object lockObject, bool canInterrupt) =>
         LockImpl(GetLockContext(lockObject), lockObject, canInterrupt, BlockedOperation.NotTimed);
 
-    public bool LockTryLock(object lockObject, int millisecondsTimeout) =>
-        LockImpl(GetLockContext(lockObject), lockObject, canInterrupt: true, DeadlineFor(millisecondsTimeout));
+    public bool LockTryLock(object lockObject, int millisecondsTimeout)
+    {
+        using var limit = LimitWait(millisecondsTimeout);
+        return LockImpl(GetLockContext(lockObject), lockObject, canInterrupt: true, limit.Deadline);
+    }
 
     public void LockUnlock(object lockObject)
     {
@@ -741,8 +748,8 @@ public sealed class RunContext
         return (ConditionSignalContext)signalContext!;
     }
 
-    public bool ConditionAwait(object condition, object lockObject, long blockedUntil, bool canInterrupt) =>
-        WaitImpl(GetConditionContext(condition, lockObject), ObjectIds.Of(condition), blockedUntil, canInterrupt);
+    public bool ConditionAwait(object condition, object lockObject, int millisecondsTimeout, bool canInterrupt) =>
+        WaitImpl(GetConditionContext(condition, lockObject), ObjectIds.Of(condition), millisecondsTimeout, canInterrupt);
 
     public void ConditionSignal(object condition, object lockObject, bool all)
     {
@@ -760,8 +767,9 @@ public sealed class RunContext
     /// schedule point, releasing the lock, parking until signaled *and*
     /// scheduled, then reacquiring the lock.
     /// </summary>
-    private bool WaitImpl(SignalContext signalContext, int resourceId, long blockedUntil, bool canInterrupt)
+    private bool WaitImpl(SignalContext signalContext, int resourceId, int millisecondsTimeout, bool canInterrupt)
     {
+        using var limit = LimitWait(millisecondsTimeout);
         var context = CurrentThread();
         var lockContext = signalContext.LockContext;
 
@@ -779,7 +787,7 @@ public sealed class RunContext
         }
 
         var start = Now;
-        signalContext.AddWaitingThread(context, blockedUntil, canInterrupt);
+        signalContext.AddWaitingThread(context, limit.Deadline, canInterrupt);
         UnlockImpl(lockContext, context, unlockBecauseOfWait: true);
 
         // Spurious wakeups are allowed by both JVM and .NET monitor semantics;
@@ -802,7 +810,7 @@ public sealed class RunContext
         // and the scheduler picked it again.
         try
         {
-            Park(context, canInterrupt ? new InterruptibleWait(blockedUntil, InterruptibleWait.Always) : null);
+            Park(context, canInterrupt ? new InterruptibleWait(limit.Deadline, InterruptibleWait.Always) : null);
         }
         catch (TargetTerminateException)
         {
@@ -940,7 +948,7 @@ public sealed class RunContext
     {
         var context = CurrentThread();
         var start = Now;
-        var blockedUntil = DeadlineFor(millisecondsTimeout);
+        using var limit = LimitWait(millisecondsTimeout);
         context.CheckInterrupt();
         if (all && OperatingSystem.IsWindows() && handles.Count(handle => handle is MutexContext) > 1)
         {
@@ -951,7 +959,7 @@ public sealed class RunContext
         var wait = new HandleWait(context, handles, all, ignoresInterrupts);
         while (!wait.TryEnd())
         {
-            if (_clock.HasPassed(blockedUntil))
+            if (_clock.HasPassed(limit.Deadline))
             {
                 GaveUp(start);
                 return null;
@@ -961,11 +969,11 @@ public sealed class RunContext
                 context.CheckInterrupt();
             }
             wait.Block();
-            context.PendingOperation = new HandleWaitBlocked(wait, blockedUntil);
+            context.PendingOperation = new HandleWaitBlocked(wait, limit.Deadline);
             context.State = FrayThreadState.Blocked;
             try
             {
-                Park(context, wait.IgnoresInterrupts ? null : new InterruptibleWait(blockedUntil,
+                Park(context, wait.IgnoresInterrupts ? null : new InterruptibleWait(limit.Deadline,
                     wait.CollectsHandles ? InterruptibleWait.Always : InterruptibleWait.Never));
             }
             finally

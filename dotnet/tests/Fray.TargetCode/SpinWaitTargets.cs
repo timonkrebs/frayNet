@@ -94,6 +94,24 @@ public static class SpinWaitTargets
         }
     });
 
+    /// <summary>It does a lot in every round, but nothing that helps the other thread.</summary>
+    public static void WorksInTheMeantime() => WorksInTheMeantime(50);
+
+    public static void WorksALotInTheMeantime() => WorksInTheMeantime(150);
+
+    private static void WorksInTheMeantime(int steps) => WhileAnotherThreadWorks(isDone =>
+    {
+        var number = 0;
+        while (!isDone())
+        {
+            for (var i = 0; i < steps; i++)
+            {
+                Interlocked.Increment(ref number);
+            }
+            Thread.Yield();
+        }
+    });
+
     private static void WhileAnotherThreadWorks(Action<Func<bool>> wait)
     {
         var isDone = false;
@@ -217,8 +235,24 @@ public static class SpinWaitTargets
     }
 
     // -----------------------------------------------------------------
-    // A bug
+    // Bugs
     // -----------------------------------------------------------------
+
+    /// <summary>Usually, the other one is much faster.</summary>
+    public static void GivesUpAfterAFewRounds()
+    {
+        var isDone = false;
+        var other = new Thread(() => Volatile.Write(ref isDone, true));
+        other.Start();
+        var spinner = new SpinWait();
+        for (var i = 0; i < 3 && !Volatile.Read(ref isDone); i++)
+        {
+            spinner.SpinOnce();
+        }
+        var gaveUp = !Volatile.Read(ref isDone);
+        other.Join();
+        Expect(!gaveUp, "It gave up.");
+    }
 
     public static void LeavesTheLockTooEarly()
     {

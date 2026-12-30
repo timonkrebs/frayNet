@@ -331,9 +331,7 @@ internal sealed class Resumption
             return;
         }
         var wasTimerWork = thread.IsTimerWork;
-        var polls = thread.Polls;
         thread.IsTimerWork = IsTimerWork;
-        thread.Polls = _polls;
         thread.ResumptionDepth++;
         try
         {
@@ -350,7 +348,6 @@ internal sealed class Resumption
         {
             thread.ResumptionDepth--;
             thread.IsTimerWork = wasTimerWork;
-            thread.Polls = polls;
             IsOver = true;
         }
     }

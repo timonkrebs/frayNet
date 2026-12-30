@@ -204,7 +204,7 @@ public static class ControlledReaderWriterLockSlim
 
     private static bool Enter(RunContext runContext, ReaderWriterLockSlim rwLock, Mode mode, int millisecondsTimeout)
     {
-        var blockedUntil = runContext.DeadlineFor(millisecondsTimeout);
+        using var limit = runContext.LimitWait(millisecondsTimeout);
         runContext.BeforeObjectOperation(rwLock, MemoryOpType.MemoryWrite);
         ThrowIfDisposed(rwLock);
         var model = GetModel(runContext, rwLock);
@@ -222,7 +222,7 @@ public static class ControlledReaderWriterLockSlim
                 runContext.BeforeObjectOperation(rwLock, MemoryOpType.MemoryWrite);
             }
             hasEntered = runContext.WaitUntil(rwLock, ResourceType.ReaderWriterLock,
-                () => model.TryEnter(user, mode, wasInside), blockedUntil);
+                () => model.TryEnter(user, mode, wasInside), limit.Deadline);
         }
         finally
         {

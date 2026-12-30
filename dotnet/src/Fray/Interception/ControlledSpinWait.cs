@@ -66,7 +66,7 @@ public static class ControlledSpinWait
         {
             return SpinWait.SpinUntil(condition!, millisecondsTimeout);
         }
-        var deadline = runContext.DeadlineFor(millisecondsTimeout);
+        using var limit = runContext.LimitWait(millisecondsTimeout);
         for (var round = 1; !condition(); round++)
         {
             if (millisecondsTimeout == 0)
@@ -74,7 +74,7 @@ public static class ControlledSpinWait
                 return false;
             }
             runContext.Yield(round > DefaultSleepThreshold ? Clock.PollTimeOf(round - DefaultSleepThreshold) : 0);
-            if (runContext.HasPassed(deadline))
+            if (runContext.HasPassed(limit.Deadline))
             {
                 // Like .NET, even if the condition is true by now.
                 return false;

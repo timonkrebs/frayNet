@@ -180,6 +180,7 @@ internal sealed class Clock
             { EndsOtherwise: true } => PollTimeOf(loop.Round),
             _ => loop.Round <= FreeRounds ? 0 : Grow(QuickGrowth, loop.Round - FreeRounds),
         };
+        thread.Polls.GivesUp = loop.EndsOtherwise;
         if (time > 0 && canWait)
         {
             Poll(thread, time, onlyTimeHelps: !loop.EndsOtherwise);
@@ -248,19 +249,25 @@ internal sealed class Clock
     public void Advance(IReadOnlyList<ThreadContext> threads, bool hasSuspendedCode, int step)
     {
         _step = step;
-        if (FindPollTime(threads, out var othersWork) is > 0 and var pollTime)
+        var timeLeft = FindOverdue(threads, out var deadlineKind);
+        if (FindPollTime(threads, isOverdue: timeLeft != null, out var othersWork) is > 0 and var pollTime)
         {
             // Whoever waits for something at a certain time must not be late because of that.
             PassUnlessTaskCompletes(Math.Min(pollTime, NextDeadline(threads, after: Now) - Now ?? long.MaxValue));
-            if (!othersWork)
+            if (pollTime >= timeLeft)
+            {
+                LoseSteps(deadlineKind);
+                OnWait();
+            }
+            else if (!othersWork)
             {
                 _fairness.OnTimePassed();
             }
         }
-        else if (FindOverdue(threads, out var deadlineKind) is > 0 and var timeLeft)
+        else if (timeLeft is > 0 and var time && !threads.Any(MayGiveUp))
         {
             LoseSteps(deadlineKind);
-            PassUnlessTaskCompletes(timeLeft);
+            PassUnlessTaskCompletes(time);
             OnWait();
         }
         Elapse(threads, Now);
@@ -299,10 +306,18 @@ internal sealed class Clock
     /// <summary>Time passes although threads can run.</summary>
     private void Pass(long time) => MoveTo(_now + time);
 
+    /// <summary>
+    /// Whether the thread is in a loop that gives up after some time. Fray does not know after how much, so not
+    /// more must pass at once than with a round of the loop.
+    /// </summary>
+    private static bool MayGiveUp(ThreadContext thread) =>
+        thread is { State: FrayThreadState.Runnable, Polls: { GivesUp: true, StepsInRound: <= Fairness.MaxStepsPerRound } };
+
     /// <summary>How much time passes now because threads wait for that, although they can run.</summary>
     /// <param name="threads">All threads.</param>
+    /// <param name="isOverdue">Whether something else has waited for too long.</param>
     /// <param name="othersWork">Whether at least one of them does more than wait.</param>
-    private long FindPollTime(IReadOnlyList<ThreadContext> threads, out bool othersWork)
+    private long FindPollTime(IReadOnlyList<ThreadContext> threads, bool isOverdue, out bool othersWork)
     {
         othersWork = false;
         var isUrgent = false;
@@ -313,7 +328,8 @@ internal sealed class Clock
             {
                 var polls = PollsOf(thread);
                 othersWork |= polls.Count == 0;
-                isUrgent |= polls.OnlyTimeHelps && polls.Count >= RoundsForOthers;
+                isUrgent |= polls.OnlyTimeHelps ? polls.Count >= RoundsForOthers
+                    : isOverdue && polls.GivesUp && polls.Count > 0;
                 time = Math.Max(time, polls.Time);
             }
         }
@@ -344,6 +360,10 @@ internal sealed class Clock
             {
                 Add(operation.BlockedUntil, thread.BlockedSince,
                     operation.ResourceInfo.Type == ResourceType.Sleep ? DeadlineKind.Pause : DeadlineKind.Timeout);
+            }
+            else if (thread.State == FrayThreadState.Runnable && thread.GivesUpAt > Now)
+            {
+                timeout = Math.Min(timeout, thread.GivesUpAt);
             }
         }
         foreach (var timer in _timers)

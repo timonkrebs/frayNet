@@ -61,3 +61,26 @@ internal readonly record struct InterruptibleWait(long BlockedUntil, long Unsure
     public const long Never = -1;
     public const long Always = long.MaxValue;
 }
+
+/// <summary>
+/// For as long as a thread waits for something, and gives up at the deadline. That can take several scheduling points
+/// at which the thread is not blocked, but the <see cref="Clock"/> has to know about the deadline all the time.
+/// </summary>
+internal readonly struct TimeLimit : IDisposable
+{
+    private readonly ThreadContext _thread;
+    private readonly long _outerDeadline;
+
+    public TimeLimit(ThreadContext thread, long deadline)
+    {
+        _thread = thread;
+        _outerDeadline = thread.GivesUpAt;
+        thread.GivesUpAt = deadline;
+        Deadline = deadline;
+    }
+
+    /// <summary><see cref="Operations.BlockedOperation.NotTimed"/> if there is none.</summary>
+    public long Deadline { get; }
+
+    public void Dispose() => _thread.GivesUpAt = _outerDeadline;
+}

@@ -430,6 +430,21 @@ public static class TimeTargets
         Expect(rounds >= 20 && rounds == total.Value, $"There were {rounds} rounds.");
     }
 
+    /// <summary>It does nothing else, and every round has another thread.</summary>
+    public static void WaitsAsynchronouslyForASecond()
+    {
+        static async Task Wait()
+        {
+            var start = Stopwatch.GetTimestamp();
+            while (Stopwatch.GetElapsedTime(start) < Second)
+            {
+                await Task.Yield();
+            }
+        }
+
+        Wait().Wait();
+    }
+
     public static void WorksNextToOneThatDoesNotStop()
     {
         var isOver = false;
@@ -470,6 +485,26 @@ public static class TimeTargets
             }
             Expect(stopwatch.ElapsedMilliseconds >= 5, "It was too short.");
         }
+    }
+
+    /// <summary>In the end, half a second passes with every round of the loop, but nobody is late because of that.</summary>
+    public static void SleepsNextToALongLoop()
+    {
+        var worker = Task.Run(() =>
+        {
+            var end = DateTime.UtcNow + 60 * Second;
+            while (DateTime.UtcNow < end)
+            {
+            }
+        });
+        Thread.Sleep(30_000);
+        for (var i = 0; i < 20; i++)
+        {
+            var stopwatch = Stopwatch.StartNew();
+            Thread.Sleep(10);
+            Expect(stopwatch.ElapsedMilliseconds is >= 10 and < 200, $"It took {stopwatch.ElapsedMilliseconds} ms.");
+        }
+        worker.Wait();
     }
 
     /// <summary>The time passes quickly as well if there is an exception in every round.</summary>
@@ -626,12 +661,14 @@ public static class TimeTargets
     public static void GivesUpInTheEnd()
     {
         var isDone = false;
+        var rounds = 0;
         var end = DateTime.UtcNow + Second;
         while (!Volatile.Read(ref isDone) && DateTime.UtcNow < end)
         {
             Thread.Yield();
+            rounds++;
         }
-        Expect(DateTime.UtcNow >= end, "It gave up too early.");
+        Expect(DateTime.UtcNow >= end && rounds >= 400, $"It gave up too early, after {rounds} rounds.");
     }
 
     // -----------------------------------------------------------------

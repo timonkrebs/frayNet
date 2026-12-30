@@ -38,7 +38,7 @@ public static class FrayMonitor
         {
             return Monitor.Wait(obj, millisecondsTimeout);
         }
-        return runContext.ObjectWait(obj, runContext.DeadlineFor(millisecondsTimeout), canInterrupt: true);
+        return runContext.ObjectWait(obj, millisecondsTimeout, canInterrupt: true);
     }
 
     public static void Pulse(object obj)

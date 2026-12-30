@@ -49,12 +49,12 @@ public static class ControlledCountdownEvent
         {
             return countdown.Wait(millisecondsTimeout, cancellationToken);
         }
-        var blockedUntil = runContext.DeadlineFor(millisecondsTimeout);
+        using var limit = runContext.LimitWait(millisecondsTimeout);
         runContext.BeforeObjectOperation(countdown, MemoryOpType.MemoryRead);
         // Throws if the event is disposed or the token canceled, even if the count is zero.
         countdown.Wait(0, cancellationToken);
         return runContext.WaitUntil(countdown, ResourceType.CountdownLatch, () => IsEventSet(runContext, countdown),
-            blockedUntil, cancellationToken);
+            limit.Deadline, cancellationToken);
     }
 
     public static bool Signal(CountdownEvent countdown) => Update(countdown, countdown.Signal);

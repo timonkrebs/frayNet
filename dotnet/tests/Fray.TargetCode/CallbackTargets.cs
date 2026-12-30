@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using static Fray.TargetCode.Check;
 
 namespace Fray.TargetCode;
@@ -57,6 +58,32 @@ public static class CallbackTargets
     public static void ComparesThree() => Array.Sort(new[] { 3, 1, 2 }, new Item());
 
     private record struct Key(int Id, string Name);
+
+    /// <summary>Whoever calls it holds a lock, so no other thread runs in the meantime.</summary>
+    private sealed class SlowComparer : IEqualityComparer<int>
+    {
+        public bool Equals(int x, int y)
+        {
+            var stopwatch = Stopwatch.StartNew();
+            while (stopwatch.ElapsedMilliseconds < 50)
+            {
+            }
+            return x == y;
+        }
+
+        public int GetHashCode(int number) => 0;
+    }
+
+    public static void WaitsForAClockInAComparison()
+    {
+        var dictionary = new ConcurrentDictionary<int, int>(1, 1, new SlowComparer());
+        Both(() =>
+        {
+            dictionary.TryAdd(1, 1);
+            dictionary.TryRemove(1, out _);
+        });
+        Expect(dictionary.IsEmpty, "Not empty.");
+    }
 
     private sealed class Message
     {

@@ -54,10 +54,27 @@ public class StressTests : IClassFixture<RewrittenAssemblyFixture>
         WithoutFray.Run(() => target(TimeSpan.FromMilliseconds(50)));
     }
 
+    /// <summary>Time only passes with the rounds of the loop, so that it does not give up too early.</summary>
+    [Fact]
+    public void ThreadsStopNextToALoopThatWaits()
+    {
+        var target = Target<Func<TimeSpan, int>>("UntilASleepIsOverUnlessAStopwatchIsFaster");
+        foreach (var scheduler in new[] { SchedulerKind.Fifo, SchedulerKind.Random, SchedulerKind.Pct })
+        {
+            AssertPasses(FrayTestRunner.Run(() => { target(TimeSpan.FromSeconds(5)); },
+                new FrayConfiguration { Iterations = 4, Seed = 42, Scheduler = scheduler }), scheduler.ToString());
+        }
+
+        WithoutFray.Run(() => target(TimeSpan.FromMilliseconds(50)));
+    }
+
     [Theory]
     [InlineData("LongWorkIsFasterThanATimeout")]
     [InlineData("LongWorkIsFasterThanADelay")]
     [InlineData("LongWorkIsFasterThanACancellation")]
+    [InlineData("LongWorkIsFasterThanAWaitingLoop")]
+    [InlineData("LongWorkIsFasterThanAWaitingLoopNextToASleep")]
+    [InlineData("LongWorkIsFasterThanASleepingLoopNextToASleep")]
     public void NoTimeoutElapses(string method)
     {
         var target = Target<Action>(method);
@@ -68,10 +85,41 @@ public class StressTests : IClassFixture<RewrittenAssemblyFixture>
                 Iterations = 5,
                 Seed = 42,
                 Scheduler = scheduler,
-                // Whoever sleeps would wake up after half of them.
-                MaxScheduledSteps = 6_000,
+                // Whoever sleeps would wake up after half of them. A loop that waits needs some for itself.
+                MaxScheduledSteps = method.Contains("Loop") ? 20_000 : 8_000,
             });
             AssertPasses(result, scheduler.ToString());
+        }
+
+        WithoutFray.Run(target);
+    }
+
+    /// <summary>A thread that sleeps would wake up after half of the steps, but the timeout comes first.</summary>
+    [Theory]
+    [InlineData("WaitsForATask")]
+    [InlineData("WaitsForTasks")]
+    [InlineData("WaitsForAThread")]
+    [InlineData("WaitsForAHandle")]
+    [InlineData("WaitsForAnEvent")]
+    [InlineData("WaitsForASemaphore")]
+    [InlineData("WaitsForACountdown")]
+    [InlineData("WaitsForABarrier")]
+    [InlineData("WaitsForAnItem")]
+    [InlineData("WaitsForRoom")]
+    [InlineData("WaitsForACondition")]
+    [InlineData("WaitsForAPulse")]
+    [InlineData("WaitsForALock")]
+    [InlineData("WaitsForAReader")]
+    public void NoTimeoutElapsesBeforeTheEndOfASleep(string method)
+    {
+        var target = Target<Action>(method);
+        // This one looks again and again.
+        var maxSteps = method == "WaitsForACondition" ? 40_000 : 8_000;
+        foreach (var scheduler in new[] { SchedulerKind.Fifo, SchedulerKind.Pct })
+        {
+            AssertPasses(FrayTestRunner.Run(target,
+                new FrayConfiguration { Iterations = 20, Seed = 42, Scheduler = scheduler, MaxScheduledSteps = maxSteps }),
+                scheduler.ToString());
         }
 
         WithoutFray.Run(target);
@@ -90,6 +138,25 @@ public class StressTests : IClassFixture<RewrittenAssemblyFixture>
         }
     }
 
+    [Theory]
+    [InlineData("LongWorkIsFasterThanALateSleep")]
+    [InlineData("LongWorkWithPausesIsFasterThanASleep")]
+    [InlineData("WorkWithMeasurementsIsFasterThanATimeoutAfterAPause")]
+    public void TimePassesAfterManyStepsWithoutAPause(string method)
+    {
+        foreach (var scheduler in Enum.GetValues<SchedulerKind>())
+        {
+            // Half of the steps are many. The later executions would not be that patient.
+            var result = FrayTestRunner.Run(Target<Action>(method),
+                new FrayConfiguration { Iterations = 1, Seed = 42, Scheduler = scheduler, MaxScheduledSteps = 40_000 });
+            AssertPasses(result, scheduler.ToString());
+        }
+    }
+
+    [Fact]
+    public void OthersCanDoALotWithoutALimitAsWell() => AssertPasses(FrayTestRunner.Run(Target<Action>("LongWorkIsFasterThanASleep"),
+        new FrayConfiguration { Iterations = 5, Seed = 42, MaxScheduledSteps = 0 }), "Without a limit");
+
     [Fact]
     public void FindsABugInAStressTest()
     {
@@ -103,6 +170,7 @@ public class StressTests : IClassFixture<RewrittenAssemblyFixture>
 
     [Theory]
     [InlineData("UntilASleepIsOver")]
+    [InlineData("UntilManySleepsAreOver")]
     [InlineData("UntilATokenIsCanceled")]
     public void LaterExecutionsAreLessPatient(string method)
     {
@@ -124,6 +192,7 @@ public class StressTests : IClassFixture<RewrittenAssemblyFixture>
                 new FrayConfiguration { Iterations = 20, Seed = 42, ReportDirectory = directory.FullName });
             Assert.Equal(10, failure.Iterations);
             Assert.True(totals[0] > 5_000, $"The first ones had to stop after {totals[0]}.");
+            Assert.InRange(totals[1], totals[0] / 8, totals[0] / 2);
             Assert.InRange(totals[^1], 100, 1_000);
 
             // It has not learned that by itself.

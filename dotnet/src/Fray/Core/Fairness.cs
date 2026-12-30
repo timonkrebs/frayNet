@@ -17,7 +17,13 @@ internal sealed class Fairness
     private const int MinPatience = 10;
 
     /// <summary>If it takes more steps until the next poll, these are not two rounds of a loop that waits.</summary>
-    private const int MaxStepsPerRound = 100;
+    public const int MaxStepsPerRound = 100;
+
+    /// <summary>
+    /// After so many steps, a loop is allowed to look for something again as soon as another thread has done anything. If a
+    /// round takes longer, the others can do as much as the loop has done. They would hardly get anywhere otherwise.
+    /// </summary>
+    private const int MaxStepsPerLook = 10;
 
     private readonly List<ThreadContext> _preferred = new();
     private int _patience = MaxPatience;
@@ -30,6 +36,7 @@ internal sealed class Fairness
     {
         var polls = thread.Polls;
         polls.StepsPerRound = polls.StepsInRound > MaxStepsPerRound ? 0 : Math.Max(polls.StepsPerRound, polls.StepsInRound);
+        polls.StepsOfOthers = polls.StepsInRound > MaxStepsPerLook ? polls.StepsInRound : 1;
         polls.StepsInRound = 0;
         var progressOfOthers = _progress - polls.OwnProgress;
         if (polls.ProgressOfOthers != progressOfOthers)
@@ -91,7 +98,7 @@ internal sealed class Fairness
     private bool HasToWait(Polls polls)
     {
         if (polls.CountInVain < (polls.HasWaited ? 1 : MaxPollsInVain) ||
-            _progress - polls.OwnProgress != polls.ProgressOfOthers)
+            _progress - polls.OwnProgress >= polls.ProgressOfOthers + polls.StepsOfOthers)
         {
             return false;
         }
@@ -121,6 +128,9 @@ internal sealed class Polls
     /// <summary>Whether nothing that another thread does can end this.</summary>
     public bool OnlyTimeHelps { get; set; }
 
+    /// <summary>Whether the code gives up after some time that only a clock of .NET tells it.</summary>
+    public bool GivesUp { get; set; }
+
     // -----------------------------------------------------------------
     // For Fairness
     // -----------------------------------------------------------------
@@ -133,6 +143,9 @@ internal sealed class Polls
 
     /// <summary>How many it makes between two of them if it is a loop.</summary>
     public int StepsPerRound { get; set; }
+
+    /// <summary>How many others can make until the code looks for something again.</summary>
+    public int StepsOfOthers { get; set; }
 
     /// <summary>What the code itself has done apart from that.</summary>
     public long OwnProgress { get; set; }

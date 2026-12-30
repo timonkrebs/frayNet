@@ -1269,6 +1269,21 @@ public static class TimedLoopTargets
         }
     }
 
+    /// <summary>Whoever gets an element can leave it at that.</summary>
+    [EndsWith(TimeOrMore)]
+    public static async IAsyncEnumerable<int> AsyncIterator()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.Elapsed < Duration)
+        {
+            await Task.Yield();
+            if (TryWork())
+            {
+                yield return _number;
+            }
+        }
+    }
+
     [EndsWith(TimeOrMore)]
     public static void OwnMethodThatKnowsMore()
     {

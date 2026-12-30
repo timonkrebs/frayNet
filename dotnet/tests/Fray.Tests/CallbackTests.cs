@@ -34,6 +34,7 @@ public class CallbackTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("PrintsObjects")]
     [InlineData("PrintsWhilePrinting")]
     [InlineData("WaitsInAComparison")]
+    [InlineData("WaitsForAClockInAComparison")]
     [InlineData("LocksInAComparison")]
     [InlineData("WaitsWithAContext")]
     public void DoesNotHang(string method)

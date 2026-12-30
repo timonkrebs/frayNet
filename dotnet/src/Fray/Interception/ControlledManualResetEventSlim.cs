@@ -46,8 +46,9 @@ public static class ControlledManualResetEventSlim
         // Throws if the event is disposed or the token canceled, even if the event is set.
         resetEvent.Wait(0, cancellationToken);
         var model = GetModel(runContext, resetEvent);
-        return runContext.WaitUntil(resetEvent, ResourceType.Event, () => model.IsSet,
-            runContext.DeadlineFor(millisecondsTimeout), cancellationToken);
+        using var limit = runContext.LimitWait(millisecondsTimeout);
+        return runContext.WaitUntil(resetEvent, ResourceType.Event, () => model.IsSet, limit.Deadline,
+            cancellationToken);
     }
 
     public static void Set(ManualResetEventSlim resetEvent)
