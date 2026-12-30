@@ -54,6 +54,7 @@ internal sealed class UnsafeObjectType
         ["System.Text.StringBuilderRuneEnumerator"] = Kind.View,
         ["System.Random"] = Kind.Exclusive,
         ["System.Random+ThreadSafeRandom"] = Kind.Irrelevant, // Random.Shared
+        [typeof(SharedRandom).FullName!] = Kind.Irrelevant,
         ["System.IO.MemoryStream"] = Kind.Memory,
         ["System.IO.UnmanagedMemoryStream"] = Kind.Memory,
         ["System.IO.ReadOnlyMemoryStream"] = Kind.Memory,
@@ -397,6 +398,8 @@ internal sealed class UnsafeObjectType
     private static bool IsAsync(string method) =>
         method.EndsWith("Async", StringComparison.Ordinal) || method.StartsWith("Begin", StringComparison.Ordinal);
 
+    /// <summary>Also whether Fray has put it in the place of a class of .NET.</summary>
     private static bool IsPartOfNet(Type type) =>
+        type.Assembly == typeof(UnsafeObjectType).Assembly ||
         type.Assembly.GetName().Name?.StartsWith("System.", StringComparison.Ordinal) == true;
 }

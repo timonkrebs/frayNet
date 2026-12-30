@@ -338,8 +338,25 @@ public static class AssemblyRewriter
         {
             instrumented += InstrumentAccesses(new InstrumentedMethod(method, redirections), body, instrumentMemory);
         }
+        AnnounceNewRandom(body, module, redirections);
 
         body.OptimizeMacros();
+    }
+
+    /// <summary>Inserts a call to <see cref="RandomHooks"/> after a derived class has called the constructor without a seed.</summary>
+    private static void AnnounceNewRandom(MethodBody body, ModuleDefinition module, Redirections redirections)
+    {
+        var il = body.GetILProcessor();
+        foreach (var call in body.Instructions.Where(instruction => instruction is
+        {
+            OpCode.Code: Code.Call,
+            Operand: MethodReference { Name: ".ctor", Parameters.Count: 0, DeclaringType.FullName: "System.Random" },
+        }).ToList())
+        {
+            var onCreated = redirections.FindHelper(typeof(RandomHooks), nameof(RandomHooks.OnCreated), module);
+            il.InsertAfter(call, il.Create(OpCodes.Call, onCreated));
+            il.InsertAfter(call, il.Create(OpCodes.Ldarg, body.ThisParameter));
+        }
     }
 
     /// <summary>Inserts calls to <see cref="CatchHooks"/>.</summary>

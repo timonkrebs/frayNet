@@ -67,9 +67,14 @@ internal static class UnsafeObjectCalls
     public static bool CreatesObject(Instruction instruction)
     {
         if (instruction.OpCode.Code is not (Code.Newobj or Code.Call or Code.Callvirt) ||
-            instruction.Operand is not MethodReference method || !method.DeclaringType.IsPartOfNet())
+            instruction.Operand is not MethodReference method)
         {
             return false;
+        }
+        if (!method.DeclaringType.IsPartOfNet())
+        {
+            return method.Name == nameof(ControlledSystemRandom.Create) &&
+                method.DeclaringType.FullName == typeof(ControlledSystemRandom).FullName;
         }
         return instruction.OpCode.Code == Code.Newobj
             ? IsUnsafeObject(method.DeclaringType) && !method.Parameters.Any(p => IsUnsafeObject(p.ParameterType))
