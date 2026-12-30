@@ -68,6 +68,29 @@ public static class StressTargets
         });
     }
 
+    /// <summary>The same in a loop.</summary>
+    public static int UntilASleepIsOverAfterAWaitInALoop(TimeSpan duration)
+    {
+        var isReady = false;
+        var isOver = false;
+        return Stress(() => Volatile.Read(ref isOver), () =>
+        {
+            Volatile.Write(ref isReady, true);
+            Thread.Sleep(duration);
+            Volatile.Write(ref isOver, true);
+        }, prepare: () =>
+        {
+            var stopwatch = Stopwatch.StartNew();
+            while (!Volatile.Read(ref isReady))
+            {
+                if (stopwatch.Elapsed > TimeSpan.FromMinutes(1))
+                {
+                    throw new TimeoutException("Gave up.");
+                }
+            }
+        });
+    }
+
     /// <summary>
     /// One of them only takes what the others give it, and would give up earlier if they did not give it anything.
     /// </summary>
@@ -137,6 +160,13 @@ public static class StressTargets
         var isOver = false;
         using var timer = new Timer(_ => Volatile.Write(ref isOver, true), null, duration, Timeout.InfiniteTimeSpan);
         return Stress(() => Volatile.Read(ref isOver), () => { });
+    }
+
+    public static int UntilATimerHasTickedOften(TimeSpan duration)
+    {
+        var ticks = 0;
+        using var timer = new Timer(_ => Interlocked.Increment(ref ticks), null, 10, 10);
+        return Stress(() => Volatile.Read(ref ticks) >= duration.TotalMilliseconds / 10, () => { });
     }
 
     public static int UntilATimersTimerElapses(TimeSpan duration)
@@ -232,12 +262,13 @@ public static class StressTargets
         return Stress(() => stopwatch.Elapsed >= duration, () => { });
     }
 
-    private static int Stress(Func<bool> isOver, Action wait)
+    private static int Stress(Func<bool> isOver, Action wait, Action? prepare = null)
     {
         var total = 0;
         var counts = new int[3];
         var workers = Enumerable.Range(0, counts.Length).Select(i => Task.Run(() =>
         {
+            prepare?.Invoke();
             while (!isOver())
             {
                 counts[i]++;
@@ -292,24 +323,24 @@ public static class StressTargets
     }
 
     /// <summary>The loop does not have to run until then, so nobody is in a hurry.</summary>
-    public static void LongWorkIsFasterThanAWaitingLoop() => WaitInALoop(1_000, () => { });
+    public static void LongWorkIsFasterThanAWaitingLoop() =>
+        WaitInALoop(Task.WhenAll(StartLongWork()), 1_000, () => { });
 
     /// <summary>It gives up before the end of the sleep.</summary>
     public static void LongWorkIsFasterThanAWaitingLoopNextToASleep()
     {
         _ = Task.Run(() => Thread.Sleep(20_000));
-        WaitInALoop(10_000, () => { });
+        WaitInALoop(Task.WhenAll(StartLongWork()), 10_000, () => { });
     }
 
     public static void LongWorkIsFasterThanASleepingLoopNextToASleep()
     {
         _ = Task.Run(() => Thread.Sleep(20_000));
-        WaitInALoop(10_000, () => Thread.Sleep(10));
+        WaitInALoop(Task.WhenAll(StartLongWork()), 10_000, () => Thread.Sleep(10));
     }
 
-    private static void WaitInALoop(int timeout, Action pause)
+    private static void WaitInALoop(Task work, int timeout, Action pause)
     {
-        var work = Task.WhenAll(StartLongWork());
         var stopwatch = Stopwatch.StartNew();
         while (!work.IsCompleted)
         {
@@ -455,6 +486,19 @@ public static class StressTargets
         return gate.TryEnterWriteLock(5_000);
     });
 
+    /// <summary>What counts is how long the others have worked since everybody had to wait.</summary>
+    public static void WaitsForWorkWithAPause()
+    {
+        _ = Task.Run(() => Thread.Sleep(10_000));
+        var work = Task.Run(() =>
+        {
+            Task.WaitAll(StartLongWork(rounds: 400));
+            Thread.Sleep(1);
+            Task.WaitAll(StartLongWork());
+        });
+        Expect(work.Wait(5_000), "Gave up.");
+    }
+
     private static void WaitNextToASleep(Func<Task[], bool> wait)
     {
         _ = Task.Run(() => Thread.Sleep(10_000));
@@ -493,6 +537,25 @@ public static class StressTargets
             Thread.Sleep(1);
         }
         Expect(!Volatile.Read(ref isOver), "It was not fast enough.");
+        sleeper.Wait();
+    }
+
+    /// <summary>A loop that waits lets the time pass that the first sleep takes. This one counts as a pause as well.</summary>
+    public static void LongWorkBetweenTheEndsOfSleepsIsFastEnough()
+    {
+        var isLate = false;
+        var sleeper = Task.Run(() =>
+        {
+            Thread.Sleep(10_000);
+            Volatile.Write(ref isLate, true);
+        });
+        var work = Task.Run(() =>
+        {
+            UntilASleepIsOver(TimeSpan.FromSeconds(5));
+            Task.WaitAll(StartLongWork());
+            Expect(!Volatile.Read(ref isLate), "It was not fast enough.");
+        });
+        WaitInALoop(work, 60_000, () => { });
         sleeper.Wait();
     }
 

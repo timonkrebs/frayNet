@@ -26,10 +26,15 @@ internal sealed class Fairness
     private const int MaxStepsPerLook = 10;
 
     private readonly List<ThreadContext> _preferred = new();
-    private int _patience = MaxPatience;
+    private ThreadContext? _next;
+    private int _patience;
 
     /// <summary>Counts what may have changed something for threads that look for it.</summary>
     private long _progress;
+
+    /// <param name="maxSteps">After so many steps, the execution is cut off. If this is 0, it never is.</param>
+    public Fairness(int maxSteps) =>
+        _patience = maxSteps >= 1 ? Math.Min(MaxPatience, maxSteps / 10) : MaxPatience;
 
     /// <summary>The current thread has looked for something in vain.</summary>
     public void OnPoll(ThreadContext thread)
@@ -50,6 +55,7 @@ internal sealed class Fairness
     /// <summary>The thread does something, now that it is its turn.</summary>
     public void OnStep(ThreadContext thread)
     {
+        thread.OnTurn();
         var polls = thread.Polls;
         polls.StepsInRound++;
         if (polls.StepsInRound > polls.StepsPerRound)
@@ -63,16 +69,31 @@ internal sealed class Fairness
 
     public void OnTimePassed() => _progress++;
 
+    /// <summary>
+    /// No matter what the scheduler wants, it is the turn of one of these threads now, if there are any: of the one that
+    /// has waited for that for the longest time.
+    /// </summary>
+    public void TakeTurns(IEnumerable<ThreadContext> threads) =>
+        _next = threads.MinBy(thread => (HasToWait(thread), thread.WaitsForTurnSince));
+
     /// <summary>Which of the threads the scheduler can choose from.</summary>
     /// <param name="threads">All that could run.</param>
     /// <param name="decision">Counts how often Fray has chosen a thread.</param>
     public IReadOnlyList<ThreadContext> Choose(IReadOnlyList<ThreadContext> threads, int decision)
     {
+        var next = _next;
+        _next = null;
         if (threads.Count == 1)
         {
             return threads;
         }
         _preferred.Clear();
+        if (next != null && threads.Contains(next))
+        {
+            // Otherwise, the execution has been cut off since.
+            _preferred.Add(next);
+            return _preferred;
+        }
         foreach (var thread in threads)
         {
             if (decision - thread.WaitsForTurnSince > _patience)
@@ -87,7 +108,7 @@ internal sealed class Fairness
         }
         foreach (var thread in threads)
         {
-            if (!HasToWait(thread.Polls))
+            if (!HasToWait(thread))
             {
                 _preferred.Add(thread);
             }
@@ -95,8 +116,10 @@ internal sealed class Fairness
         return _preferred.Count == 0 ? threads : _preferred;
     }
 
-    private bool HasToWait(Polls polls)
+    /// <summary>Whether the thread waits in a loop, and the others have not done enough yet for it to look again.</summary>
+    public bool HasToWait(ThreadContext thread)
     {
+        var polls = thread.Polls;
         if (polls.CountInVain < (polls.HasWaited ? 1 : MaxPollsInVain) ||
             _progress - polls.OwnProgress >= polls.ProgressOfOthers + polls.StepsOfOthers)
         {

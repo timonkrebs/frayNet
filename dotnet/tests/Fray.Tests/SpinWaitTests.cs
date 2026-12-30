@@ -58,6 +58,17 @@ public class SpinWaitTests : IClassFixture<RewrittenAssemblyFixture>
         WithoutFray.Run(Target(method));
     }
 
+    /// <summary>This scheduler explores nothing, but prefers the thread that waits.</summary>
+    [Theory]
+    [InlineData("ReactsInTheMeantime", "It has reacted.")]
+    [InlineData("SeesEveryState", "It has seen all of them.")]
+    public void WaitersLookAgainAfterEveryStepOfOthers(string method, string message)
+    {
+        var result = FrayTestRunner.Run(Target(method),
+            new FrayConfiguration { Iterations = 1, Scheduler = SchedulerKind.Fifo });
+        Assert.Equal(message, result.BugFound?.GetBaseException().Message);
+    }
+
     [Theory]
     [InlineData("LeavesTheLockTooEarly", "An increment is missing.")]
     [InlineData("GivesUpAfterAFewRounds", "It gave up.")]

@@ -17,7 +17,9 @@ namespace Fray.Core;
 ///
 /// Others may work until a thread that sleeps tells them to stop, or until a clock does in a way that
 /// the rewriter does not see. Fray cannot know that, so time passes for them as well if they have not
-/// come to an end after many steps (see <see cref="StepLimits"/>).
+/// come to an end after many steps (see <see cref="StepLimits"/>). But in reality, the threads all run at the same
+/// time. So before that, everybody has had a turn, and whoever does something because time has passed
+/// is done with it (see <see cref="Reaction"/>).
 /// </summary>
 internal sealed class Clock
 {
@@ -58,8 +60,18 @@ internal sealed class Clock
     /// <summary>The most that can pass with a single round.</summary>
     private const int MaxPollTimeMs = 500;
 
-    /// <summary>A thread that sleeps again and again gives others at least so many steps in between.</summary>
+    /// <summary>
+    /// A thread that sleeps again and again gives others at least 100 steps in between. If it does not stop after 30
+    /// times, they get fewer and fewer. All in all, 500 times only take 11,000 steps.
+    /// </summary>
     private const int MinStepsPerPause = 100;
+    private const int StepsOfManyPauses = 3_000;
+
+    /// <summary>
+    /// Others get so many steps to do what a <see cref="Reaction"/> waits for, such as leaving a semaphore or answering
+    /// a request. They may also never do it.
+    /// </summary>
+    private const int MaxStepsPerAnswer = 100;
 
     private readonly IRandomness _randomness;
     private readonly Fairness _fairness;
@@ -71,8 +83,17 @@ internal sealed class Clock
     private long _now;
     private int _ticksInVain;
     private int _looksInVain;
+    private int _overdueCount;
     private int _step;
     private int _latestPass;
+    private bool _isElapsing;
+    private int _stepsOfReactions;
+
+    /// <summary>In which step the latest <see cref="Reaction"/> has stopped because others have to do something first.</summary>
+    private int _latestWaitOfReaction = -MaxStepsPerAnswer;
+
+    /// <summary>Time does not stand still any longer for those that have begun before this step.</summary>
+    private int _oldestReaction;
 
     /// <summary>In which step time has passed for the last time because nobody could or did stop working.</summary>
     private int _latestWait;
@@ -110,6 +131,9 @@ internal sealed class Clock
 
     public int TimerCount => _timers.Count;
 
+    /// <summary>What threads do that are woken or started right now. Null if time is not the reason.</summary>
+    public Reaction? CurrentReaction => _isElapsing ? new Reaction(_step, _limits.Reaction) : null;
+
     /// <summary>Whether no thread waits for a tick, as far as one can tell.</summary>
     public bool IgnoresTicks => _ticksInVain >= MaxTicksInVain;
 
@@ -121,10 +145,10 @@ internal sealed class Clock
     /// <summary>Calls <paramref name="elapsed"/> at the deadline, if any thread still waits for something then.</summary>
     /// <param name="isTick">Whether it belongs to a timer that can start itself again.</param>
     /// <param name="kind">What the deadline is for by now. By default, everything but a tick is a timeout.</param>
-    public ModelTimer StartTimer(long deadline, Action elapsed, bool isTick = false, Func<DeadlineKind>? kind = null)
+    public ModelTimer StartTimer(long deadline, Action elapsed, bool isTick = false, Func<WaitKind>? kind = null)
     {
         var timer = new ModelTimer(this, deadline, elapsed, isTick,
-            kind ?? (() => isTick ? DeadlineKind.Pause : DeadlineKind.Timeout), _step);
+            kind ?? (() => isTick ? WaitKind.Pause : WaitKind.Timeout), _step);
         _timers.Add(timer);
         return timer;
     }
@@ -146,6 +170,8 @@ internal sealed class Clock
     private void BeginPeriod()
     {
         _latestPass = _step;
+        _stepsOfReactions = 0;
+        _oldestReaction = Math.Min(_oldestReaction, _step);
         _period++;
     }
 
@@ -157,30 +183,41 @@ internal sealed class Clock
         _fairness.OnTimePassed();
     }
 
-    /// <summary>What had to wait for too long is over now.</summary>
-    private void OnOverdue(DeadlineKind kind)
+    /// <summary>Code has to wait for one of the others.</summary>
+    /// <param name="reaction">What it wants to do.</param>
+    /// <param name="step">See <see cref="Advance"/>.</param>
+    public void OnWait(Reaction reaction, int step)
     {
-        LoseSteps(kind);
-        if (kind == DeadlineKind.Timeout)
+        if (IsPending(reaction))
         {
-            // Whatever it has held up still has to wait.
-            _fairness.OnTimePassed();
-        }
-        else
-        {
-            OnWait();
+            _latestWaitOfReaction = step;
         }
     }
 
+    private bool IsPending(Reaction reaction) => !reaction.IsOver && reaction.Since >= _oldestReaction;
+
+    /// <summary>What had to wait for too long is over now.</summary>
+    private void OnOverdue(WaitKind kind)
+    {
+        _overdueCount++;
+        LoseSteps(kind);
+        if (kind == WaitKind.Timeout)
+        {
+            // It has held up somebody else, who still has to wait.
+            LoseSteps(WaitKind.Pause);
+        }
+        OnWait();
+    }
+
     /// <summary>Threads have worked for longer than they were allowed to.</summary>
-    private void LoseSteps(DeadlineKind kind)
+    private void LoseSteps(WaitKind kind)
     {
         if (_limits.For(kind) == _limitsAtStart.For(kind))
         {
             // This is the first time.
             _patience.LoseSteps(kind);
         }
-        _limits = _limits.Lower(kind, MinStepsPerPause);
+        _limits = _limits.Lower(kind, Math.Min(MinStepsPerPause, StepsOfManyPauses / Math.Max(1, _overdueCount)));
     }
 
     /// <summary>A thread looks at a clock of .NET. If it does so in order to wait, time has to pass.</summary>
@@ -214,11 +251,11 @@ internal sealed class Clock
     {
         if (_looksInVain == 0)
         {
-            if (_step - _latestWait <= _limits.For(DeadlineKind.EndOfLoops))
+            if (_step - _latestWait <= _limits.For(WaitKind.EndOfLoops))
             {
                 return 0;
             }
-            LoseSteps(DeadlineKind.EndOfLoops);
+            LoseSteps(WaitKind.EndOfLoops);
         }
         return Grow(SlowGrowth, _looksInVain++);
     }
@@ -264,11 +301,26 @@ internal sealed class Clock
     public void Advance(IReadOnlyList<ThreadContext> threads, bool hasSuspendedCode, int step)
     {
         _step = step;
+        var isLate = _step - _latestWait > _limits.Pause;
         var timeLeft = FindOverdue(threads, out var overdue);
-        if (FindPollTime(threads, isOverdue: timeLeft != null, out var othersWork) is > 0 and var pollTime)
+        var pollTime = FindPollTime(threads, isOverdue: timeLeft != null, out var othersWork);
+        // Whoever waits for something at a certain time must not be late because of a loop.
+        var time = pollTime == 0 ? timeLeft : Math.Min(pollTime, NextDeadline(threads, after: Now) - Now ?? long.MaxValue);
+        if (time is null or <= 0 || pollTime == 0 && threads.Any(MayGiveUp))
         {
-            // Whoever waits for something at a certain time must not be late because of that.
-            PassUnlessTaskCompletes(Math.Min(pollTime, NextDeadline(threads, after: Now) - Now ?? long.MaxValue));
+            // No time passes. But maybe the others only wait for what somebody does who has been woken before.
+            if (isLate)
+            {
+                StandsStill(threads, Now);
+            }
+        }
+        else if (othersWork && StandsStill(threads, Now + time.Value))
+        {
+            // No time passes yet.
+        }
+        else if (pollTime > 0)
+        {
+            PassUnlessTaskCompletes(time.Value);
             if (pollTime >= timeLeft)
             {
                 OnOverdue(overdue);
@@ -278,9 +330,9 @@ internal sealed class Clock
                 _fairness.OnTimePassed();
             }
         }
-        else if (timeLeft is > 0 and var time && !threads.Any(MayGiveUp))
+        else
         {
-            PassUnlessTaskCompletes(time);
+            PassUnlessTaskCompletes(time.Value);
             OnOverdue(overdue);
         }
         Elapse(threads, Now);
@@ -303,6 +355,51 @@ internal sealed class Clock
             Elapse(threads, Now + ToleranceMs);
         }
     }
+
+    /// <summary>
+    /// Whether others have to do something before time can pass for those that do not stop working. If so, it is their
+    /// turn now.
+    /// </summary>
+    /// <param name="threads">All threads.</param>
+    /// <param name="until">How late it is going to be.</param>
+    private bool StandsStill(IReadOnlyList<ThreadContext> threads, long until)
+    {
+        var ready = threads.Where(thread => thread.State == FrayThreadState.Runnable).ToList();
+        var next = ready.FindAll(thread =>
+            IsPending(thread.Reaction) && !thread.Polls.OnlyTimeHelps && !_fairness.HasToWait(thread));
+        if (next.Count == 0 && ReactionNeedsOthers(threads))
+        {
+            next = ready;
+        }
+        if (next.Count > 0 && ++_stepsOfReactions > _limits.Reaction)
+        {
+            // This does not come to an end, either.
+            LoseSteps(WaitKind.Reaction);
+            _oldestReaction = int.MaxValue;
+            next = new List<ThreadContext>();
+        }
+        if (next.Count == 0)
+        {
+            var since = Math.Max(_latestWait, LatestWait(threads, until));
+            next = ready.FindAll(thread => thread.HasStarvedSince(since));
+        }
+        _fairness.TakeTurns(next);
+        return next.Count > 0;
+    }
+
+    /// <summary>Whether a <see cref="Reaction"/> cannot go on before the others have done something.</summary>
+    private bool ReactionNeedsOthers(IReadOnlyList<ThreadContext> threads) =>
+        _step - _latestWaitOfReaction < Math.Min(MaxStepsPerAnswer, _limits.Pause) && _oldestReaction <= _step ||
+        threads.Any(thread => IsPending(thread.Reaction) &&
+            thread is { State: FrayThreadState.Blocked, PendingOperation: BlockedOperation { IsForLock: true } });
+
+    /// <summary>In which step the latest one of the waits has begun that end by then.</summary>
+    private int LatestWait(IReadOnlyList<ThreadContext> threads, long until) => threads
+        .Where(thread => thread is { State: FrayThreadState.Blocked, PendingOperation: BlockedOperation { IsTimed: true } operation } &&
+            operation.BlockedUntil <= until)
+        .Select(thread => thread.BlockedSince)
+        .Concat(_timers.Where(timer => timer.Deadline <= until).Select(timer => timer.Since))
+        .DefaultIfEmpty().Max();
 
     private void PassUnlessTaskCompletes(long time)
     {
@@ -356,15 +453,15 @@ internal sealed class Clock
     /// </summary>
     /// <param name="threads">All threads.</param>
     /// <param name="overdue">What has waited for too long.</param>
-    private long? FindOverdue(IReadOnlyList<ThreadContext> threads, out DeadlineKind overdue)
+    private long? FindOverdue(IReadOnlyList<ThreadContext> threads, out WaitKind overdue)
     {
-        overdue = DeadlineKind.Timeout;
+        overdue = WaitKind.Timeout;
         var steps = _step - _latestWait;
         if (steps <= _limits.Pause && steps <= _limits.EndOfLoops)
         {
             return null;
         }
-        DeadlineKind? overduePause = null;
+        WaitKind? overduePause = null;
         var pause = long.MaxValue;
         var overdueTimeout = long.MaxValue;
         var timeout = long.MaxValue;
@@ -373,12 +470,12 @@ internal sealed class Clock
             var blocked = thread.State == FrayThreadState.Blocked ? thread.PendingOperation as BlockedOperation : null;
             if (blocked is { IsTimed: true, IsPause: true })
             {
-                Add(blocked.BlockedUntil, thread.BlockedSince, DeadlineKind.Pause);
+                Add(blocked.BlockedUntil, thread.BlockedSince, WaitKind.Pause);
             }
             else if ((blocked?.IsTimed ?? thread.State == FrayThreadState.Runnable) && thread.Limit is { } limit &&
                 limit.Deadline > Now)
             {
-                Add(limit.Deadline, limit.Since, DeadlineKind.Timeout);
+                Add(limit.Deadline, limit.Since, WaitKind.Timeout);
             }
         }
         foreach (var timer in _timers)
@@ -390,13 +487,13 @@ internal sealed class Clock
         {
             return null;
         }
-        overdue = next == pause ? kind : DeadlineKind.Timeout;
+        overdue = next == pause ? kind : WaitKind.Timeout;
         return next - Now;
 
-        void Add(long deadline, int since, DeadlineKind kind)
+        void Add(long deadline, int since, WaitKind kind)
         {
             var isOverdue = _step - Math.Max(since, _latestWait) > _limits.For(kind);
-            if (kind != DeadlineKind.Timeout)
+            if (kind != WaitKind.Timeout)
             {
                 pause = Math.Min(pause, deadline);
                 overduePause = isOverdue ? kind : overduePause;
@@ -451,6 +548,20 @@ internal sealed class Clock
 
     private void Elapse(IReadOnlyList<ThreadContext> threads, long until)
     {
+        _isElapsing = true;
+        try
+        {
+            WakeThreads(threads, until);
+            RunTimers(threads, until);
+        }
+        finally
+        {
+            _isElapsing = false;
+        }
+    }
+
+    private void WakeThreads(IReadOnlyList<ThreadContext> threads, long until)
+    {
         foreach (var thread in threads)
         {
             if (thread.State == FrayThreadState.Blocked &&
@@ -459,8 +570,14 @@ internal sealed class Clock
             {
                 thread.WakesAt = operation.BlockedUntil;
                 operation.Unblock(thread, InterruptionType.Timeout);
+                // Even if it has to wait for a lock first.
+                thread.Reaction = CurrentReaction!.Value;
             }
         }
+    }
+
+    private void RunTimers(IReadOnlyList<ThreadContext> threads, long until)
+    {
         if (_timers.Count == 0)
         {
             return;
@@ -503,7 +620,7 @@ internal sealed class ModelTimer
 {
     private readonly Clock _clock;
 
-    public ModelTimer(Clock clock, long deadline, Action elapsed, bool isTick, Func<DeadlineKind> kind, int since)
+    public ModelTimer(Clock clock, long deadline, Action elapsed, bool isTick, Func<WaitKind> kind, int since)
     {
         _clock = clock;
         Deadline = deadline;
@@ -519,7 +636,7 @@ internal sealed class ModelTimer
 
     public bool IsTick { get; }
 
-    public Func<DeadlineKind> Kind { get; }
+    public Func<WaitKind> Kind { get; }
 
     /// <summary>In which step it was started.</summary>
     public int Since { get; }

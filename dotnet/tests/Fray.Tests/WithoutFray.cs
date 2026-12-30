@@ -24,7 +24,7 @@ internal static class WithoutFray
     /// <summary>
     /// For code that depends on whether a thread waits. Nobody can tell for sure that it does, so the
     /// code gets a time in milliseconds after which it assumes that. If it fails, it can try again with
-    /// more patience.
+    /// more patience. That also helps if threads have to be on time and the machine has too much to do.
     /// </summary>
     public static void Run(Action<int> target)
     {

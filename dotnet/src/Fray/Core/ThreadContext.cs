@@ -47,10 +47,18 @@ public sealed class ThreadContext
             if (value == FrayThreadState.Runnable && _state != value)
             {
                 WaitsForTurnSince = RunContext.Decisions;
+                if (_state != FrayThreadState.Running)
+                {
+                    _readySince = RunContext.Step;
+                    Reaction = _state == FrayThreadState.Created
+                        ? RunContext.ReactionOfNewThread()
+                        : RunContext.ReactionAfterWait(BlockedSince, Reaction);
+                }
             }
             if (value == FrayThreadState.Blocked && _state != value)
             {
                 BlockedSince = RunContext.Step;
+                RunContext.OnWait(this);
             }
             _state = value;
         }
@@ -84,6 +92,25 @@ public sealed class ThreadContext
 
     /// <summary>In which step the thread was blocked (see <see cref="Clock"/>).</summary>
     internal int BlockedSince { get; private set; }
+
+    /// <summary>What the thread does because time has passed, or what it wants to do but has to wait for others first.</summary>
+    internal Reaction Reaction { get; set; }
+
+    // The latest steps of the thread, beginning with the oldest at this index.
+    private readonly int[] _latestTurns = new int[10];
+    private int _oldestTurn;
+    private int _readySince;
+
+    /// <summary>Whether the thread could run ever since then, but has hardly had its turn.</summary>
+    internal bool HasStarvedSince(int step) => _readySince <= step && _latestTurns[_oldestTurn] <= step;
+
+    /// <summary>The thread makes a step.</summary>
+    internal void OnTurn()
+    {
+        _latestTurns[_oldestTurn] = RunContext.Step;
+        _oldestTurn = (_oldestTurn + 1) % _latestTurns.Length;
+        Reaction = Reaction.AfterStep();
+    }
 
     /// <summary>
     /// When the thread gives up what it waits for. Even if it can run, it may find out that it has to go on waiting.

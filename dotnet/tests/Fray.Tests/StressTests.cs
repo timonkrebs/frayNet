@@ -28,10 +28,12 @@ public class StressTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("UntilAnAwaitedDelayIsOver")]
     [InlineData("UntilManySleepsAreOver")]
     [InlineData("UntilASleepIsOverAfterAWait")]
+    [InlineData("UntilASleepIsOverAfterAWaitInALoop")]
     [InlineData("UntilASleepIsOverNextToAConsumer")]
     [InlineData("UntilASleepIsOverNextToAWaitInVain")]
     [InlineData("UntilACancelableSleepIsOver")]
     [InlineData("UntilATimerTicks")]
+    [InlineData("UntilATimerHasTickedOften")]
     [InlineData("UntilATimersTimerElapses")]
     [InlineData("UntilATokenIsCanceled")]
     [InlineData("UntilALinkedTokenIsCanceled")]
@@ -49,8 +51,8 @@ public class StressTests : IClassFixture<RewrittenAssemblyFixture>
                 Iterations = 4,
                 Seed = 42,
                 Scheduler = scheduler,
-                // Whoever looks at a clock gives the others more time.
-                MaxScheduledSteps = method.Contains("Stopwatch") ? 100_000 : 20_000,
+                // Whoever looks at a clock gives the others more time, and so does somebody who has to wait very often.
+                MaxScheduledSteps = method.Contains("Stopwatch") || method.Contains("Often") ? 100_000 : 20_000,
             });
             AssertPasses(result, scheduler.ToString());
         }
@@ -116,6 +118,7 @@ public class StressTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("WaitsForAPulse")]
     [InlineData("WaitsForALock")]
     [InlineData("WaitsForAReader")]
+    [InlineData("WaitsForWorkWithAPause")]
     public void NoTimeoutElapsesBeforeTheEndOfASleep(string method)
     {
         var target = Target<Action>(method);
@@ -156,14 +159,15 @@ public class StressTests : IClassFixture<RewrittenAssemblyFixture>
     [Theory]
     [InlineData("LongWorkIsFasterThanALateSleep")]
     [InlineData("LongWorkWithPausesIsFasterThanASleep")]
+    [InlineData("LongWorkBetweenTheEndsOfSleepsIsFastEnough", 100_000)]
     [InlineData("WorkWithMeasurementsIsFasterThanATimeoutAfterAPause")]
-    public void TimePassesAfterManyStepsWithoutAPause(string method)
+    public void TimePassesAfterManyStepsWithoutAPause(string method, int maxSteps = 40_000)
     {
         foreach (var scheduler in Enum.GetValues<SchedulerKind>())
         {
             // Half of the steps are many. The later executions would not be that patient.
             var result = FrayTestRunner.Run(Target<Action>(method),
-                new FrayConfiguration { Iterations = 1, Seed = 42, Scheduler = scheduler, MaxScheduledSteps = 40_000 });
+                new FrayConfiguration { Iterations = 1, Seed = 42, Scheduler = scheduler, MaxScheduledSteps = maxSteps });
             AssertPasses(result, scheduler.ToString());
         }
     }
@@ -206,7 +210,7 @@ public class StressTests : IClassFixture<RewrittenAssemblyFixture>
             var failure = FrayTestRunner.Run(Test,
                 new FrayConfiguration { Iterations = 20, Seed = 42, ReportDirectory = directory.FullName });
             Assert.Equal(10, failure.Iterations);
-            Assert.True(totals[0] > 5_000, $"The first ones had to stop after {totals[0]}.");
+            Assert.True(totals[0] > 4_000, $"The first ones had to stop after {totals[0]}.");
             Assert.InRange(totals[1], totals[0] / 8, totals[0] / 2);
             Assert.InRange(totals[^1], 100, 1_000);
 

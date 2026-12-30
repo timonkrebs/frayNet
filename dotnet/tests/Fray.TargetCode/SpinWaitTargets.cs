@@ -112,6 +112,52 @@ public static class SpinWaitTargets
         }
     });
 
+    /// <summary>A bug: whoever waits in a loop gets to look again while the other one still works.</summary>
+    public static void ReactsInTheMeantime()
+    {
+        var isDone = false;
+        var hasReacted = false;
+        var number = 0;
+        void Work()
+        {
+            for (var i = 0; i < 50; i++)
+            {
+                Interlocked.Increment(ref number);
+            }
+        }
+
+        var other = Task.Run(() =>
+        {
+            Work();
+            Volatile.Write(ref isDone, true);
+            Work();
+            Expect(!Volatile.Read(ref hasReacted), "It has reacted.");
+        });
+        SpinWait.SpinUntil(() => Volatile.Read(ref isDone));
+        Volatile.Write(ref hasReacted, true);
+        other.Wait();
+    }
+
+    /// <summary>A bug: a loop can see a state that only lasts until the next step of another thread.</summary>
+    public static void SeesEveryState()
+    {
+        int state = 0, seen = 0, rounds = 0;
+        var other = Task.Run(() =>
+        {
+            for (var i = 1; i <= 8; i++)
+            {
+                Volatile.Write(ref state, i);
+            }
+        });
+        while (!other.IsCompleted)
+        {
+            seen |= 1 << Volatile.Read(ref state);
+            Interlocked.Increment(ref rounds);
+            Interlocked.Increment(ref rounds);
+        }
+        Expect(seen != 0b1_1111_1111, "It has seen all of them.");
+    }
+
     private static void WhileAnotherThreadWorks(Action<Func<bool>> wait)
     {
         var isDone = false;

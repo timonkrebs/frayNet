@@ -65,6 +65,9 @@ public sealed class RunContext
     private const int DecisionsPerLockSearch = 10;
     private int _lockSearches;
 
+    /// <summary>For so many steps, the clock takes a new thread for one that soon comes to its end.</summary>
+    private const int StepsToStart = 200;
+
     public FrayConfiguration Config { get; }
     public IScheduler Scheduler { get; }
     public IRandomness Randomness { get; }
@@ -135,7 +138,7 @@ public sealed class RunContext
         Observers = observers;
         ForeignTasks = new ForeignTasks(this, patience);
         ForeignTimeouts = new ForeignTimeouts(this);
-        _fairness = new Fairness();
+        _fairness = new Fairness(config.MaxScheduledSteps);
         _clock = new Clock(config, randomness, _fairness, patience, ForeignTasks, ForeignTimeouts);
         _shownTime = new ShownTime(randomness);
     }
@@ -413,6 +416,42 @@ public sealed class RunContext
         BeforeObjectOperation(CurrentThread(), MemoryOpType.MemoryRead);
     }
 
+    private Reaction CurrentReaction => _clock.CurrentReaction ?? _registeredThreads[_currentThreadIndex].Reaction;
+
+    /// <summary>What a thread does at first hardly takes any time in reality, either. But it may never stop.</summary>
+    internal Reaction ReactionOfNewThread() => CurrentReaction.Or(new Reaction(Step, StepsToStart));
+
+    /// <summary>What code does that goes on because of the current thread, or because of the time.</summary>
+    /// <param name="since">
+    /// In which step it had to wait. If time has passed before, it probably waits for a lock that others need again
+    /// and again, and not for whatever comes with the time.
+    /// </param>
+    /// <param name="before">What it has done until then.</param>
+    internal Reaction ReactionAfterWait(int since, Reaction before) =>
+        since <= CurrentReaction.Since ? CurrentReaction.Or(before) : before;
+
+    /// <summary>The thread has to wait.</summary>
+    internal void OnWait(ThreadContext thread)
+    {
+        if (thread.PendingOperation is BlockedOperation { IsForLock: false } operation)
+        {
+            if (operation.IsTimed)
+            {
+                thread.Reaction = default;
+            }
+            OnWait(thread.Reaction, (operation as WaitBlocked)?.Resource);
+        }
+    }
+
+    /// <summary>Code has to wait for something, and has not finished what it does because time has passed.</summary>
+    internal void OnWait(Reaction reaction, object? resource)
+    {
+        if (!reaction.IsOver && !(resource is Task task && ControlledTask.IsDelay(this, task)))
+        {
+            _clock.OnWait(reaction, Step);
+        }
+    }
+
     /// <summary>Whether a timeout has elapsed (see <see cref="DeadlineFor"/>).</summary>
     internal bool HasPassed(long deadline) => _clock.HasPassed(deadline);
 
@@ -653,7 +692,7 @@ public sealed class RunContext
     /// </summary>
     /// <param name="isTick">Whether it belongs to a timer that can start itself again.</param>
     /// <param name="kind">See <see cref="Clock.StartTimer"/>.</param>
-    internal ModelTimer StartTimer(long deadline, Action elapsed, bool isTick = false, Func<DeadlineKind>? kind = null) =>
+    internal ModelTimer StartTimer(long deadline, Action elapsed, bool isTick = false, Func<WaitKind>? kind = null) =>
         _clock.StartTimer(deadline, elapsed, isTick, kind);
 
     internal int TimerCount => _clock.TimerCount;

@@ -38,6 +38,8 @@ internal sealed class Resumption
     private readonly TaskScheduler? _scheduler;
     private readonly bool _isPartOfTimerWork = FrayRuntime.CurrentThreadContext!.IsTimerWork;
     private readonly Polls _polls = FrayRuntime.CurrentThreadContext!.Polls.Copy();
+    private readonly Reaction _reaction = FrayRuntime.CurrentThreadContext!.Reaction;
+    private readonly int _since;
     private Task? _awaited;
 
     /// <param name="usesContext">Whether to go on where the current code runs, if that is a special place.</param>
@@ -50,6 +52,7 @@ internal sealed class Resumption
     public Resumption(RunContext runContext, Action code, object? destination)
     {
         RunContext = runContext;
+        _since = runContext.Step;
         _code = code;
         _context = destination as SynchronizationContext;
         _scheduler = destination as TaskScheduler;
@@ -81,6 +84,9 @@ internal sealed class Resumption
     public ResourceInfo Resource { get; private set; }
 
     private bool IsTimerWork => _isPartOfTimerWork || Type == ResourceType.Timer;
+
+    /// <summary>What the code does if it goes on right now.</summary>
+    private Reaction CurrentReaction => RunContext.ReactionAfterWait(_since, _reaction);
 
     /// <summary>Its place among the others that wait (see <see cref="RunContext.Suspend"/>).</summary>
     internal LinkedListNode<Resumption>? Place { get; set; }
@@ -139,6 +145,10 @@ internal sealed class Resumption
     public void WaitFor(object resource)
     {
         Resource = new ResourceInfo(ObjectIds.Of(resource), Type);
+        if (Type != ResourceType.Timer)
+        {
+            RunContext.OnWait(_reaction, resource);
+        }
         if (Awaiting == null)
         {
             RunContext.Suspend(this);
@@ -241,7 +251,9 @@ internal sealed class Resumption
         }
         else
         {
-            ControlledCarrier.UnsafeStart(RunContext, Run, "async-continuation").Polls = _polls;
+            var carrier = ControlledCarrier.UnsafeStart(RunContext, Run, "async-continuation");
+            carrier.Polls = _polls;
+            carrier.Reaction = CurrentReaction;
         }
     }
 
@@ -331,7 +343,9 @@ internal sealed class Resumption
             return;
         }
         var wasTimerWork = thread.IsTimerWork;
+        var reaction = thread.Reaction;
         thread.IsTimerWork = IsTimerWork;
+        thread.Reaction = CurrentReaction;
         thread.ResumptionDepth++;
         try
         {
@@ -348,6 +362,7 @@ internal sealed class Resumption
         {
             thread.ResumptionDepth--;
             thread.IsTimerWork = wasTimerWork;
+            thread.Reaction = reaction;
             IsOver = true;
         }
     }

@@ -65,6 +65,24 @@ internal readonly record struct InterruptibleWait(long BlockedUntil, long Unsure
 }
 
 /// <summary>
+/// Something that code does because time has passed. In reality, it hardly takes any time. So the <see cref="Clock"/>
+/// stands still until the code waits for a time again, if possible.
+/// </summary>
+/// <param name="Since">In which step time has passed.</param>
+/// <param name="StepsLeft">If this is 0, the code does something else.</param>
+internal readonly record struct Reaction(int Since, int StepsLeft)
+{
+    public bool IsOver => StepsLeft == 0;
+
+    /// <summary>What is left of it if the code makes a step.</summary>
+    public Reaction AfterStep() => IsOver ? this : this with { StepsLeft = StepsLeft - 1 };
+
+    /// <summary>What code does that has two reasons for it.</summary>
+    public Reaction Or(Reaction other) =>
+        other.IsOver || (!IsOver && (Since, StepsLeft).CompareTo((other.Since, other.StepsLeft)) >= 0) ? this : other;
+}
+
+/// <summary>
 /// For as long as a thread waits for something, and gives up at the deadline. That can take several scheduling points
 /// at which the thread is not blocked, but the <see cref="Clock"/> has to know about the deadline all the time.
 /// </summary>

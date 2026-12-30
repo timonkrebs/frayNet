@@ -466,6 +466,7 @@ public static class ControlledTask
         });
         if (milliseconds != Timeout.Infinite)
         {
+            use.IsDelay = true;
             timer = ControlledCarrier.StartAt(runContext, runContext.DeadlineFor(milliseconds), () =>
             {
                 cancellation.Unregister();
@@ -479,17 +480,22 @@ public static class ControlledTask
             {
                 PrepareCompletion(runContext, completion.Task);
                 completion.TrySetResult();
-            }, "delay", () => use.IsOneOfSeveral ? DeadlineKind.Timeout : DeadlineKind.Pause);
+            }, "delay", () => use.IsOneOfSeveral ? WaitKind.Timeout : WaitKind.Pause);
         }
         return completion.Task;
     }
 
     private sealed class Use
     {
+        public bool IsDelay { get; set; }
+
         public bool IsOneOfSeveral { get; set; }
     }
 
     private static Use UseOf(RunContext runContext, Task task) => runContext.StateOf(task, () => new Use());
+
+    /// <summary>Whether the task completes at a certain time.</summary>
+    internal static bool IsDelay(RunContext runContext, Task task) => UseOf(runContext, task).IsDelay;
 
     /// <summary>
     /// The test only waits for the first one of these tasks. That makes a timeout of <see cref="Task.Delay(int)"/>, although

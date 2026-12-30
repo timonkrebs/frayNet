@@ -285,7 +285,7 @@ public static class ControlledCancellationTokenSource
             state.TimerHasElapsed = true;
             return !IsDisposed(source);
         }, () => CancelUnlessDisposed(source), "cancellation-timer",
-            () => state.LooksInVain >= LooksOfLoops ? DeadlineKind.EndOfLoops : DeadlineKind.Timeout);
+            () => state.LooksInVain >= LooksOfLoops ? WaitKind.EndOfLoops : WaitKind.Timeout);
     }
 
     private static void StopTimer(RunContext runContext, CancellationTokenSource source)
