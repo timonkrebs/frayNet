@@ -88,10 +88,9 @@ internal sealed class UncontrolledApiScanner
     /// <summary>Members that work but give other threads no turn; "*" stands for all others.</summary>
     private static readonly Dictionary<string, string> NoSchedulingPoint = new()
     {
-        [Threading + "Thread"] = "VolatileRead VolatileWrite SpinWait",
+        [Threading + "Thread"] = "VolatileRead VolatileWrite",
         [Threading + "Interlocked"] = "*",
         [Threading + "Volatile"] = "*",
-        [Threading + "SpinWait"] = "*",
         // Only what a delegate refers to: it cannot be redirected, because the struct is boxed then.
         [Threading + "CancellationToken"] =
             "IsCancellationRequested ThrowIfCancellationRequested Register UnsafeRegister",

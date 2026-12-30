@@ -40,10 +40,19 @@ public sealed class ThreadContext
         get => _state;
         set
         {
-            if (_state != FrayThreadState.Completed)
+            if (_state == FrayThreadState.Completed)
             {
-                _state = value;
+                return;
             }
+            if (value == FrayThreadState.Runnable && _state != value)
+            {
+                WaitsForTurnSince = RunContext.Decisions;
+            }
+            if (value == FrayThreadState.Blocked && _state != value)
+            {
+                BlockedSince = RunContext.Step;
+            }
+            _state = value;
         }
     }
 
@@ -67,8 +76,20 @@ public sealed class ThreadContext
     /// <summary>When the thread was woken. By the time it continues, the <see cref="Clock"/> has got there.</summary>
     internal long WakesAt { get; set; }
 
-    /// <summary>Whether the thread has looked for something in vain since the last time the <see cref="Clock"/> moved.</summary>
-    internal bool HasPolled { get; set; }
+    /// <summary>What the current code of the thread has looked for in vain.</summary>
+    internal Polls Polls { get; set; } = new();
+
+    /// <summary>Since which decision of Fray the thread could run (see <see cref="Fairness"/>).</summary>
+    internal int WaitsForTurnSince { get; private set; }
+
+    /// <summary>In which step the thread was blocked (see <see cref="Clock"/>).</summary>
+    internal int BlockedSince { get; private set; }
+
+    /// <summary>What the rewriter knows about the place where the thread is about to look at a clock.</summary>
+    internal TimedLoop Loop { get; set; }
+
+    /// <summary>What the thread has seen on the clock (see <see cref="ShownTime"/>).</summary>
+    internal long LatestLook { get; set; } = -1;
 
     /// <summary>In how many nested static constructors the thread is (see <see cref="StaticConstructorHooks"/>).</summary>
     internal int StaticConstructorDepth { get; set; }

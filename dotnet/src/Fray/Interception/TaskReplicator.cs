@@ -88,7 +88,7 @@ internal sealed class TaskReplicator
         else if (_threads < _maxThreads && _runningThreads < MaxInjectedThreads)
         {
             _injection = ControlledCarrier.StartAt(_runContext, _runContext.DeadlineFor(InjectionDelayMs),
-                () => !_isOver, StartNext, "thread-injection");
+                () => !_isOver, StartNext, "thread-injection", () => DeadlineKind.Pause);
         }
         try
         {

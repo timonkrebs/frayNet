@@ -37,6 +37,7 @@ internal sealed class Resumption
     private readonly SynchronizationContext? _context;
     private readonly TaskScheduler? _scheduler;
     private readonly bool _isPartOfTimerWork = FrayRuntime.CurrentThreadContext!.IsTimerWork;
+    private readonly Polls _polls = FrayRuntime.CurrentThreadContext!.Polls.Copy();
     private Task? _awaited;
 
     /// <param name="usesContext">Whether to go on where the current code runs, if that is a special place.</param>
@@ -240,7 +241,7 @@ internal sealed class Resumption
         }
         else
         {
-            ControlledCarrier.UnsafeStart(RunContext, Run, "async-continuation");
+            ControlledCarrier.UnsafeStart(RunContext, Run, "async-continuation").Polls = _polls;
         }
     }
 
@@ -330,7 +331,9 @@ internal sealed class Resumption
             return;
         }
         var wasTimerWork = thread.IsTimerWork;
+        var polls = thread.Polls;
         thread.IsTimerWork = IsTimerWork;
+        thread.Polls = _polls;
         thread.ResumptionDepth++;
         try
         {
@@ -347,6 +350,7 @@ internal sealed class Resumption
         {
             thread.ResumptionDepth--;
             thread.IsTimerWork = wasTimerWork;
+            thread.Polls = polls;
             IsOver = true;
         }
     }

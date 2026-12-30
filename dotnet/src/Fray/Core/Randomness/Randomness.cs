@@ -35,6 +35,12 @@ public sealed class ControlledRandom : IRandomness
     public List<int> Integers { get; init; } = new();
     public List<double> Doubles { get; init; } = new();
 
+    /// <summary>Null in the reports of older versions.</summary>
+    public ClockStart? Start { get; set; }
+
+    /// <summary>After how many steps time passed next to threads that worked. Null in the reports of older versions.</summary>
+    public StepLimits? Limits { get; set; }
+
     /// <summary>
     /// Whether something had already happened that takes real time, whenever that mattered. Nobody
     /// can choose it, but a replay can wait for the same.
@@ -99,6 +105,8 @@ public sealed class ControlledRandom : IRandomness
         Integers = new List<int>(Integers),
         Doubles = new List<double>(Doubles),
         Observations = new List<bool>(Observations),
+        Start = Start,
+        Limits = Limits,
     };
 
     public string ToJson() => JsonSerializer.Serialize(this, JsonOptions);

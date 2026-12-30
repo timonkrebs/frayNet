@@ -1,3 +1,4 @@
+using Fray.Core.Contexts;
 using Fray.Core.Operations;
 using Fray.Core.Randomness;
 using Fray.Interception;
@@ -11,7 +12,11 @@ namespace Fray.Core;
 ///
 /// Threads that check for something in a loop never stop running. If that is all
 /// they do, a millisecond passes with every round, so that a loop which waits for
-/// a timeout ends.
+/// a timeout ends. A loop that itself ends after some time does not have to do as many
+/// rounds as in reality: the longer it runs, the more time passes with each of them.
+///
+/// Others may work until a thread that sleeps tells them to stop. Fray cannot know that, so it
+/// wakes this one if they have not come to an end after many steps (see <see cref="StepLimits"/>).
 /// </summary>
 internal sealed class Clock
 {
@@ -31,23 +36,70 @@ internal sealed class Clock
     /// </summary>
     private static readonly int MaxTicksInVain = Environment.Is64BitProcess ? 1000 : 250;
 
+    /// <summary>
+    /// So many rounds of a loop that only ends after some time are free, so that it does enough of whatever it
+    /// does, no matter how short that time is. The time that then passes with a round grows by 5% each: a loop
+    /// ends after a hundred rounds if it runs for a second, and after two hundred if it runs for a minute.
+    /// </summary>
+    private const int FreeRounds = 20;
+    private const double QuickGrowth = 1.05;
+
+    /// <summary>
+    /// A loop that gives up after some time waits for others, and they need theirs. After so many
+    /// milliseconds it probably waits in vain. The time per round grows by 1% each then.
+    /// </summary>
+    private const int PatientRounds = 1000;
+    private const double SlowGrowth = 1.01;
+
+    /// <summary>
+    /// If an execution looks so often at a clock while no time passes, a loop does that, although the
+    /// rewriter has not found it.
+    /// </summary>
+    private const int MaxLooksInVain = 2000;
+
+    /// <summary>A thread that only waits for time to pass does not wait any longer for others that do not stop working.</summary>
+    private const int RoundsForOthers = 10;
+
+    /// <summary>The most that can pass with a single round.</summary>
+    private const int MaxPollTimeMs = 500;
+
+    /// <summary>A thread that sleeps again and again gives others at least so many steps in between.</summary>
+    private const int MinStepsPerPause = 100;
+
     private readonly IRandomness _randomness;
+    private readonly Fairness _fairness;
+    private readonly Patience _patience;
     private readonly ForeignTasks _foreignTasks;
     private readonly ForeignTimeouts _foreignTimeouts;
     private readonly bool _isReal;
     private readonly List<ModelTimer> _timers = new();
     private long _now;
     private int _ticksInVain;
+    private int _looksInVain;
+    private int _step;
+    private int _latestPass;
+    private int _latestWait;
+    private int _period = 1;
     private int _round;
+    private readonly StepLimits _limitsAtStart;
+    private StepLimits _limits;
 
-    public Clock(FrayConfiguration config, IRandomness randomness, ForeignTasks foreignTasks,
-        ForeignTimeouts foreignTimeouts)
+    public Clock(FrayConfiguration config, IRandomness randomness, Fairness fairness, Patience patience,
+        ForeignTasks foreignTasks, ForeignTimeouts foreignTimeouts)
     {
         _randomness = randomness;
+        _fairness = fairness;
+        _patience = patience;
         _foreignTasks = foreignTasks;
         _foreignTimeouts = foreignTimeouts;
         _isReal = !config.IgnoreTimedBlock && !config.VirtualClock;
         ToleranceMs = config.IgnoreTimedBlock ? DefaultToleranceMs : 0;
+        var recording = randomness as ControlledRandom;
+        _limits = _limitsAtStart = recording?.Limits ?? patience.Steps;
+        if (recording != null)
+        {
+            recording.Limits = _limits;
+        }
     }
 
     /// <summary>Deadlines that are no further apart than this can be reached in any order.</summary>
@@ -55,6 +107,9 @@ internal sealed class Clock
 
     /// <summary>In milliseconds.</summary>
     public long Now => _isReal ? Environment.TickCount64 : _now;
+
+    /// <summary>Whether it is not up to Fray how fast time passes.</summary>
+    public bool IsReal => _isReal;
 
     public int TimerCount => _timers.Count;
 
@@ -68,9 +123,11 @@ internal sealed class Clock
 
     /// <summary>Calls <paramref name="elapsed"/> at the deadline, if any thread still waits for something then.</summary>
     /// <param name="isTick">Whether it belongs to a timer that can start itself again.</param>
-    public ModelTimer StartTimer(long deadline, Action elapsed, bool isTick = false)
+    /// <param name="kind">What the deadline is for by now. By default, everything but a tick is a timeout.</param>
+    public ModelTimer StartTimer(long deadline, Action elapsed, bool isTick = false, Func<DeadlineKind>? kind = null)
     {
-        var timer = new ModelTimer(this, deadline, elapsed, isTick);
+        var timer = new ModelTimer(this, deadline, elapsed, isTick,
+            kind ?? (() => isTick ? DeadlineKind.Pause : DeadlineKind.Timeout), _step);
         _timers.Add(timer);
         return timer;
     }
@@ -85,23 +142,101 @@ internal sealed class Clock
         {
             _foreignTimeouts.Update();
             _now = time;
+            BeginPeriod();
         }
     }
 
+    private void BeginPeriod()
+    {
+        _looksInVain = 0;
+        _latestPass = _step;
+        _period++;
+    }
+
+    /// <summary>A thread looks at a clock of .NET. If it does so in order to wait, time has to pass.</summary>
+    /// <param name="thread">The thread.</param>
+    /// <param name="loop">What the rewriter knows about the place.</param>
+    /// <param name="canWait">Whether others can run before the thread looks again.</param>
+    public void OnLook(ThreadContext thread, TimedLoop loop, bool canWait)
+    {
+        _looksInVain++;
+        var time = loop switch
+        {
+            { Round: 0 } => _looksInVain <= MaxLooksInVain ? 0 : Grow(SlowGrowth, _looksInVain - MaxLooksInVain),
+            { EndsOtherwise: true } => PollTimeOf(loop.Round),
+            _ => loop.Round <= FreeRounds ? 0 : Grow(QuickGrowth, loop.Round - FreeRounds),
+        };
+        if (time > 0 && canWait)
+        {
+            Poll(thread, time, onlyTimeHelps: !loop.EndsOtherwise);
+        }
+        else if (time > 0)
+        {
+            Pass(time);
+        }
+    }
+
+    /// <summary>A thread has looked for something in vain.</summary>
+    /// <param name="thread">The thread.</param>
+    /// <param name="time">How many milliseconds pass if no thread does anything else.</param>
+    /// <param name="onlyTimeHelps">Whether nothing that another thread does can end this.</param>
+    public void Poll(ThreadContext thread, int time = 1, bool onlyTimeHelps = false)
+    {
+        _fairness.OnPoll(thread);
+        if (time > 0)
+        {
+            var polls = PollsOf(thread);
+            polls.Count++;
+            polls.Time = Math.Max(polls.Time, time);
+            polls.OnlyTimeHelps |= onlyTimeHelps;
+        }
+    }
+
+    /// <summary>What it has done since time has passed for the last time: now it has to look again.</summary>
+    private Polls PollsOf(ThreadContext thread)
+    {
+        var polls = thread.Polls;
+        if (polls.Period != _period)
+        {
+            polls.Period = _period;
+            polls.Count = 0;
+            polls.Time = 0;
+            polls.OnlyTimeHelps = false;
+        }
+        return polls;
+    }
+
+    /// <summary>How many milliseconds pass with this round of a loop that gives up after some time.</summary>
+    public static int PollTimeOf(int round) => Grow(SlowGrowth, round - PatientRounds);
+
+    private static int Grow(double rate, int rounds) => (int)Math.Clamp(Math.Pow(rate, rounds), 1, MaxPollTimeMs);
+
     /// <summary>Wakes the threads whose timeouts have elapsed. Time passes if it has to.</summary>
     /// <param name="hasSuspendedCode">Whether there is code that waits without a thread.</param>
-    public void Advance(IReadOnlyList<ThreadContext> threads, bool hasSuspendedCode)
+    /// <param name="step">Counts the scheduling points.</param>
+    public void Advance(IReadOnlyList<ThreadContext> threads, bool hasSuspendedCode, int step)
     {
-        if (AllPoll(threads))
+        _step = step;
+        if (FindPollTime(threads, out var othersWork) is > 0 and var pollTime)
         {
-            if (!_foreignTasks.WaitUntil(Now + 1))
+            // Whoever waits for something at a certain time must not be late because of that.
+            PassUnlessTaskCompletes(Math.Min(pollTime, NextDeadline(threads, after: Now) - Now ?? long.MaxValue));
+            if (!othersWork)
             {
-                MoveTo(_now + 1);
+                _fairness.OnTimePassed();
             }
-            foreach (var thread in threads)
+        }
+        else if (FindOverdue(threads, out var deadlineKind) is > 0 and var timeLeft)
+        {
+            if (_limits.For(deadlineKind) == _limitsAtStart.For(deadlineKind))
             {
-                thread.HasPolled = false;
+                // This is the first time.
+                _patience.LoseSteps(deadlineKind);
             }
+            _limits = _limits.Halve(deadlineKind, MinStepsPerPause);
+            _latestWait = step;
+            PassUnlessTaskCompletes(timeLeft);
+            _fairness.OnTimePassed();
         }
         Elapse(threads, Now);
         while (HasToWait(threads, hasSuspendedCode))
@@ -113,6 +248,9 @@ internal sealed class Clock
                 return;
             }
             _now = Math.Max(_now, next);
+            _latestWait = step;
+            BeginPeriod();
+            _fairness.OnTimePassed();
             // The real clock is coarse and may lag behind the sleep.
             while (_isReal && Now < next)
             {
@@ -122,21 +260,94 @@ internal sealed class Clock
         }
     }
 
-    private static bool AllPoll(IReadOnlyList<ThreadContext> threads)
+    private void PassUnlessTaskCompletes(long time)
     {
-        var anyPolls = false;
+        if (_foreignTasks.WaitUntil(Now + time))
+        {
+            BeginPeriod();
+        }
+        else
+        {
+            Pass(time);
+        }
+    }
+
+    /// <summary>Time passes although threads can run.</summary>
+    private void Pass(long time)
+    {
+        var looks = _looksInVain;
+        MoveTo(_now + time);
+        // Otherwise, a loop would have to begin anew with that.
+        _looksInVain = looks > MaxLooksInVain ? looks : 0;
+    }
+
+    /// <summary>How much time passes now because threads wait for that, although they can run.</summary>
+    /// <param name="threads">All threads.</param>
+    /// <param name="othersWork">Whether at least one of them does more than wait.</param>
+    private long FindPollTime(IReadOnlyList<ThreadContext> threads, out bool othersWork)
+    {
+        othersWork = false;
+        var isUrgent = false;
+        long time = 0;
         foreach (var thread in threads)
         {
             if (thread.State == FrayThreadState.Runnable)
             {
-                if (!thread.HasPolled)
-                {
-                    return false;
-                }
-                anyPolls = true;
+                var polls = PollsOf(thread);
+                othersWork |= polls.Count == 0;
+                isUrgent |= polls.OnlyTimeHelps && polls.Count >= RoundsForOthers;
+                time = Math.Max(time, polls.Time);
             }
         }
-        return anyPolls;
+        // They may do so forever. Otherwise, they need a millisecond for every step at the most.
+        return !othersWork ? time : isUrgent ? Math.Min(time, _step - _latestPass) : 0;
+    }
+
+    /// <summary>
+    /// How much time is left until the next deadline if threads have worked for too long while something has waited for that.
+    /// Null otherwise, and if a timeout elapses before: it may be for what they are still working on.
+    /// </summary>
+    /// <param name="threads">All threads.</param>
+    /// <param name="overdue">What has waited for too long.</param>
+    private long? FindOverdue(IReadOnlyList<ThreadContext> threads, out DeadlineKind overdue)
+    {
+        overdue = DeadlineKind.Timeout;
+        var steps = _step - _latestWait;
+        if (steps <= _limits.Pause && steps <= _limits.EndOfLoops)
+        {
+            return null;
+        }
+        var next = long.MaxValue;
+        var timeout = long.MaxValue;
+        var latest = DeadlineKind.Timeout;
+        foreach (var thread in threads)
+        {
+            if (thread is { State: FrayThreadState.Blocked, PendingOperation: BlockedOperation { IsTimed: true } operation })
+            {
+                Add(operation.BlockedUntil, thread.BlockedSince,
+                    operation.ResourceInfo.Type == ResourceType.Sleep ? DeadlineKind.Pause : DeadlineKind.Timeout);
+            }
+        }
+        foreach (var timer in _timers)
+        {
+            Add(timer.Deadline, timer.Since, timer.Kind());
+        }
+        overdue = latest;
+        return latest != DeadlineKind.Timeout && next <= timeout ? next - Now : null;
+
+        void Add(long deadline, int since, DeadlineKind kind)
+        {
+            if (kind == DeadlineKind.Timeout)
+            {
+                timeout = Math.Min(timeout, deadline);
+                return;
+            }
+            next = Math.Min(next, deadline);
+            if (_step - Math.Max(since, _latestWait) > _limits.For(kind))
+            {
+                latest = kind;
+            }
+        }
     }
 
     /// <summary>Whether no thread can run, although not everything has come to an end.</summary>
@@ -155,19 +366,20 @@ internal sealed class Clock
     }
 
     /// <summary>Null if there is none.</summary>
-    private long? NextDeadline(IReadOnlyList<ThreadContext> threads)
+    private long? NextDeadline(IReadOnlyList<ThreadContext> threads, long after = long.MinValue)
     {
         long? next = null;
         foreach (var thread in threads)
         {
-            if (thread is { State: FrayThreadState.Blocked, PendingOperation: BlockedOperation { IsTimed: true } operation })
+            if (thread is { State: FrayThreadState.Blocked, PendingOperation: BlockedOperation { IsTimed: true } operation } &&
+                operation.BlockedUntil > after)
             {
                 next = Math.Min(next ?? long.MaxValue, operation.BlockedUntil);
             }
         }
         foreach (var timer in _timers)
         {
-            if (!timer.IsTick || !IgnoresTicks)
+            if (timer.Deadline > after && (!timer.IsTick || !IgnoresTicks))
             {
                 next = Math.Min(next ?? long.MaxValue, timer.Deadline);
             }
@@ -216,17 +428,27 @@ internal sealed class Clock
     }
 }
 
+/// <summary>
+/// A loop that ends as soon as a clock shows that it is late enough, as in
+/// <c>while (stopwatch.Elapsed &lt; duration)</c>.
+/// </summary>
+/// <param name="Round">How often it has got to the clock since it began. For any other place, this is 0.</param>
+/// <param name="EndsOtherwise">Whether it can also end earlier.</param>
+internal readonly record struct TimedLoop(int Round, bool EndsOtherwise);
+
 /// <summary>Something that happens at a certain time without a thread that waits for it.</summary>
 internal sealed class ModelTimer
 {
     private readonly Clock _clock;
 
-    public ModelTimer(Clock clock, long deadline, Action elapsed, bool isTick)
+    public ModelTimer(Clock clock, long deadline, Action elapsed, bool isTick, Func<DeadlineKind> kind, int since)
     {
         _clock = clock;
         Deadline = deadline;
         Elapsed = elapsed;
         IsTick = isTick;
+        Kind = kind;
+        Since = since;
     }
 
     public long Deadline { get; }
@@ -234,6 +456,11 @@ internal sealed class ModelTimer
     public Action Elapsed { get; }
 
     public bool IsTick { get; }
+
+    public Func<DeadlineKind> Kind { get; }
+
+    /// <summary>In which step it was started.</summary>
+    public int Since { get; }
 
     /// <summary>When the clock has last looked at it.</summary>
     public int Round { get; set; }

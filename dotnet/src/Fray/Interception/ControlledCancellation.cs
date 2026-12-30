@@ -13,10 +13,14 @@ namespace Fray.Interception;
 [Replaces(typeof(CancellationTokenSource))]
 public static class ControlledCancellationTokenSource
 {
+    /// <summary>If somebody has looked so often in vain whether a source is canceled, loops probably run until then.</summary>
+    private const int LooksOfLoops = 10;
+
     private sealed class State
     {
         public ModelTimer? Timer;
         public bool TimerHasElapsed;
+        public int LooksInVain;
     }
 
     /// <summary>
@@ -32,6 +36,15 @@ public static class ControlledCancellationTokenSource
                 .Select(token => CancellationCallbacks.Register(token, CancelToo)).ToArray();
 
         private void CancelToo() => CancelUnlessDisposed(this);
+
+        /// <summary>Whoever looks at this one also wants to know about the others.</summary>
+        public void OnLookInVain(RunContext runContext)
+        {
+            foreach (var link in _links)
+            {
+                (CancellationCallbacks.SourceOf(link.Token) as CancellationTokenSource)?.OnLookInVain(runContext);
+            }
+        }
 
         protected override void Dispose(bool disposing)
         {
@@ -110,9 +123,18 @@ public static class ControlledCancellationTokenSource
         {
             runContext.ForeignTimeouts.LookAt(source);
             runContext.BeforeObjectOperation(source, MemoryOpType.MemoryRead);
-            runContext.Polled(source.IsCancellationRequested);
+            if (!runContext.Polled(source.IsCancellationRequested))
+            {
+                source.OnLookInVain(runContext);
+            }
         }
         return source.IsCancellationRequested;
+    }
+
+    internal static void OnLookInVain(this CancellationTokenSource source, RunContext runContext)
+    {
+        GetState(runContext, source).LooksInVain++;
+        (source as LinkedSource)?.OnLookInVain(runContext);
     }
 
     public static void Cancel(CancellationTokenSource source) => Cancel(source, throwOnFirstException: false);
@@ -262,7 +284,8 @@ public static class ControlledCancellationTokenSource
         {
             state.TimerHasElapsed = true;
             return !IsDisposed(source);
-        }, () => CancelUnlessDisposed(source), "cancellation-timer");
+        }, () => CancelUnlessDisposed(source), "cancellation-timer",
+            () => state.LooksInVain >= LooksOfLoops ? DeadlineKind.EndOfLoops : DeadlineKind.Timeout);
     }
 
     private static void StopTimer(RunContext runContext, CancellationTokenSource source)
@@ -297,8 +320,12 @@ public static class ControlledCancellationToken
         if (!token.IsCancellationRequested && FrayRuntime.ControlledContext() is { } runContext)
         {
             runContext.ForeignTimeouts.LookAt(token);
-            runContext.BeforeObjectOperation(CancellationCallbacks.SourceOf(token), MemoryOpType.MemoryRead);
-            runContext.Polled(token.IsCancellationRequested);
+            var source = CancellationCallbacks.SourceOf(token);
+            runContext.BeforeObjectOperation(source, MemoryOpType.MemoryRead);
+            if (!runContext.Polled(token.IsCancellationRequested))
+            {
+                (source as CancellationTokenSource)?.OnLookInVain(runContext);
+            }
         }
         return token.IsCancellationRequested;
     }

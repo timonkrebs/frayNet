@@ -78,7 +78,7 @@ public class ClockTests : IClassFixture<RewrittenAssemblyFixture>
     [Fact]
     public void ALoopWithATimeoutAheadIsNotAFinding()
     {
-        var result = FrayTestRunner.Run(Target("SpinsUntilADelayIsOver"), new FrayConfiguration
+        var result = FrayTestRunner.Run(Target("SpinsUntilATimeoutElapses"), new FrayConfiguration
         {
             Iterations = 3,
             Seed = 42,

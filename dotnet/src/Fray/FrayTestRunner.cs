@@ -167,7 +167,7 @@ public static class FrayTestRunner
         var abortedIterations = 0;
         // Shared by all iterations, because a thread may take a while to start.
         var uncontrolled = new UncontrolledCode(config.AllowUncontrolledThreads);
-        var patience = new Patience();
+        var patience = new Patience(config);
 
         for (var iteration = 0; iteration < iterations; iteration++)
         {

@@ -186,6 +186,7 @@ public static class AssemblyRewriter
         var redirected = 0;
         var instrumented = 0;
         MethodGroups.Unfold(module);
+        var timedLoops = new TimedLoops(module);
         foreach (var type in module.GetTypes())
         {
             foreach (var method in type.Methods)
@@ -194,7 +195,7 @@ public static class AssemblyRewriter
                 {
                     continue;
                 }
-                ProcessMethod(method, module, redirections, instrumentMemory, ref redirected, ref instrumented);
+                ProcessMethod(method, module, redirections, timedLoops, instrumentMemory, ref redirected, ref instrumented);
                 if (method.IsConstructor && method.IsStatic)
                 {
                     Guard(method, typeof(StaticConstructorHooks), module, redirections);
@@ -258,7 +259,7 @@ public static class AssemblyRewriter
     }
 
     private static void ProcessMethod(MethodDefinition method, ModuleDefinition module, Redirections redirections,
-        bool instrumentMemory, ref int redirected, ref int instrumented)
+        TimedLoops timedLoops, bool instrumentMemory, ref int redirected, ref int instrumented)
     {
         var body = method.Body;
         body.SimplifyMacros();
@@ -339,6 +340,7 @@ public static class AssemblyRewriter
             instrumented += InstrumentAccesses(new InstrumentedMethod(method, redirections), body, instrumentMemory);
         }
         AnnounceNewRandom(body, module, redirections);
+        timedLoops.Instrument(method, redirections);
 
         body.OptimizeMacros();
     }

@@ -451,6 +451,7 @@ public static class ControlledTask
         var completion = new TaskCompletionSource();
         Track(completion.Task);
         ModelTimer? timer = null;
+        var use = UseOf(runContext, completion.Task);
         var cancellation = CancellationCallbacks.React(runContext, cancellationToken, () =>
         {
             BeforeCompletion(completion.Task);
@@ -478,9 +479,28 @@ public static class ControlledTask
             {
                 PrepareCompletion(runContext, completion.Task);
                 completion.TrySetResult();
-            }, "delay");
+            }, "delay", () => use.IsOneOfSeveral ? DeadlineKind.Timeout : DeadlineKind.Pause);
         }
         return completion.Task;
+    }
+
+    private sealed class Use
+    {
+        public bool IsOneOfSeveral { get; set; }
+    }
+
+    private static Use UseOf(RunContext runContext, Task task) => runContext.StateOf(task, () => new Use());
+
+    /// <summary>
+    /// The test only waits for the first one of these tasks. That makes a timeout of <see cref="Task.Delay(int)"/>, although
+    /// it is a pause otherwise.
+    /// </summary>
+    internal static void OnAnyOf(RunContext runContext, IReadOnlyCollection<Task> tasks)
+    {
+        foreach (var task in tasks)
+        {
+            UseOf(runContext, task).IsOneOfSeveral |= tasks.Count > 1;
+        }
     }
 
     // -----------------------------------------------------------------

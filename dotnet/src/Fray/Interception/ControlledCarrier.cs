@@ -42,8 +42,9 @@ internal static class ControlledCarrier
     /// internally, it does not inherit any <see cref="AsyncLocal{T}"/>.
     /// </summary>
     /// <param name="elapsed">Called at the deadline. The thread is only necessary if it returns true.</param>
+    /// <param name="kind">What the deadline is for by now. By default, it is a timeout.</param>
     internal static ModelTimer StartAt(RunContext runContext, long deadline, Func<bool> elapsed, Action body,
-        string name)
+        string name, Func<DeadlineKind>? kind = null)
     {
         var start = StartLater(runContext, body, name);
         return runContext.StartTimer(deadline, () =>
@@ -52,7 +53,7 @@ internal static class ControlledCarrier
             {
                 start();
             }
-        });
+        }, kind: kind);
     }
 
     /// <summary>

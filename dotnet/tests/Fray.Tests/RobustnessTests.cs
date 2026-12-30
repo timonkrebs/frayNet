@@ -115,13 +115,13 @@ public class RobustnessTests
     [Fact]
     public void LoopThatWaitsForATimeoutIsNotReportedAsLivelock()
     {
-        // In reality the loop ends as soon as the other thread wakes up.
+        // In reality the loop ends as soon as the other thread gives up.
         var result = FrayTestRunner.Run(() =>
         {
             var done = new FrayShared<bool>(false);
             FrayThread.StartNew(() =>
             {
-                FrayThread.Sleep(1);
+                new FrayCountdownEvent(1).Wait(1);
                 done.Value = true;
             });
             while (!done.Value)

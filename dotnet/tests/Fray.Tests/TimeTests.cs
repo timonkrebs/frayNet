@@ -1,0 +1,209 @@
+using System.Diagnostics;
+using Fray.Core;
+using Xunit;
+
+namespace Fray.Tests;
+
+/// <summary>What the clocks of .NET show to a test, and when loops end that look at them.</summary>
+public class TimeTests : IClassFixture<RewrittenAssemblyFixture>
+{
+    private static readonly SchedulerKind[] Schedulers = Enum.GetValues<SchedulerKind>();
+
+    private readonly RewrittenAssemblyFixture _fixture;
+
+    public TimeTests(RewrittenAssemblyFixture fixture) => _fixture = fixture;
+
+    private TDelegate Target<TDelegate>(string method) where TDelegate : Delegate =>
+        _fixture.Assembly.GetType("Fray.TargetCode.TimeTargets")!.GetMethod(method)!.CreateDelegate<TDelegate>();
+
+    private static FrayResult Explore(Action target, SchedulerKind scheduler = SchedulerKind.Random, int iterations = 100) =>
+        FrayTestRunner.Run(target, new FrayConfiguration { Iterations = iterations, Seed = 42, Scheduler = scheduler });
+
+    private static void AssertPasses(FrayResult result, SchedulerKind scheduler)
+    {
+        Assert.True(result.BugFound == null, $"{scheduler}: {result.ErrorReport}");
+        Assert.True(result.AbortedIterations == 0, $"{scheduler}: {result.AbortedIterations} executions were cut off.");
+    }
+
+    public static TheoryData<string> Clocks => new()
+    {
+        "DateTimeUtcNow", "DateTimeNow", "DateTimeOffsetUtcNow", "DateTimeOffsetNow", "TickCount", "TickCount64",
+        "Timestamp", "Timestamps", "Elapsed", "ElapsedMilliseconds", "ElapsedTicks", "ElapsedWithoutPauses",
+        "SystemUtcNow", "SystemLocalNow", "SystemTimestamp", "SystemTimestamps", "DerivedProvider",
+        "ThroughADelegate", "OnAnotherThread", "InAnAsyncMethod",
+    };
+
+    [Theory]
+    [MemberData(nameof(Clocks))]
+    [InlineData("SinceAnEarlierIteration")]
+    public void ASleepTakesAsLongAsItShould(string clock)
+    {
+        var measure = Target<Func<Action, TimeSpan>>(clock);
+        foreach (var (ignoresOrder, scheduler) in new[]
+                 { (true, SchedulerKind.Random), (true, SchedulerKind.Pct), (false, SchedulerKind.Random) })
+        {
+            var result = FrayTestRunner.Run(
+                // Work takes no time, but every look at a clock takes a moment.
+                () => Assert.InRange(measure(() => FrayThread.Sleep(300)).TotalMilliseconds, 300, 301),
+                new FrayConfiguration
+                {
+                    Iterations = 50,
+                    Seed = 42,
+                    Scheduler = scheduler,
+                    IgnoreTimedBlock = ignoresOrder,
+                    VirtualClock = !ignoresOrder,
+                });
+            AssertPasses(result, scheduler);
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(Clocks))]
+    public void WithoutFrayTheClocksAreReal(string clock)
+    {
+        var measure = Target<Func<Action, TimeSpan>>(clock);
+        // Some of them only move every 16 milliseconds.
+        WithoutFray.Run(() => Assert.True(measure(() => Thread.Sleep(50)).TotalMilliseconds > 30));
+
+        // The same goes for a test that wants to wait.
+        var result = FrayTestRunner.Run(() =>
+        {
+            var start = Stopwatch.GetTimestamp();
+            Assert.True(measure(() => FrayThread.Sleep(50)).TotalMilliseconds > 30);
+            Assert.True(Stopwatch.GetElapsedTime(start).TotalMilliseconds > 30);
+        }, new FrayConfiguration { Iterations = 2, Seed = 42, IgnoreTimedBlock = false });
+        AssertPasses(result, SchedulerKind.Random);
+    }
+
+    [Theory]
+    [InlineData("TheClocksAgree")]
+    [InlineData("StopwatchesKnowTheirState")]
+    [InlineData("TimeNeverGoesBackwards")]
+    [InlineData("ALibraryHasTheSameTime")]
+    [InlineData("TimersKnowWhenTheyHaveElapsed")]
+#if NET9_0_OR_GREATER
+    [InlineData("GuidsGrowWithTheTime")]
+#endif
+    [InlineData("CachesForgetAfterSomeTime")]
+    [InlineData("AWaitWithADeadlineLastsLongEnough")]
+    [InlineData("AWaitWithADeadlineEnds")]
+    [InlineData("StaticConstructorsLookAtTheClock")]
+    public void BehavesLikeInDotNet(string method)
+    {
+        var target = Target<Action>(method);
+        foreach (var scheduler in Schedulers)
+        {
+            AssertPasses(Explore(target, scheduler), scheduler);
+        }
+
+        WithoutFray.Run(target);
+    }
+
+    [Theory]
+    [InlineData("WorksForASecond")]
+    [InlineData("TwoThreadsWorkForASecond")]
+    [InlineData("WorksAsynchronouslyForASecond")]
+    [InlineData("WorksNextToOneThatDoesNotStop")]
+    [InlineData("WorksUntilAMethodSaysThatItIsOver")]
+    [InlineData("WaitsForShortMoments")]
+    [InlineData("DoesNotGiveUpTooEarly")]
+    [InlineData("GivesUpInTheEnd")]
+    public void LoopsEndAfterSomeTime(string method)
+    {
+        var target = Target<Action>(method);
+        foreach (var scheduler in Schedulers)
+        {
+            AssertPasses(Explore(target, scheduler), scheduler);
+        }
+
+        WithoutFray.Run(target);
+    }
+
+    [Fact]
+    public void ALongLoopDoesNotTakeMoreRounds()
+    {
+        var target = Target<Action>("WorksForAMinute");
+        foreach (var scheduler in Schedulers)
+        {
+            AssertPasses(Explore(target, scheduler), scheduler);
+        }
+    }
+
+    [Theory]
+    [InlineData("UsesTheTimeAsAUniqueNumber", "Both have the same number.")]
+    [InlineData("LogsWithoutOrder", "The second entry is older.")]
+    public void FindsRaces(string method, string message)
+    {
+        foreach (var scheduler in new[] { SchedulerKind.Random, SchedulerKind.Pct, SchedulerKind.Pos })
+        {
+            Assert.Contains(message, Explore(Target<Action>(method), scheduler, iterations: 1_000).BugFound?.Message);
+        }
+    }
+
+    [Fact]
+    public void AReplayHappensAtTheSameTime()
+    {
+        var target = Target<Action>("FailsAtACertainTime");
+        var directory = Directory.CreateTempSubdirectory("fray-time-");
+        try
+        {
+            foreach (var scheduler in Schedulers)
+            {
+                var failure = FrayTestRunner.Run(target, new FrayConfiguration
+                {
+                    Seed = 42,
+                    Scheduler = scheduler,
+                    ReportDirectory = Path.Combine(directory.FullName, scheduler.ToString()),
+                });
+                Assert.NotNull(failure.ReportPath);
+                for (var i = 0; i < 2; i++)
+                {
+                    var replay = FrayTestRunner.Run(target, FrayConfiguration.Replay(failure.ReportPath));
+                    Assert.Null(replay.ReplayDivergence);
+                    Assert.Equal(failure.BugFound!.Message, replay.BugFound?.Message);
+                }
+            }
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void TimePassesFromOneIterationToTheNext()
+    {
+        var look = Target<Func<DateTime>>("LooksAtTheClock");
+        var latest = DateTime.UtcNow;
+        var result = Explore(() =>
+        {
+            var start = look();
+            Assert.True(start > latest);
+            FrayThread.Sleep(1_000);
+            latest = look();
+            Assert.InRange((latest - start).TotalMilliseconds, 1_000, 1_001);
+        });
+
+        AssertPasses(result, SchedulerKind.Random);
+    }
+
+    [Fact]
+    public void OtherThreadsSeeTheRealTime()
+    {
+        var look = Target<Func<DateTime>>("LooksAtTheClock");
+        var result = FrayTestRunner.Run(() =>
+        {
+            FrayThread.Sleep(3_600_000);
+            var others = DateTime.MinValue;
+            // This assembly is not rewritten.
+            var thread = new Thread(() => others = look());
+            thread.Start();
+            thread.Join();
+            Assert.InRange(others, DateTime.UtcNow.AddMinutes(-1), DateTime.UtcNow);
+            Assert.True(look() > others.AddMinutes(59));
+        }, new FrayConfiguration { Iterations = 3, AllowUncontrolledThreads = true });
+
+        AssertPasses(result, SchedulerKind.Random);
+        Assert.InRange(look(), DateTime.UtcNow.AddMinutes(-1), DateTime.UtcNow);
+    }
+}

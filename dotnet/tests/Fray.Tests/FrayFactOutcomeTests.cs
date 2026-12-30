@@ -66,13 +66,16 @@ public class FrayFactOutcomeTests
     }
 
     [Theory]
-    [InlineData(nameof(FrayFactTargets.StarvedSpinWait))]
+    [InlineData(nameof(FrayFactTargets.SpinWaitWithoutAnyExploration))]
     [InlineData(nameof(FrayFactTargets.SpinWaitForASleepingThread))]
-    public async Task TestThatNeverGetsToItsEndFails(string target)
+    public async Task SpinWaitEnds(string target) => await Passes(target);
+
+    [Fact]
+    public async Task TestThatNeverGetsToItsEndFails()
     {
-        // These programs are correct, so no bug may be claimed. But whatever
+        // The program is correct, so no bug may be claimed. But whatever
         // comes after the loop was never executed.
-        var failure = await Fails(target);
+        var failure = await Fails(nameof(FrayFactTargets.SpinWaitForATimeout));
 
         Assert.Equal(typeof(InvalidOperationException).FullName, failure.ExceptionTypes[0]);
         Assert.Contains("None of the 3 iterations", failure.Messages[0]);
@@ -81,9 +84,9 @@ public class FrayFactOutcomeTests
     [Fact]
     public async Task SingleCutOffIterationsAreOnlyMentioned()
     {
-        var passed = await Passes(nameof(FrayFactTargets.SometimesStarvedSpinWait));
+        var passed = await Passes(nameof(FrayFactTargets.SpinWaitForATimeoutInSomeIterations));
 
-        Assert.Contains("1 of 20 iterations", passed.Output);
+        Assert.Matches(@"cut off \d+ of 20 iterations", passed.Output);
     }
 
     [Fact]
@@ -318,15 +321,26 @@ internal class FrayFactTargets
     }
 
     [FrayFact(Iterations = 3, MaxScheduledSteps = StepLimit, Scheduler = SchedulerKind.Fifo)]
-    public void StarvedSpinWait() => SpinUntilSetByAnotherThread(FrayThread.Yield);
-
-    // This seed starves the other thread in the first iteration only.
-    [FrayFact(Iterations = 20, Seed = 3, MaxScheduledSteps = StepLimit, Scheduler = SchedulerKind.Pct)]
-    public void SometimesStarvedSpinWait() => SpinUntilSetByAnotherThread(FrayThread.Yield);
+    public void SpinWaitWithoutAnyExploration() => SpinUntilSetByAnotherThread(FrayThread.Yield);
 
     [FrayFact(Iterations = 3, MaxScheduledSteps = StepLimit)]
     public void SpinWaitForASleepingThread() =>
         SpinUntilSetByAnotherThread(spin: () => { }, prepare: () => FrayThread.Sleep(1));
+
+    [FrayFact(Iterations = 3, MaxScheduledSteps = StepLimit)]
+    public void SpinWaitForATimeout() =>
+        SpinUntilSetByAnotherThread(spin: () => { }, prepare: () => new FrayCountdownEvent(1).Wait(1));
+
+    [FrayFact(Iterations = 20, Seed = 1, MaxScheduledSteps = StepLimit)]
+    public void SpinWaitForATimeoutInSomeIterations()
+    {
+        var isFast = new FrayShared<bool>(false);
+        FrayThread.StartNew(() => isFast.Value = true);
+        if (!isFast.Value)
+        {
+            SpinWaitForATimeout();
+        }
+    }
 
     [FrayFact(Iterations = 1)]
     public void PlainThread()

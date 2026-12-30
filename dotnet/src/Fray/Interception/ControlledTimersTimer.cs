@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using Fray.Core;
+using ElapsedEventArgs = System.Timers.ElapsedEventArgs;
 using ElapsedEventHandler = System.Timers.ElapsedEventHandler;
 using EventTimer = System.Timers.Timer;
 
@@ -207,9 +208,49 @@ public static class ControlledTimersTimer
         var source = TimerOf(timer);
         if (source != null)
         {
-            ControlledTimer.Register(source, CallbackOf(timer), CookieOf(timer), MemoryOpType.MemoryWrite);
+            ControlledTimer.Register(source, state => Tick(timer, state), CookieOf(timer), MemoryOpType.MemoryWrite);
         }
         return source;
+    }
+
+    /// <summary>
+    /// Lets .NET raise the event. It looks at the real clock for <see cref="ElapsedEventArgs.SignalTime"/>, so
+    /// the first one that gets to know the event corrects that.
+    /// </summary>
+    private static void Tick(EventTimer timer, object? state)
+    {
+        ref var handler = ref HandlerOf(timer);
+        if (ModelClock.Peek() is not { } moment || handler is not { } original)
+        {
+            CallbackOf(timer)(state);
+            return;
+        }
+        var signalTime = moment.UtcNow.ToLocalTime();
+        ElapsedEventHandler corrected = null!;
+        corrected = (ElapsedEventHandler)Delegate.Combine(new ElapsedEventHandler((_, args) =>
+        {
+            SignalTimeOf(args) = signalTime;
+            Restore();
+        }), original);
+        handler = corrected;
+        try
+        {
+            CallbackOf(timer)(state);
+        }
+        finally
+        {
+            // Nobody has stopped the timer or asked for the event if this did not happen.
+            Restore();
+        }
+
+        void Restore()
+        {
+            ref var current = ref HandlerOf(timer);
+            if (current == corrected)
+            {
+                current = original;
+            }
+        }
     }
 
     /// <summary>The same as in .NET.</summary>
@@ -247,6 +288,12 @@ public static class ControlledTimersTimer
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_interval")]
     private static extern ref double IntervalOf(EventTimer timer);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_onIntervalElapsed")]
+    private static extern ref ElapsedEventHandler? HandlerOf(EventTimer timer);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "<SignalTime>k__BackingField")]
+    private static extern ref DateTime SignalTimeOf(ElapsedEventArgs args);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_timer")]
     private static extern ref Timer? TimerOf(EventTimer timer);

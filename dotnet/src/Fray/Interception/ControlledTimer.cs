@@ -304,10 +304,34 @@ public static class ControlledTimer
     }
 }
 
-/// <summary>Replacement for the timers of a <see cref="TimeProvider"/>, used by the IL rewriter.</summary>
+/// <summary>Replacements for the members of <see cref="TimeProvider"/>, used by the IL rewriter.</summary>
 [Replaces(typeof(TimeProvider))]
 public static class ControlledTimeProvider
 {
+    public static TimeProvider GetSystem() =>
+        FrayRuntime.ContextOfHarmlessCode() == null ? TimeProvider.System : ModelTimeProvider.Instance;
+
+    public static DateTimeOffset GetUtcNow(TimeProvider timeProvider) =>
+        Inherited.By(timeProvider).GetUtcNow ? ControlledDateTimeOffset.GetUtcNow() : timeProvider.GetUtcNow();
+
+    public static DateTimeOffset GetLocalNow(TimeProvider timeProvider) =>
+        // Without a time zone, .NET throws.
+        Inherited.By(timeProvider).GetUtcNow && timeProvider.LocalTimeZone is { } timeZone
+            ? TimeZoneInfo.ConvertTime(ControlledDateTimeOffset.GetUtcNow(), timeZone)
+            : timeProvider.GetLocalNow();
+
+    public static long GetTimestamp(TimeProvider timeProvider) =>
+        Inherited.By(timeProvider).GetTimestamp ? ControlledStopwatch.GetTimestamp() : timeProvider.GetTimestamp();
+
+    public static TimeSpan GetElapsedTime(TimeProvider timeProvider, long startingTimestamp) =>
+        timeProvider.GetElapsedTime(startingTimestamp, GetTimestamp(timeProvider));
+
+    /// <summary>For <c>base.GetUtcNow()</c>.</summary>
+    public static DateTimeOffset BaseGetUtcNow(TimeProvider timeProvider) => ControlledDateTimeOffset.GetUtcNow();
+
+    /// <summary>For <c>base.GetTimestamp()</c>.</summary>
+    public static long BaseGetTimestamp(TimeProvider timeProvider) => ControlledStopwatch.GetTimestamp();
+
     public static ITimer CreateTimer(TimeProvider timeProvider, TimerCallback callback, object? state,
         TimeSpan dueTime, TimeSpan period) =>
         IsSystem(timeProvider)
@@ -327,9 +351,19 @@ public static class ControlledTimeProvider
     /// and elapse them itself, or have another clock with the usual timers.
     /// </summary>
     internal static bool IsSystem(TimeProvider timeProvider) =>
-        timeProvider == TimeProvider.System || (timeProvider != null &&
-            new Func<TimerCallback, object?, TimeSpan, TimeSpan, ITimer>(timeProvider.CreateTimer).Method
-                .DeclaringType == typeof(TimeProvider));
+        timeProvider is ModelTimeProvider || (timeProvider != null && Inherited.By(timeProvider).CreateTimer);
+
+    /// <summary>What a provider does not decide for itself, so that it is up to the system.</summary>
+    private sealed record Inherited(bool GetUtcNow, bool GetTimestamp, bool CreateTimer)
+    {
+        private static readonly ConditionalWeakTable<Type, Inherited> Known = new();
+
+        public static Inherited By(TimeProvider timeProvider) => Known.GetValue(timeProvider.GetType(), _ => new Inherited(
+            IsInherited(timeProvider.GetUtcNow), IsInherited(timeProvider.GetTimestamp),
+            IsInherited(timeProvider.CreateTimer)));
+
+        private static bool IsInherited(Delegate method) => method.Method.DeclaringType == typeof(TimeProvider);
+    }
 }
 
 /// <summary>Replacement for the method of <see cref="ITimer"/>, used by the IL rewriter.</summary>
