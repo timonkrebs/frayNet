@@ -1,3 +1,4 @@
+using System.Text;
 using Xunit;
 
 namespace Fray.Tests;
@@ -262,5 +263,28 @@ public class MemoryTests : IClassFixture<RewrittenAssemblyFixture>
     {
         int Count(bool update) => Steps.Count(() => Target<Action<string, bool>>("KeepsAStructDuringAnAwait")(kind, update));
         Assert.Equal(Count(update: false), Count(update: true));
+    }
+
+    /// <summary>
+    /// <see cref="SchedulerKind.Surw"/> only looks at some of the elements if there are many. Which ones
+    /// must not depend on anything but the seed.
+    /// </summary>
+    [Theory]
+    [InlineData(SchedulerKind.Random)]
+    [InlineData(SchedulerKind.Pct)]
+    [InlineData(SchedulerKind.Pos)]
+    [InlineData(SchedulerKind.Surw)]
+    public void TheSameSeedLeadsToTheSameOrder(SchedulerKind scheduler)
+    {
+        string Explore()
+        {
+            var order = new StringBuilder();
+            var result = FrayTestRunner.Run(
+                () => Target<Action<Action<int>>>("IncrementsManyElements")(thread => order.Append(thread)),
+                new FrayConfiguration { Iterations = 20, Seed = 42, Scheduler = scheduler });
+            Assert.True(result.BugFound == null, result.ErrorReport);
+            return order.ToString();
+        }
+        Assert.Equal(Explore(), Explore());
     }
 }

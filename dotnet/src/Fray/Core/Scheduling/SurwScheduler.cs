@@ -206,13 +206,14 @@ public sealed class SurwScheduler : IScheduler
     private HashSet<int> BuildInterestingOperations()
     {
         // Resources touched by more than one thread are the racing candidates.
-        // Deterministic selection (ordered by resource id) instead of the
-        // JVM implementation's unseeded shuffle.
-        return _interestingObjectMap
-            .Where(entry => entry.Value.Count > 1)
-            .OrderBy(entry => entry.Key)
+        // Unlike in the JVM implementation, the choice only depends on the seed:
+        // the map returns them in the order in which the threads came across them.
+        // Their ids are different in every run.
+        return _interestingObjectMap.Values
+            .Where(sitesByThread => sitesByThread.Count > 1)
+            .OrderBy(_ => Rand.NextInt())
             .Take(20)
-            .SelectMany(entry => entry.Value.Values.SelectMany(sites => sites))
+            .SelectMany(sitesByThread => sitesByThread.Values.SelectMany(sites => sites))
             .ToHashSet();
     }
 

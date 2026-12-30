@@ -332,6 +332,37 @@ public static class MemoryTargets
         Expect(squares.SequenceEqual(new[] { 0, 1, 4, 9 }), string.Join(", ", squares));
     }
 
+    /// <summary>The threads share many elements, and use each of them somewhere else in the code.</summary>
+    /// <param name="onIncrement">Gets the number of the thread.</param>
+    public static void IncrementsManyElements(Action<int> onIncrement)
+    {
+        var counters = new int[24];
+        var increments = new Action[]
+        {
+            () => counters[0]++, () => counters[1]++, () => counters[2]++, () => counters[3]++, () => counters[4]++,
+            () => counters[5]++, () => counters[6]++, () => counters[7]++, () => counters[8]++, () => counters[9]++,
+            () => counters[10]++, () => counters[11]++, () => counters[12]++, () => counters[13]++, () => counters[14]++,
+            () => counters[15]++, () => counters[16]++, () => counters[17]++, () => counters[18]++, () => counters[19]++,
+            () => counters[20]++, () => counters[21]++, () => counters[22]++, () => counters[23]++,
+        };
+        var threads = Enumerable.Range(0, 2).Select(i => new Thread(() =>
+        {
+            foreach (var increment in increments)
+            {
+                increment();
+                onIncrement(i);
+            }
+        })).ToArray();
+        foreach (var thread in threads)
+        {
+            thread.Start();
+        }
+        foreach (var thread in threads)
+        {
+            thread.Join();
+        }
+    }
+
     // -----------------------------------------------------------------
     // Data of a single thread
     // -----------------------------------------------------------------
