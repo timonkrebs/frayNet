@@ -159,10 +159,12 @@ internal sealed class ForeignTasks
     public TTask? FindStandIn<TTask>(TTask task) where TTask : Task =>
         HasAny && _all.TryGetValue(task, out var foreign) ? Use<TTask>(foreign) : null;
 
-    public ForeignTask Add(Task task, object? source = null)
+    /// <param name="source">What is behind the value task for which the task stands, if there is one.</param>
+    /// <param name="look">Asks that value task whether it has completed.</param>
+    public ForeignTask Add(Task task, object? source = null, Func<bool>? look = null)
     {
         HasAny = true;
-        var foreign = new ForeignTask(_runContext, task)
+        var foreign = new ForeignTask(_runContext, task, look)
         {
             Source = source,
             NextLook = _runContext.Step + StepsToFirstLook(),
@@ -291,6 +293,7 @@ internal sealed class ForeignTasks
     /// <param name="deadline">Null if no thread will ever run unless one of the tasks completes.</param>
     public bool WaitUntil(long? deadline)
     {
+        _pending.RemoveAll(static foreign => foreign.IsForgotten);
         if (_pending.Count == 0)
         {
             return false;
@@ -494,10 +497,12 @@ internal sealed class ForeignTasks
         private static readonly ConcurrentDictionary<Type, Func<Task, (Task, Action)>> Followers = new();
 
         private readonly Func<ThreadContext> _startCompletion;
+        private readonly Func<bool>? _look;
 
-        public ForeignTask(RunContext runContext, Task original)
+        public ForeignTask(RunContext runContext, Task original, Func<bool>? look)
         {
             Original = original;
+            _look = look;
             (StandIn, CompleteStandIn) = Follow(original);
             ControlledTask.Track(StandIn);
             StartTime = runContext.Now;
@@ -525,6 +530,30 @@ internal sealed class ForeignTasks
 
         /// <summary>Whether a thread that Fray does not control has completed it. The test does not know it yet.</summary>
         public volatile bool HasCompleted;
+
+        /// <summary>
+        /// Whether nobody will ever learn that it has completed: the source of the value task has been used for something
+        /// else in the meantime. An async iterator does that if somebody asks for the next item too early.
+        /// </summary>
+        public bool IsForgotten
+        {
+            get
+            {
+                if (HasCompleted || _look == null)
+                {
+                    return false;
+                }
+                try
+                {
+                    _look();
+                    return false;
+                }
+                catch (InvalidOperationException)
+                {
+                    return true;
+                }
+            }
+        }
 
         public void StartCompletion() => _startCompletion();
 

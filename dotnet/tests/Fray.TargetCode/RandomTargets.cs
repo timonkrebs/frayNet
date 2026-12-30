@@ -91,6 +91,11 @@ public static class RandomTargets
                 return Few(() => seeded.Next(4));
             case "RandomNumberGenerator":
                 return Few(() => RandomNumberGenerator.GetInt32(4));
+            case "delegates":
+                Func<int, int> next = Random.Shared.Next;
+                Func<int, int> generate = RandomNumberGenerator.GetInt32;
+                Func<Guid> create = Guid.NewGuid;
+                return new[] { next(4), generate(4), create().GetHashCode() & 3 };
             case "RandomNumberGenerator.Create":
                 using (var generator = RandomNumberGenerator.Create())
                 {

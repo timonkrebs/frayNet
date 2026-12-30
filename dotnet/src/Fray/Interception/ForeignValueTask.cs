@@ -19,11 +19,11 @@ internal abstract class ForeignValueTask : IPendingValueTask
 
     public static ValueTask StandInFor(ValueTask original, ForeignTasks foreignTasks) =>
         new(new WithoutResult(original, foreignTasks.Add(ValueTaskSources.CompletionOf(original),
-            ControlledAsync.GetValueTaskBacking(original))), 0);
+            ControlledAsync.GetValueTaskBacking(original), () => original.IsCompleted)), 0);
 
     public static ValueTask<TResult> StandInFor<TResult>(ValueTask<TResult> original, ForeignTasks foreignTasks) =>
         new(new WithResult<TResult>(original, foreignTasks.Add(ValueTaskSources.CompletionOf(original),
-            ControlledAsync.GetValueTaskBacking(original))), 0);
+            ControlledAsync.GetValueTaskBacking(original), () => original.IsCompleted)), 0);
 
     public ResourceType Type => ResourceType.Task;
 

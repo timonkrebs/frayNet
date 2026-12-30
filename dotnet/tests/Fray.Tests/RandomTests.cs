@@ -39,7 +39,7 @@ public class RandomTests : IClassFixture<RewrittenAssemblyFixture>
         "a derived class in a static field", "a derived class with its own Sample", "one per thread",
         "a library that gets the object", "a library that gets Random.Shared", "a library that creates the object",
         "a library that has created the object", "Guid.NewGuid", "the order of Guids", "a Guid as a seed",
-        "RandomNumberGenerator", "RandomNumberGenerator.Create",
+        "RandomNumberGenerator", "RandomNumberGenerator.Create", "delegates",
 #if NET10_0_OR_GREATER
         "Guid.CreateVersion7", "the order of Guids of version 7", "Shuffle", "Shuffle of an async stream",
 #endif
