@@ -38,6 +38,7 @@ internal sealed class Resumption
     private readonly TaskScheduler? _scheduler;
     private readonly bool _isPartOfTimerWork = FrayRuntime.CurrentThreadContext!.IsTimerWork;
     private readonly Polls _polls = FrayRuntime.CurrentThreadContext!.Polls.Copy();
+    private readonly Turns _turns = FrayRuntime.CurrentThreadContext!.Turns.Copy();
     private readonly Reaction _reaction = FrayRuntime.CurrentThreadContext!.Reaction;
     private readonly int _since;
     private Task? _awaited;
@@ -86,7 +87,7 @@ internal sealed class Resumption
     private bool IsTimerWork => _isPartOfTimerWork || Type == ResourceType.Timer;
 
     /// <summary>What the code does if it goes on right now.</summary>
-    private Reaction CurrentReaction => RunContext.ReactionAfterWait(_since, _reaction);
+    private Reaction CurrentReaction => RunContext.ReactionAfterWait(_since, _reaction, wasTimed: Type == ResourceType.Timer);
 
     /// <summary>Its place among the others that wait (see <see cref="RunContext.Suspend"/>).</summary>
     internal LinkedListNode<Resumption>? Place { get; set; }
@@ -253,6 +254,7 @@ internal sealed class Resumption
         {
             var carrier = ControlledCarrier.UnsafeStart(RunContext, Run, "async-continuation");
             carrier.Polls = _polls;
+            carrier.Turns = _turns;
             carrier.Reaction = CurrentReaction;
         }
     }

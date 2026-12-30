@@ -427,18 +427,22 @@ public sealed class RunContext
     /// and again, and not for whatever comes with the time.
     /// </param>
     /// <param name="before">What it has done until then.</param>
-    internal Reaction ReactionAfterWait(int since, Reaction before) =>
-        since <= CurrentReaction.Since ? CurrentReaction.Or(before) : before;
+    /// <param name="wasTimed">Whether it wanted to wait for a time.</param>
+    internal Reaction ReactionAfterWait(int since, Reaction before, bool wasTimed)
+    {
+        if (wasTimed && before.Since < since && !_clock.HasStoodStillSince(since))
+        {
+            // It was done with that.
+            before = default;
+        }
+        return since <= CurrentReaction.Since ? CurrentReaction.Or(before) : before;
+    }
 
     /// <summary>The thread has to wait.</summary>
     internal void OnWait(ThreadContext thread)
     {
-        if (thread.PendingOperation is BlockedOperation { IsForLock: false } operation)
+        if (thread.PendingOperation is BlockedOperation { IsForLock: false, IsTimed: false } operation)
         {
-            if (operation.IsTimed)
-            {
-                thread.Reaction = default;
-            }
             OnWait(thread.Reaction, (operation as WaitBlocked)?.Resource);
         }
     }
@@ -871,8 +875,8 @@ public sealed class RunContext
         // rescheduled; the loop only spins during forced wind-down recovery.
         while (!lockContext.Lock(context, shouldBlock: true, lockBecauseOfWait: true, canInterrupt: false))
         {
-            context.State = FrayThreadState.Blocked;
             context.PendingOperation = new LockBlocked(BlockedOperation.NotTimed, lockContext);
+            context.State = FrayThreadState.Blocked;
             ScheduleNextOperationAndCheckDeadlock(true);
         }
         if (canInterrupt)

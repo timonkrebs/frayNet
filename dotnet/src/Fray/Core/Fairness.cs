@@ -55,7 +55,7 @@ internal sealed class Fairness
     /// <summary>The thread does something, now that it is its turn.</summary>
     public void OnStep(ThreadContext thread)
     {
-        thread.OnTurn();
+        thread.Reaction = thread.Reaction.AfterStep();
         var polls = thread.Polls;
         polls.StepsInRound++;
         if (polls.StepsInRound > polls.StepsPerRound)
@@ -128,6 +128,33 @@ internal sealed class Fairness
         polls.HasWaited = true;
         return true;
     }
+}
+
+/// <summary>
+/// The latest steps of code. If it goes on on another thread, as an async method can do, it takes this along.
+/// </summary>
+internal sealed class Turns
+{
+    /// <summary>So many of them are known.</summary>
+    public const int Max = 100;
+
+    private readonly int[] _latest;
+    private int _count;
+
+    public Turns() : this(new int[Max], count: 0)
+    {
+    }
+
+    private Turns(int[] latest, int count) => (_latest, _count) = (latest, count);
+
+    public void Add(int step) => _latest[_count++ % Max] = step;
+
+    /// <summary>Whether the code has made fewer steps since then.</summary>
+    /// <param name="count">Up to <see cref="Max"/>.</param>
+    /// <param name="step">See <see cref="RunContext.Step"/>.</param>
+    public bool AreFewerThan(int count, int step) => _count < count || _latest[(_count - count) % Max] <= step;
+
+    public Turns Copy() => new((int[])_latest.Clone(), _count);
 }
 
 /// <summary>

@@ -40,28 +40,58 @@ public sealed class ThreadContext
         get => _state;
         set
         {
-            if (_state == FrayThreadState.Completed)
+            if (_state == FrayThreadState.Completed || _state == value)
             {
                 return;
             }
-            if (value == FrayThreadState.Runnable && _state != value)
+            if (value == FrayThreadState.Blocked)
             {
-                WaitsForTurnSince = RunContext.Decisions;
-                if (_state != FrayThreadState.Running)
-                {
-                    _readySince = RunContext.Step;
-                    Reaction = _state == FrayThreadState.Created
-                        ? RunContext.ReactionOfNewThread()
-                        : RunContext.ReactionAfterWait(BlockedSince, Reaction);
-                }
+                OnBlocked();
             }
-            if (value == FrayThreadState.Blocked && _state != value)
+            else if (value == FrayThreadState.Runnable && _state == FrayThreadState.Running)
             {
-                BlockedSince = RunContext.Step;
-                RunContext.OnWait(this);
+                OnProgress();
+            }
+            else if (value == FrayThreadState.Runnable)
+            {
+                OnReady();
             }
             _state = value;
         }
+    }
+
+    private void OnBlocked()
+    {
+        HasTriedInVain = _wasReady;
+        _waitsForTime = PendingOperation is BlockedOperation { IsTimed: true };
+        _waitsForLock = PendingOperation is BlockedOperation { IsForLock: true };
+        BlockedSince = RunContext.Step;
+        RunContext.OnWait(this);
+    }
+
+    private void OnReady()
+    {
+        if (!HasTriedInVain)
+        {
+            WaitsForTurnSince = RunContext.Decisions;
+            if (!_waitsForLock)
+            {
+                ReadySince = RunContext.Step;
+            }
+        }
+        _wasReady = true;
+        Reaction = _state == FrayThreadState.Created
+            ? RunContext.ReactionOfNewThread()
+            : RunContext.ReactionAfterWait(BlockedSince, Reaction, _waitsForTime);
+    }
+
+    /// <summary>The thread has done something, and wants to go on.</summary>
+    private void OnProgress()
+    {
+        _wasReady = false;
+        HasTriedInVain = false;
+        WaitsForTurnSince = RunContext.Decisions;
+        Turns.Add(RunContext.Step);
     }
 
     public Operation PendingOperation { get; set; }
@@ -87,30 +117,39 @@ public sealed class ThreadContext
     /// <summary>What the current code of the thread has looked for in vain.</summary>
     internal Polls Polls { get; set; } = new();
 
-    /// <summary>Since which decision of Fray the thread could run (see <see cref="Fairness"/>).</summary>
+    /// <summary>
+    /// Since which decision of Fray the thread could run (see <see cref="Fairness"/>). If others have been faster to take
+    /// what it needs, it still waits for the same turn.
+    /// </summary>
     internal int WaitsForTurnSince { get; private set; }
 
-    /// <summary>In which step the thread was blocked (see <see cref="Clock"/>).</summary>
+    /// <summary>
+    /// Since which step the thread has not waited for anything but locks, and whatever else others have taken from it
+    /// (see <see cref="Clock"/>).
+    /// </summary>
+    internal int ReadySince { get; private set; }
+
+    /// <summary>
+    /// Whether the thread waits for something that others need again and again: it could have run before, but then
+    /// they were faster.
+    /// </summary>
+    internal bool HasTriedInVain { get; private set; }
+
+    /// <summary>In which step the thread was blocked.</summary>
     internal int BlockedSince { get; private set; }
+
+    /// <summary>In which steps the current code of the thread has had its turn.</summary>
+    internal Turns Turns { get; set; } = new();
+
+    /// <summary>Whether the thread could have run since it had to wait. Maybe it has not had its turn since then.</summary>
+    private bool _wasReady;
+
+    // What it has had to wait for the last time
+    private bool _waitsForLock;
+    private bool _waitsForTime;
 
     /// <summary>What the thread does because time has passed, or what it wants to do but has to wait for others first.</summary>
     internal Reaction Reaction { get; set; }
-
-    // The latest steps of the thread, beginning with the oldest at this index.
-    private readonly int[] _latestTurns = new int[10];
-    private int _oldestTurn;
-    private int _readySince;
-
-    /// <summary>Whether the thread could run ever since then, but has hardly had its turn.</summary>
-    internal bool HasStarvedSince(int step) => _readySince <= step && _latestTurns[_oldestTurn] <= step;
-
-    /// <summary>The thread makes a step.</summary>
-    internal void OnTurn()
-    {
-        _latestTurns[_oldestTurn] = RunContext.Step;
-        _oldestTurn = (_oldestTurn + 1) % _latestTurns.Length;
-        Reaction = Reaction.AfterStep();
-    }
 
     /// <summary>
     /// When the thread gives up what it waits for. Even if it can run, it may find out that it has to go on waiting.

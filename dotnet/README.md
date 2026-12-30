@@ -622,6 +622,10 @@ reading a file, [takes real time](#tasks-of-libraries).
   this happens much earlier. The timeout of a thread that waits for something else, as in
   `signal.WaitOne(100)`, only elapses if it keeps one of these from coming to its end, and
   only after 60,000 steps: the others may still be working on what it is for.
+- In reality, such threads run next to the others. So before time passes, every thread has had
+  a turn, and those that have been woken before finish what they do first, even if they need a
+  lock or an answer of another thread for that. A heartbeat that sends something once a second
+  does so once a second, and a watchdog has no reason to complain.
 - A test that sleeps to give others the time for so many steps fails, so let it wait for
   them instead.
 - A timer with a period never stops, but it does not hide a deadlock: if no other
@@ -701,7 +705,8 @@ default) is cut off, because it is probably stuck in an endless loop:
 - With the other schedulers, it ends as well, but maybe not that early. If a thread only
   looks for something in vain, others go first, whatever the scheduler prefers. But if it
   waits by reading a field, Fray does not know that, and the others get their turn
-  after 10,000 steps at the latest. `Thread.Yield()` or a `SpinWait` in the loop helps.
+  after 10,000 steps at the latest, or a tenth of the limit. `Thread.Yield()` or a `SpinWait`
+  in the loop helps.
 - The limit proves nothing while a thread waits for a timeout: a loop that only reads a
   field until then never ends, because [no time passes](#time). `Thread.Yield()` helps
   here, too.

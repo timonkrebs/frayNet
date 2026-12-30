@@ -97,6 +97,26 @@ public static class PunctualityTargets
         }));
     }
 
+    /// <summary>It even needs the lock to find out that it is time.</summary>
+    public static int WaitsForAPulse(TimeSpan duration)
+    {
+        var gate = new object();
+        return Count(duration, act =>
+        {
+            lock (gate)
+            {
+                act();
+            }
+        }, OnAThread((period, isOver) =>
+        {
+            lock (gate)
+            {
+                Monitor.Wait(gate, period);
+            }
+            return !isOver.WaitOne(0);
+        }));
+    }
+
     /// <summary>Only another thread can answer, and the others keep it busy.</summary>
     public static int AsksAnotherThread(TimeSpan duration)
     {
@@ -131,6 +151,20 @@ public static class PunctualityTargets
         return times;
     }
 
+    /// <summary>The same, but it does not even block while it waits for the answer.</summary>
+    public static int AsksAnotherThreadInALoop(TimeSpan duration)
+    {
+        int question = 0, answer = 0;
+        return Count(duration, Freely, OnAThread((period, isOver) =>
+        {
+            Thread.Sleep(period);
+            var next = Volatile.Read(ref question) + 1;
+            Volatile.Write(ref question, next);
+            SpinWait.SpinUntil(() => Volatile.Read(ref answer) == next || isOver.WaitOne(0));
+            return !isOver.WaitOne(0);
+        }), work: () => Volatile.Write(ref answer, Volatile.Read(ref question)));
+    }
+
     // -----------------------------------------------------------------
     // What it shares with the others
     // -----------------------------------------------------------------
@@ -139,27 +173,9 @@ public static class PunctualityTargets
 
     public static int NeedsALockForLong(TimeSpan duration) => Count(duration, UsingALock(), OnAThread(TryWait), steps: 50);
 
-    public static int NeedsAWriterLock(TimeSpan duration)
-    {
-        var gate = new ReaderWriterLockSlim();
-        return Count(duration, act =>
-        {
-            gate.EnterWriteLock();
-            act();
-            gate.ExitWriteLock();
-        }, OnAThread(TryWait));
-    }
+    public static int NeedsAWriterLock(TimeSpan duration) => Count(duration, UsingAWriterLock(), OnAThread(TryWait));
 
-    public static int NeedsASemaphore(TimeSpan duration)
-    {
-        var gate = new SemaphoreSlim(1);
-        return Count(duration, act =>
-        {
-            gate.Wait();
-            act();
-            gate.Release();
-        }, OnAThread(TryWait));
-    }
+    public static int NeedsASemaphore(TimeSpan duration) => Count(duration, UsingASemaphore(), OnAThread(TryWait));
 
     /// <summary>Whoever has the semaphore goes on on another thread, and so does whoever waits for it.</summary>
     public static int NeedsAnAsynchronousLock(TimeSpan duration)
@@ -206,61 +222,92 @@ public static class PunctualityTargets
     // -----------------------------------------------------------------
 
     /// <summary>During a pause, everybody does something.</summary>
-    public static void NobodyStarves(TimeSpan duration)
+    public static void EverybodyWorks(TimeSpan duration) => EverybodyWorks(duration, Freely);
+
+    public static void EverybodyGetsTheLock(TimeSpan duration) => EverybodyWorks(duration, UsingALock());
+
+    public static void EverybodyGetsTheWriterLock(TimeSpan duration) => EverybodyWorks(duration, UsingAWriterLock());
+
+    public static void EverybodyGetsTheSemaphore(TimeSpan duration) => EverybodyWorks(duration, UsingASemaphore());
+
+    private static void EverybodyWorks(TimeSpan duration, Action<Action> exclusively)
     {
-        var isOver = false;
         var counts = new int[6];
-        var workers = StartThreads(counts.Length, i =>
+        WhileThreadsWork(counts.Length, i => exclusively(() => Interlocked.Increment(ref counts[i])), () =>
         {
-            while (!Volatile.Read(ref isOver))
+            for (var round = 0; round < 5; round++)
             {
-                Interlocked.Increment(ref counts[i]);
+                var before = counts.Select((_, i) => Volatile.Read(ref counts[i])).ToArray();
+                Thread.Sleep(duration / 5);
+                for (var i = 0; i < counts.Length; i++)
+                {
+                    Expect(Volatile.Read(ref counts[i]) > before[i], $"In round {round}, thread {i} has done nothing.");
+                }
             }
         });
-        for (var round = 0; round < 5; round++)
-        {
-            var before = counts.Select((_, i) => Volatile.Read(ref counts[i])).ToArray();
-            Thread.Sleep(duration / 5);
-            for (var i = 0; i < counts.Length; i++)
-            {
-                Expect(Volatile.Read(ref counts[i]) > before[i], $"In round {round}, thread {i} has done nothing.");
-            }
-        }
-        Volatile.Write(ref isOver, true);
-        Array.ForEach(workers, worker => worker.Join());
     }
 
     /// <summary>They tell what time it is, so the clock does not wait for them.</summary>
     public static void EverybodyIsAlive(TimeSpan duration)
     {
-        var isOver = false;
         var latest = Enumerable.Repeat(Environment.TickCount64, 3).ToArray();
-        var workers = StartThreads(latest.Length, i =>
+        WhileThreadsWork(latest.Length, i => Volatile.Write(ref latest[i], Environment.TickCount64), () =>
+        {
+            for (var round = 0; round < 10; round++)
+            {
+                Thread.Sleep(duration / 10);
+                for (var i = 0; i < latest.Length; i++)
+                {
+                    var time = Environment.TickCount64 - Volatile.Read(ref latest[i]);
+                    Expect(time < 4 * duration.TotalMilliseconds / 10, $"In round {round}, thread {i} was silent for {time} ms.");
+                }
+            }
+        });
+    }
+
+    /// <summary>Once they have been woken, they do not stop working, either. The next ones wake up nevertheless.</summary>
+    public static void EverybodyWakesUp(TimeSpan duration)
+    {
+        var counts = new int[20];
+        WhileThreadsWork(counts.Length, i =>
+        {
+            if (Interlocked.Increment(ref counts[i]) == 1)
+            {
+                Thread.Sleep(duration / 20 * i);
+            }
+        }, () =>
+        {
+            Thread.Sleep(duration * 1.5);
+            for (var i = 0; i < counts.Length; i++)
+            {
+                Expect(Volatile.Read(ref counts[i]) > 1, $"Thread {i} has not woken up.");
+            }
+        });
+    }
+
+    /// <param name="count">How many threads there are. The pool of .NET would start some of them later.</param>
+    /// <param name="work">What they do again and again.</param>
+    /// <param name="act">They stop as soon as it comes to its end.</param>
+    private static void WhileThreadsWork(int count, Action<int> work, Action act)
+    {
+        var isOver = false;
+        var threads = Enumerable.Range(0, count).Select(i => new Thread(() =>
         {
             while (!Volatile.Read(ref isOver))
             {
-                Volatile.Write(ref latest[i], Environment.TickCount64);
+                work(i);
             }
-        });
-        for (var round = 0; round < 10; round++)
-        {
-            Thread.Sleep(duration / 10);
-            for (var i = 0; i < latest.Length; i++)
-            {
-                var time = Environment.TickCount64 - Volatile.Read(ref latest[i]);
-                Expect(time < 4 * duration.TotalMilliseconds / 10, $"In round {round}, thread {i} was silent for {time} ms.");
-            }
-        }
-        Volatile.Write(ref isOver, true);
-        Array.ForEach(workers, worker => worker.Join());
-    }
-
-    /// <summary>The thread pool of .NET would start some of them later.</summary>
-    private static Thread[] StartThreads(int count, Action<int> body)
-    {
-        var threads = Enumerable.Range(0, count).Select(i => new Thread(() => body(i))).ToArray();
+        })).ToArray();
         Array.ForEach(threads, thread => thread.Start());
-        return threads;
+        try
+        {
+            act();
+        }
+        finally
+        {
+            Volatile.Write(ref isOver, true);
+        }
+        Array.ForEach(threads, thread => thread.Join());
     }
 
     // -----------------------------------------------------------------
@@ -278,6 +325,28 @@ public static class PunctualityTargets
             {
                 act();
             }
+        };
+    }
+
+    private static Action<Action> UsingAWriterLock()
+    {
+        var gate = new ReaderWriterLockSlim();
+        return act =>
+        {
+            gate.EnterWriteLock();
+            act();
+            gate.ExitWriteLock();
+        };
+    }
+
+    private static Action<Action> UsingASemaphore()
+    {
+        var gate = new SemaphoreSlim(1);
+        return act =>
+        {
+            gate.Wait();
+            act();
+            gate.Release();
         };
     }
 

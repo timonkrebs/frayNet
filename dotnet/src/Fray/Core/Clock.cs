@@ -68,8 +68,14 @@ internal sealed class Clock
     private const int StepsOfManyPauses = 3_000;
 
     /// <summary>
-    /// Others get so many steps to do what a <see cref="Reaction"/> waits for, such as leaving a semaphore or answering
-    /// a request. They may also never do it.
+    /// While others may do so many steps, every single thread gets at least one turn. A pause that takes 100 steps is long
+    /// enough for a round of most loops then.
+    /// </summary>
+    private const int LimitPerTurn = 5;
+
+    /// <summary>
+    /// Others get so many steps to do what a thread waits for that would otherwise miss a pause, or be late. This may be
+    /// a signal, or the answer to a request. They may also never do it.
     /// </summary>
     private const int MaxStepsPerAnswer = 100;
 
@@ -87,7 +93,9 @@ internal sealed class Clock
     private int _step;
     private int _latestPass;
     private bool _isElapsing;
-    private int _stepsOfReactions;
+
+    /// <summary>How many steps others have made since then only because time stood still for them.</summary>
+    private int _stepsOfOthers;
 
     /// <summary>In which step the latest <see cref="Reaction"/> has stopped because others have to do something first.</summary>
     private int _latestWaitOfReaction = -MaxStepsPerAnswer;
@@ -134,6 +142,9 @@ internal sealed class Clock
     /// <summary>What threads do that are woken or started right now. Null if time is not the reason.</summary>
     public Reaction? CurrentReaction => _isElapsing ? new Reaction(_step, _limits.Reaction) : null;
 
+    /// <summary>Whether no time has passed since this step.</summary>
+    public bool HasStoodStillSince(int step) => _latestPass <= step;
+
     /// <summary>Whether no thread waits for a tick, as far as one can tell.</summary>
     public bool IgnoresTicks => _ticksInVain >= MaxTicksInVain;
 
@@ -170,7 +181,7 @@ internal sealed class Clock
     private void BeginPeriod()
     {
         _latestPass = _step;
-        _stepsOfReactions = 0;
+        _stepsOfOthers = 0;
         _oldestReaction = Math.Min(_oldestReaction, _step);
         _period++;
     }
@@ -364,40 +375,82 @@ internal sealed class Clock
     /// <param name="until">How late it is going to be.</param>
     private bool StandsStill(IReadOnlyList<ThreadContext> threads, long until)
     {
+        var since = Math.Max(_latestWait, LatestWait(threads, until));
+        var turns = Math.Clamp(_limits.Pause / LimitPerTurn, 1, Turns.Max);
+        bool HasHadFewTurns(ThreadContext thread) => thread.Turns.AreFewerThan(turns, since);
+
         var ready = threads.Where(thread => thread.State == FrayThreadState.Runnable).ToList();
-        var next = ready.FindAll(thread =>
-            IsPending(thread.Reaction) && !thread.Polls.OnlyTimeHelps && !_fairness.HasToWait(thread));
-        if (next.Count == 0 && ReactionNeedsOthers(threads))
-        {
-            next = ready;
-        }
-        if (next.Count > 0 && ++_stepsOfReactions > _limits.Reaction)
+        var next = _stepsOfOthers > _limits.Reaction
+            ? new List<ThreadContext>()
+            : FindUnfinished(threads, ready, HasHadFewTurns);
+        if (next.Count > 0 && ++_stepsOfOthers > _limits.Reaction)
         {
             // This does not come to an end, either.
             LoseSteps(WaitKind.Reaction);
+            _stepsOfOthers = int.MaxValue;
             _oldestReaction = int.MaxValue;
-            next = new List<ThreadContext>();
+            next.Clear();
         }
         if (next.Count == 0)
         {
-            var since = Math.Max(_latestWait, LatestWait(threads, until));
-            next = ready.FindAll(thread => thread.HasStarvedSince(since));
+            next = ready.FindAll(thread => thread.ReadySince <= since && HasHadFewTurns(thread));
         }
         _fairness.TakeTurns(next);
         return next.Count > 0;
     }
 
-    /// <summary>Whether a <see cref="Reaction"/> cannot go on before the others have done something.</summary>
-    private bool ReactionNeedsOthers(IReadOnlyList<ThreadContext> threads) =>
-        _step - _latestWaitOfReaction < Math.Min(MaxStepsPerAnswer, _limits.Pause) && _oldestReaction <= _step ||
-        threads.Any(thread => IsPending(thread.Reaction) &&
-            thread is { State: FrayThreadState.Blocked, PendingOperation: BlockedOperation { IsForLock: true } });
+    /// <summary>Who has to do something so that all that began before comes to its end, or at least gets on.</summary>
+    /// <param name="threads">All threads.</param>
+    /// <param name="ready">Those that can run.</param>
+    /// <param name="hasHadFewTurns">Whether a thread has hardly done anything while others waited for a time.</param>
+    private List<ThreadContext> FindUnfinished(IReadOnlyList<ThreadContext> threads, List<ThreadContext> ready,
+        Predicate<ThreadContext> hasHadFewTurns)
+    {
+        var reacting = ready.FindAll(thread => IsPending(thread.Reaction) && !thread.Polls.OnlyTimeHelps);
+        if (reacting.FindAll(thread => !_fairness.HasToWait(thread)) is { Count: > 0 } busy)
+        {
+            return busy;
+        }
+        // Whatever they look for or have asked for, only the others can do it.
+        if (reacting.Count > 0 || _oldestReaction <= _step && MayBeAnsweredSoon(_latestWaitOfReaction) ||
+            threads.Any(thread => IsPending(thread.Reaction) && WaitsForOthers(thread, threads)))
+        {
+            return ready.ToList();
+        }
+        var starving = ready.FindAll(hasHadFewTurns);
+        return starving.Count == 0 && threads.Any(thread => hasHadFewTurns(thread) &&
+                (WaitsForOthers(thread, threads) || IsBlockedByOthers(thread) && MayBeAnsweredSoon(thread.BlockedSince)))
+            ? ready.ToList()
+            : starving;
+    }
+
+    /// <summary>Whether the others have not had much time since then to do what code waits for.</summary>
+    private bool MayBeAnsweredSoon(int since) => _step - since < Math.Min(MaxStepsPerAnswer, _limits.Pause);
+
+    private static bool IsBlockedByOthers(ThreadContext thread) =>
+        thread is { State: FrayThreadState.Blocked, PendingOperation: BlockedOperation { IsPause: false } };
+
+    /// <summary>
+    /// Whether the thread has to wait for a lock, or for something else that others need again and again, and can get
+    /// it as soon as they have done something, as far as one can tell.
+    /// </summary>
+    private static bool WaitsForOthers(ThreadContext thread, IReadOnlyList<ThreadContext> threads) =>
+        LockFor(thread) is { } id
+            ? threads.Where(other => other.AcquiredResources.Any(resource => resource.ResourceInfo.Id == id))
+                .All(holder => holder.State == FrayThreadState.Runnable || LockFor(holder) != null)
+            : thread is { State: FrayThreadState.Blocked, HasTriedInVain: true };
+
+    /// <summary>The lock that the thread has to wait for, if that is the reason why it cannot run.</summary>
+    private static int? LockFor(ThreadContext thread) =>
+        thread is { State: FrayThreadState.Blocked, PendingOperation: BlockedOperation { IsForLock: true } operation }
+            ? operation.ResourceInfo.Id
+            : null;
 
     /// <summary>In which step the latest one of the waits has begun that end by then.</summary>
     private int LatestWait(IReadOnlyList<ThreadContext> threads, long until) => threads
         .Where(thread => thread is { State: FrayThreadState.Blocked, PendingOperation: BlockedOperation { IsTimed: true } operation } &&
             operation.BlockedUntil <= until)
-        .Select(thread => thread.BlockedSince)
+        .Select(thread => thread.Limit?.Since ?? thread.BlockedSince)
         .Concat(_timers.Where(timer => timer.Deadline <= until).Select(timer => timer.Since))
         .DefaultIfEmpty().Max();
 

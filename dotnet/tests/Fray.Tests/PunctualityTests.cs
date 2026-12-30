@@ -25,7 +25,9 @@ public class PunctualityTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("IsWokenByATimer")]
     [InlineData("IsPulsedByATimer")]
     [InlineData("AwaitsASignalOfATimer")]
+    [InlineData("WaitsForAPulse")]
     [InlineData("AsksAnotherThread")]
+    [InlineData("AsksAnotherThreadInALoop")]
     [InlineData("NeedsALock")]
     [InlineData("NeedsALockForLong")]
     [InlineData("NeedsAWriterLock")]
@@ -37,7 +39,7 @@ public class PunctualityTests : IClassFixture<RewrittenAssemblyFixture>
         Check(() =>
         {
             var times = target(TimeSpan.FromSeconds(2));
-            if (times < 16)
+            if (times < 18)
             {
                 throw new InvalidOperationException($"This has only worked {times} times instead of 20 times.");
             }
@@ -47,9 +49,13 @@ public class PunctualityTests : IClassFixture<RewrittenAssemblyFixture>
     }
 
     [Theory]
-    [InlineData("NobodyStarves")]
+    [InlineData("EverybodyWorks")]
+    [InlineData("EverybodyGetsTheLock")]
+    [InlineData("EverybodyGetsTheWriterLock")]
+    [InlineData("EverybodyGetsTheSemaphore")]
     [InlineData("EverybodyIsAlive")]
-    public void EverybodyGetsATurn(string method)
+    [InlineData("EverybodyWakesUp")]
+    public void NobodyIsLeftOut(string method)
     {
         var target = Target<Action<TimeSpan>>(method);
         Check(() => target(TimeSpan.FromSeconds(5)));
@@ -61,7 +67,12 @@ public class PunctualityTests : IClassFixture<RewrittenAssemblyFixture>
     {
         foreach (var scheduler in Enum.GetValues<SchedulerKind>())
         {
-            var result = FrayTestRunner.Run(target, new FrayConfiguration
+            var steps = new List<int>();
+            var result = FrayTestRunner.Run(() =>
+            {
+                target();
+                steps.Add(FrayRuntime.CurrentThreadContext!.RunContext.Step);
+            }, new FrayConfiguration
             {
                 // This one takes several times as long.
                 Iterations = scheduler == SchedulerKind.Surw ? 3 : 10,
@@ -72,6 +83,7 @@ public class PunctualityTests : IClassFixture<RewrittenAssemblyFixture>
             Assert.True(result.BugFound == null, $"{scheduler}: {result.ErrorReport}");
             // Only the first one waits for so long before time passes that this may take too many steps.
             Assert.True(result.AbortedIterations <= 1, $"{scheduler}: {result.AbortedIterations} executions were cut off.");
+            Assert.True(steps.Skip(3).All(count => count < 12_000), $"{scheduler}: They have taken {string.Join(", ", steps)} steps.");
         }
     }
 }
