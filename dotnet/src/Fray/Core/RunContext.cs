@@ -117,7 +117,8 @@ public sealed class RunContext
 
     /// <summary>The current thread begins to wait for something. Dispose the result as soon as it no longer does.</summary>
     /// <param name="millisecondsTimeout">See <see cref="DeadlineFor"/>.</param>
-    internal TimeLimit LimitWait(long millisecondsTimeout) => new(CurrentThread(), DeadlineFor(millisecondsTimeout));
+    internal TimeLimit LimitWait(long millisecondsTimeout) =>
+        TimeLimit.Begin(CurrentThread(), DeadlineFor(millisecondsTimeout));
 
     public RunContext(FrayConfiguration config, IScheduler scheduler, IRandomness randomness, IReadOnlyList<IScheduleObserver> observers)
         : this(config, scheduler, randomness, observers, new Patience(config))

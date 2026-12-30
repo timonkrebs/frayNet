@@ -1,3 +1,5 @@
+using Fray.Core.Operations;
+
 namespace Fray.Core;
 
 /// <summary>State of a controlled thread, as tracked by the Fray engine.</summary>
@@ -66,21 +68,37 @@ internal readonly record struct InterruptibleWait(long BlockedUntil, long Unsure
 /// For as long as a thread waits for something, and gives up at the deadline. That can take several scheduling points
 /// at which the thread is not blocked, but the <see cref="Clock"/> has to know about the deadline all the time.
 /// </summary>
-internal readonly struct TimeLimit : IDisposable
+internal sealed class TimeLimit : IDisposable
 {
-    private readonly ThreadContext _thread;
-    private readonly long _outerDeadline;
+    private static readonly TimeLimit None = new(BlockedOperation.NotTimed);
 
-    public TimeLimit(ThreadContext thread, long deadline)
+    private ThreadContext? _thread;
+    private TimeLimit? _outer;
+
+    private TimeLimit(long deadline) => Deadline = deadline;
+
+    public static TimeLimit Begin(ThreadContext thread, long deadline)
     {
-        _thread = thread;
-        _outerDeadline = thread.GivesUpAt;
-        thread.GivesUpAt = deadline;
-        Deadline = deadline;
+        if (deadline == BlockedOperation.NotTimed)
+        {
+            return None;
+        }
+        var limit = new TimeLimit(deadline) { _thread = thread, _outer = thread.Limit, Since = thread.RunContext.Step };
+        thread.Limit = limit;
+        return limit;
     }
 
-    /// <summary><see cref="Operations.BlockedOperation.NotTimed"/> if there is none.</summary>
+    /// <summary><see cref="BlockedOperation.NotTimed"/> if there is none.</summary>
     public long Deadline { get; }
 
-    public void Dispose() => _thread.GivesUpAt = _outerDeadline;
+    /// <summary>In which step the wait has begun.</summary>
+    public int Since { get; private init; }
+
+    public void Dispose()
+    {
+        if (_thread != null)
+        {
+            _thread.Limit = _outer;
+        }
+    }
 }

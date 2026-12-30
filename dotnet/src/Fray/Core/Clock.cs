@@ -157,6 +157,21 @@ internal sealed class Clock
         _fairness.OnTimePassed();
     }
 
+    /// <summary>What had to wait for too long is over now.</summary>
+    private void OnOverdue(DeadlineKind kind)
+    {
+        LoseSteps(kind);
+        if (kind == DeadlineKind.Timeout)
+        {
+            // Whatever it has held up still has to wait.
+            _fairness.OnTimePassed();
+        }
+        else
+        {
+            OnWait();
+        }
+    }
+
     /// <summary>Threads have worked for longer than they were allowed to.</summary>
     private void LoseSteps(DeadlineKind kind)
     {
@@ -249,15 +264,14 @@ internal sealed class Clock
     public void Advance(IReadOnlyList<ThreadContext> threads, bool hasSuspendedCode, int step)
     {
         _step = step;
-        var timeLeft = FindOverdue(threads, out var deadlineKind);
+        var timeLeft = FindOverdue(threads, out var overdue);
         if (FindPollTime(threads, isOverdue: timeLeft != null, out var othersWork) is > 0 and var pollTime)
         {
             // Whoever waits for something at a certain time must not be late because of that.
             PassUnlessTaskCompletes(Math.Min(pollTime, NextDeadline(threads, after: Now) - Now ?? long.MaxValue));
             if (pollTime >= timeLeft)
             {
-                LoseSteps(deadlineKind);
-                OnWait();
+                OnOverdue(overdue);
             }
             else if (!othersWork)
             {
@@ -266,9 +280,8 @@ internal sealed class Clock
         }
         else if (timeLeft is > 0 and var time && !threads.Any(MayGiveUp))
         {
-            LoseSteps(deadlineKind);
             PassUnlessTaskCompletes(time);
-            OnWait();
+            OnOverdue(overdue);
         }
         Elapse(threads, Now);
         while (HasToWait(threads, hasSuspendedCode))
@@ -338,8 +351,8 @@ internal sealed class Clock
     }
 
     /// <summary>
-    /// How much time is left until the next deadline if threads have worked for too long while something has waited for that.
-    /// Null otherwise, and if a timeout elapses before: it may be for what they are still working on.
+    /// How much time is left until the next deadline if threads have worked for too long while somebody has waited for
+    /// one. Null otherwise, and as long as a timeout keeps time from passing.
     /// </summary>
     /// <param name="threads">All threads.</param>
     /// <param name="overdue">What has waited for too long.</param>
@@ -351,39 +364,50 @@ internal sealed class Clock
         {
             return null;
         }
-        var next = long.MaxValue;
+        DeadlineKind? overduePause = null;
+        var pause = long.MaxValue;
+        var overdueTimeout = long.MaxValue;
         var timeout = long.MaxValue;
-        var latest = DeadlineKind.Timeout;
         foreach (var thread in threads)
         {
-            if (thread is { State: FrayThreadState.Blocked, PendingOperation: BlockedOperation { IsTimed: true } operation })
+            var blocked = thread.State == FrayThreadState.Blocked ? thread.PendingOperation as BlockedOperation : null;
+            if (blocked is { IsTimed: true, IsPause: true })
             {
-                Add(operation.BlockedUntil, thread.BlockedSince,
-                    operation.ResourceInfo.Type == ResourceType.Sleep ? DeadlineKind.Pause : DeadlineKind.Timeout);
+                Add(blocked.BlockedUntil, thread.BlockedSince, DeadlineKind.Pause);
             }
-            else if (thread.State == FrayThreadState.Runnable && thread.GivesUpAt > Now)
+            else if ((blocked?.IsTimed ?? thread.State == FrayThreadState.Runnable) && thread.Limit is { } limit &&
+                limit.Deadline > Now)
             {
-                timeout = Math.Min(timeout, thread.GivesUpAt);
+                Add(limit.Deadline, limit.Since, DeadlineKind.Timeout);
             }
         }
         foreach (var timer in _timers)
         {
             Add(timer.Deadline, timer.Since, timer.Kind());
         }
-        overdue = latest;
-        return latest != DeadlineKind.Timeout && next <= timeout ? next - Now : null;
+        var next = Math.Min(pause, overdueTimeout);
+        if (overduePause is not { } kind || next > timeout)
+        {
+            return null;
+        }
+        overdue = next == pause ? kind : DeadlineKind.Timeout;
+        return next - Now;
 
         void Add(long deadline, int since, DeadlineKind kind)
         {
-            if (kind == DeadlineKind.Timeout)
+            var isOverdue = _step - Math.Max(since, _latestWait) > _limits.For(kind);
+            if (kind != DeadlineKind.Timeout)
+            {
+                pause = Math.Min(pause, deadline);
+                overduePause = isOverdue ? kind : overduePause;
+            }
+            else if (isOverdue)
+            {
+                overdueTimeout = Math.Min(overdueTimeout, deadline);
+            }
+            else
             {
                 timeout = Math.Min(timeout, deadline);
-                return;
-            }
-            next = Math.Min(next, deadline);
-            if (_step - Math.Max(since, _latestWait) > _limits.For(kind))
-            {
-                latest = kind;
             }
         }
     }

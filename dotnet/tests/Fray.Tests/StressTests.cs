@@ -27,6 +27,10 @@ public class StressTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("UntilADelayIsOver")]
     [InlineData("UntilAnAwaitedDelayIsOver")]
     [InlineData("UntilManySleepsAreOver")]
+    [InlineData("UntilASleepIsOverAfterAWait")]
+    [InlineData("UntilASleepIsOverNextToAConsumer")]
+    [InlineData("UntilASleepIsOverNextToAWaitInVain")]
+    [InlineData("UntilACancelableSleepIsOver")]
     [InlineData("UntilATimerTicks")]
     [InlineData("UntilATimersTimerElapses")]
     [InlineData("UntilATokenIsCanceled")]
@@ -94,7 +98,9 @@ public class StressTests : IClassFixture<RewrittenAssemblyFixture>
         WithoutFray.Run(target);
     }
 
-    /// <summary>A thread that sleeps would wake up after half of the steps, but the timeout comes first.</summary>
+    /// <summary>
+    /// A thread that sleeps would wake up after half of the steps, but the timeout comes first, and that has more time.
+    /// </summary>
     [Theory]
     [InlineData("WaitsForATask")]
     [InlineData("WaitsForTasks")]
@@ -113,8 +119,8 @@ public class StressTests : IClassFixture<RewrittenAssemblyFixture>
     public void NoTimeoutElapsesBeforeTheEndOfASleep(string method)
     {
         var target = Target<Action>(method);
-        // This one looks again and again.
-        var maxSteps = method == "WaitsForACondition" ? 40_000 : 8_000;
+        // The work takes a bit more than half of the steps. The thread that looks again and again needs some as well.
+        var maxSteps = method == "WaitsForACondition" ? 56_000 : 11_000;
         foreach (var scheduler in new[] { SchedulerKind.Fifo, SchedulerKind.Pct })
         {
             AssertPasses(FrayTestRunner.Run(target,
@@ -123,6 +129,15 @@ public class StressTests : IClassFixture<RewrittenAssemblyFixture>
         }
 
         WithoutFray.Run(target);
+    }
+
+    /// <summary>After even more steps, nobody can tell whether the work ever ends.</summary>
+    [Fact]
+    public void ATimeoutDoesNotHoldUpTimeForever()
+    {
+        var result = FrayTestRunner.Run(Target<Action>("WaitsForTasks"),
+            new FrayConfiguration { Iterations = 1, Seed = 42, MaxScheduledSteps = 8_000 });
+        Assert.Equal("Gave up.", result.BugFound?.Message);
     }
 
     [Theory]

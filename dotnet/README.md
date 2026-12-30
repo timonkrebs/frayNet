@@ -619,9 +619,11 @@ reading a file, [takes real time](#tasks-of-libraries).
   do not come to an end after 50,000 steps, or half of `MaxScheduledSteps`, time passes
   nevertheless: a thread that sleeps wakes up, a timer ticks, and a token is canceled that
   they look at in their loops and that has a `CancelAfter`. In the following iterations,
-  this happens much earlier. No other timeout elapses in that way: the threads may still be
-  working on what it is for. A test that sleeps to give others the time for so many steps
-  fails, so let it wait for them instead.
+  this happens much earlier. The timeout of a thread that waits for something else, as in
+  `signal.WaitOne(100)`, only elapses if it keeps one of these from coming to its end, and
+  only after 60,000 steps: the others may still be working on what it is for.
+- A test that sleeps to give others the time for so many steps fails, so let it wait for
+  them instead.
 - A timer with a period never stops, but it does not hide a deadlock: if no other
   thread continues for 1,000 ticks, or for 250 in a 32-bit process, Fray assumes that none
   of them waits for a tick. The same goes for a loop that does nothing but wait for a

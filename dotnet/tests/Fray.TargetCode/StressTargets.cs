@@ -56,6 +56,82 @@ public static class StressTargets
         });
     }
 
+    /// <summary>They have waited with a timeout before, which would have elapsed earlier.</summary>
+    public static int UntilASleepIsOverAfterAWait(TimeSpan duration)
+    {
+        var isOver = false;
+        var isReady = Task.Run(() => { });
+        return Stress(() => !isReady.Wait(duration / 2) || Volatile.Read(ref isOver), () =>
+        {
+            Thread.Sleep(duration);
+            Volatile.Write(ref isOver, true);
+        });
+    }
+
+    /// <summary>
+    /// One of them only takes what the others give it, and would give up earlier if they did not give it anything.
+    /// </summary>
+    public static int UntilASleepIsOverNextToAConsumer(TimeSpan duration)
+    {
+        var isOver = false;
+        var items = new BlockingCollection<int>(5);
+        var consumer = Task.Run(() =>
+        {
+            var count = 0;
+            while (!Volatile.Read(ref isOver))
+            {
+                count += items.TryTake(out _, duration / 10) ? 1 : 0;
+            }
+            return count;
+        });
+        return Stress(() =>
+        {
+            items.TryAdd(1);
+            return Volatile.Read(ref isOver);
+        }, () =>
+        {
+            Thread.Sleep(duration);
+            Volatile.Write(ref isOver, true);
+        }) + consumer.Result;
+    }
+
+    /// <summary>
+    /// Somebody waits again and again for something that only comes after the sleep. Its timeouts have to elapse, although
+    /// Fray does not know that nobody works on what they are for.
+    /// </summary>
+    public static int UntilASleepIsOverNextToAWaitInVain(TimeSpan duration)
+    {
+        var isOver = false;
+        using var stop = new ManualResetEvent(false);
+        var service = Task.Run(() =>
+        {
+            var rounds = 0;
+            while (!stop.WaitOne(duration / 10))
+            {
+                rounds++;
+            }
+            return rounds;
+        });
+        return Stress(() => Volatile.Read(ref isOver), () =>
+        {
+            Thread.Sleep(duration);
+            Volatile.Write(ref isOver, true);
+            stop.Set();
+        }) + service.Result;
+    }
+
+    /// <summary>The usual way to sleep if somebody can cancel that.</summary>
+    public static int UntilACancelableSleepIsOver(TimeSpan duration)
+    {
+        using var source = new CancellationTokenSource();
+        var isOver = false;
+        return Stress(() => Volatile.Read(ref isOver), () =>
+        {
+            Expect(!source.Token.WaitHandle.WaitOne(duration), "Nobody has canceled it.");
+            Volatile.Write(ref isOver, true);
+        });
+    }
+
     public static int UntilATimerTicks(TimeSpan duration)
     {
         var isOver = false;

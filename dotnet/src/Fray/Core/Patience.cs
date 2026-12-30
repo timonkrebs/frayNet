@@ -3,7 +3,7 @@ namespace Fray.Core;
 /// <summary>What a deadline is for.</summary>
 internal enum DeadlineKind
 {
-    /// <summary>Something else may not happen in time. Maybe the others are still working on it.</summary>
+    /// <summary>Something else may not happen in time.</summary>
     Timeout,
 
     /// <summary>Somebody wants to wait until then.</summary>
@@ -13,18 +13,20 @@ internal enum DeadlineKind
     EndOfLoops,
 }
 
-/// <summary>
-/// How many steps others can do until time passes, although they still work. For a timeout, it never does.
-/// </summary>
+/// <summary>How many steps others can do until time passes, although they still work.</summary>
 /// <param name="Pause">For a thread that sleeps, or for a timer.</param>
 /// <param name="EndOfLoops">For a cancellation token or a clock that loops look at again and again.</param>
-public sealed record StepLimits(int Pause, int EndOfLoops)
+/// <param name="Timeout">
+/// For a timeout, but only if it keeps one of the others from coming to its end. They may still be working on
+/// what the timeout is for.
+/// </param>
+public sealed record StepLimits(int Pause, int EndOfLoops, int Timeout)
 {
     internal int For(DeadlineKind kind) => kind switch
     {
         DeadlineKind.Pause => Pause,
         DeadlineKind.EndOfLoops => EndOfLoops,
-        _ => int.MaxValue,
+        _ => Timeout,
     };
 
     /// <summary>
@@ -34,7 +36,12 @@ public sealed record StepLimits(int Pause, int EndOfLoops)
     internal StepLimits Lower(DeadlineKind kind, int min)
     {
         var limit = Math.Max(Math.Min(min, For(kind)), For(kind) / 4);
-        return kind == DeadlineKind.Pause ? this with { Pause = limit } : this with { EndOfLoops = limit };
+        return kind switch
+        {
+            DeadlineKind.Pause => this with { Pause = limit },
+            DeadlineKind.EndOfLoops => this with { EndOfLoops = limit },
+            _ => this with { Timeout = limit },
+        };
     }
 }
 
@@ -58,7 +65,7 @@ internal sealed class Patience
     {
         // An execution that has too many steps does not get to its end.
         var steps = config.MaxScheduledSteps >= 1 ? Math.Min(MaxSteps, config.MaxScheduledSteps / 2) : MaxSteps;
-        Steps = new StepLimits(steps, steps);
+        Steps = new StepLimits(steps, steps, steps + steps / 5);
     }
 
     /// <summary>
