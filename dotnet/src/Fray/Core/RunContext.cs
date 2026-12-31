@@ -59,9 +59,6 @@ public sealed class RunContext
 
     private volatile ThreadContext? _runningThread;
 
-    /// <summary>What the test has passed on to its threads. Whoever acts on behalf of one of them does so as well.</summary>
-    private ExecutionContext? _contextOfTest;
-
     /// <summary>The thread that adds to the <see cref="ErrorReport"/> where it is as soon as it runs.</summary>
     private ThreadContext? _reportsPlace;
 
@@ -111,11 +108,17 @@ public sealed class RunContext
     /// <summary>The thread whose turn it is. Null before and after the execution.</summary>
     internal ThreadContext? RunningThread => _runningThread;
 
-    /// <summary>In a replay: how often Fray has chosen a thread in the original execution.</summary>
-    internal int RecordedDecisions { get; init; }
+    /// <summary>Only in a replay.</summary>
+    internal ScheduleVerifier? Verifier { get; init; }
 
     /// <summary>Whether the original execution has already done what comes next.</summary>
-    internal bool IsRecorded => Decisions < RecordedDecisions;
+    internal bool IsRecorded => Verifier is { KnowsNextStep: true };
+
+    /// <summary>
+    /// For what Fray cannot choose: it notes down what has happened, or has the notes of the original execution. Those are of
+    /// no use anymore once a replay does something else.
+    /// </summary>
+    internal ControlledRandom? Recording => Verifier?.Divergence == null ? Randomness as ControlledRandom : null;
 
     /// <inheritdoc cref="Clock.Now"/>
     internal long Now => _clock.Now;
@@ -125,6 +128,9 @@ public sealed class RunContext
 
     /// <summary>A copy of those that have not ended yet.</summary>
     internal List<ThreadContext> RunningThreads => Snapshot.Of(_runningThreads);
+
+    /// <summary>Whether any thread is in a static constructor. .NET lets everybody else wait who needs the same type.</summary>
+    internal bool IsInStaticConstructor => _runningThreads.Exists(static thread => thread.StaticConstructorDepth > 0);
 
     /// <summary>True once the execution is only draining remaining threads.</summary>
     internal bool IsWindingDown =>
@@ -186,20 +192,17 @@ public sealed class RunContext
     }
 
     /// <summary>The same for something that can also happen on a thread that Fray does not control.</summary>
-    private static Call BeginCall() => FrayRuntime.CurrentThreadContext is { } thread ? new Call(thread.Presence) : default;
+    internal static Call BeginCall() => FrayRuntime.CurrentThreadContext is { } thread ? new Call(thread.Presence) : default;
 
-    private readonly struct Call : IDisposable
+    internal readonly struct Call : IDisposable
     {
         private readonly Presence? _presence;
 
         public Call(Presence presence)
         {
             _presence = presence;
-            HadToWait = presence.ArriveInFray();
+            presence.ArriveInFray();
         }
-
-        /// <summary>Whether others have gone on since the current thread did something in here for the last time.</summary>
-        public bool HadToWait { get; }
 
         public void Dispose() => _presence?.LeaveFray();
     }
@@ -344,9 +347,6 @@ public sealed class RunContext
         }
         ScheduleNextOperation(true);
     }
-
-    /// <summary>Called by the main thread right before the test.</summary>
-    internal void BeforeTest() => _contextOfTest = ExecutionContext.Capture();
 
     /// <summary>
     /// Called by the main thread after the test body returned: keeps scheduling
@@ -701,19 +701,27 @@ public sealed class RunContext
     /// canceled. Returns whether it succeeded. This is no scheduling point unless
     /// the thread has to block.
     /// </summary>
+    /// <param name="callsTest">Whether an attempt may call the test, which can really wait then.</param>
     internal bool WaitUntil(object resource, ResourceType type, Func<bool> attempt,
         long blockedUntil = BlockedOperation.NotTimed, CancellationToken cancellationToken = default,
-        Interrupts interrupts = Interrupts.All)
+        Interrupts interrupts = Interrupts.All, bool callsTest = false)
     {
+        // If it does not, others cannot go on in the middle of it.
+        using var wholeCall = callsTest ? default : BeginCall();
+        var presence = FrayRuntime.CurrentThreadContext!.Presence;
         long? start = null;
         var registration = default(CancellationTokenRegistration);
         try
         {
-            // This may call the test, for example if it brings its own collection.
-            while (!attempt())
+            while (true)
             {
+                var returns = presence.Returns;
+                if (attempt())
+                {
+                    return true;
+                }
                 using var call = BeginCall(out var context);
-                if (call.HadToWait)
+                if (presence.Returns != returns)
                 {
                     // Others may have changed the resource. They could not wake a thread that was not waiting yet.
                     continue;
@@ -730,7 +738,6 @@ public sealed class RunContext
                 }
                 Block(context, new WaitBlocked(resource, type, blockedUntil, interrupts), interrupts);
             }
-            return true;
         }
         finally
         {
@@ -1498,14 +1505,7 @@ public sealed class RunContext
         FrayRuntime.CurrentThreadContext = thread;
         try
         {
-            if (_contextOfTest == null)
-            {
-                GoOnWithout(thread, reason);
-            }
-            else
-            {
-                ExecutionContext.Run(_contextOfTest, _ => GoOnWithout(thread, reason), null);
-            }
+            GoOnWithout(thread, reason);
         }
         finally
         {

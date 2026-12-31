@@ -77,6 +77,7 @@ public static class ControlledThread
         var runContext = FrayRuntime.ControlledContext();
         if (runContext != null && Entries.TryGetValue(thread, out var entry) && entry.Context == null)
         {
+            using var call = RunContext.BeginCall();
             entry.RunContext = runContext;
             entry.Context = runContext.ThreadCreate(thread, thread.Name ?? "thread");
             using var engineScope = FrayRuntime.EnterEngine();
@@ -126,6 +127,7 @@ public static class ControlledThread
         {
             return thread!.ThreadState;
         }
+        using var call = RunContext.BeginCall();
         runContext.BeforeObjectOperation(thread, MemoryOpType.MemoryRead);
         // A loop can wait until the thread has ended, for example.
         runContext.Polled(false);

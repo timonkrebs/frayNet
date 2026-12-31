@@ -122,7 +122,7 @@ internal sealed class ForeignTasks
     public bool HasEndedAtOnce(bool hadToWait, Func<bool> isCompleted)
     {
         var looksAtOnce = _runContext.Randomness.NextInt() % 2 == 0;
-        var recording = _runContext.Randomness as ControlledRandom;
+        var recording = _runContext.Recording;
         if (recording?.NextObservation() is not { } hadEnded)
         {
             var hasEnded = isCompleted() && (looksAtOnce || !hadToWait);
@@ -340,7 +340,7 @@ internal sealed class ForeignTasks
     /// <param name="wait">Gives the task the time to complete.</param>
     private bool HasCompleted(ForeignTask foreign, Action wait)
     {
-        var recording = _runContext.Randomness as ControlledRandom;
+        var recording = _runContext.Recording;
         if (recording?.NextObservation() is not { } hasCompleted)
         {
             wait();

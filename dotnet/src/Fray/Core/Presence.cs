@@ -46,6 +46,11 @@ internal sealed class Presence
     /// </summary>
     public int VisitsBeforeAbsence { get; private set; }
 
+    /// <summary>
+    /// How often the thread has had to wait here because others had gone on without it. Only the thread itself may look at this.
+    /// </summary>
+    public int Returns { get; private set; }
+
     /// <summary>Whether .NET lets the thread wait for something at the moment.</summary>
     public bool ReallyWaits => (Thread.Thread.ThreadState & ThreadState.WaitSleepJoin) != 0;
 
@@ -92,35 +97,37 @@ internal sealed class Presence
     /// </summary>
     public void Arrive()
     {
-        if (IsCurrent && _depthInFray == 0 && !WaitForTurn(out _))
+        if (IsCurrent && _depthInFray == 0 && !WaitForTurn())
         {
             throw RunContext.Abort(Thread, new TargetTerminateException());
         }
     }
 
     /// <summary>The same as <see cref="Arrive"/> and <see cref="EnterFray"/> together. There is nothing in between.</summary>
-    /// <returns>Whether others have gone on without the thread since it was here for the last time.</returns>
-    public bool ArriveInFray()
+    public void ArriveInFray()
     {
-        if (!TryArriveInFray(out var hadToWait))
+        if (!TryArriveInFray())
         {
             throw RunContext.Abort(Thread, new TargetTerminateException());
         }
-        return hadToWait;
     }
 
     /// <summary>The same. Returns whether the thread still belongs to the execution.</summary>
-    public bool TryArriveInFray(out bool hadToWait)
+    public bool TryArriveInFray()
     {
-        hadToWait = false;
         // In this order: from now on, nobody takes the turn from the thread. Before, somebody may have done so.
         EnterFray();
-        return !IsCurrent || _depthInFray > 1 || WaitForTurn(out hadToWait);
+        if (!IsCurrent || _depthInFray > 1 || WaitForTurn())
+        {
+            return true;
+        }
+        // It may try again on its way out.
+        LeaveFray();
+        return false;
     }
 
-    private bool WaitForTurn(out bool hadToWait)
+    private bool WaitForTurn()
     {
-        hadToWait = false;
         // In this order: see TryTakeTurn.
         Volatile.Write(ref _visits, _visits + 1);
         if (Thread.StaticConstructorDepth == 0)
@@ -133,14 +140,13 @@ internal sealed class Presence
             {
                 case Leaving when _visitsOfTurn > _visitsUntilAbsence:
                     Leave();
-                    hadToWait = true;
                     break;
                 case Away:
                     if (Interlocked.CompareExchange(ref _state, Back, Away) == Away)
                     {
                         Thread.RunContext.Absences.OnReturn();
                         Thread.Block();
-                        hadToWait = true;
+                        Returns++;
                     }
                     break;
                 case Forgotten:
@@ -163,6 +169,7 @@ internal sealed class Presence
         Volatile.Write(ref _state, Back);
         Thread.RunContext.GoOnWithout(Thread, new AbsenceReason());
         Thread.Block();
+        Returns++;
     }
 
     /// <summary>

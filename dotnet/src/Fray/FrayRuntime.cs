@@ -121,6 +121,11 @@ public static class FrayRuntime
     /// <summary>Marks engine-internal code so nested primitive uses pass through.</summary>
     internal static EngineScope EnterEngine() => new();
 
+    /// <summary>The same for code that is not a part of Fray. If the thread waits in there, others can go on without it.</summary>
+    internal static void BeginPassThrough() => _engineDepth++;
+
+    internal static void EndPassThrough() => _engineDepth--;
+
     internal readonly struct EngineScope : IDisposable
     {
         private readonly Presence? _presence;

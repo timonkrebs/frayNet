@@ -83,6 +83,9 @@ public sealed class ScheduleVerifier : IScheduleObserver
     /// <summary>First divergence found, if any.</summary>
     public string? Divergence { get; private set; }
 
+    /// <summary>Whether everything has happened as recorded so far, and there is more to come.</summary>
+    internal bool KnowsNextStep => Divergence == null && _index < _schedules.Count;
+
     public ScheduleVerifier(IReadOnlyList<ScheduleRecording> schedules) => _schedules = schedules;
 
     public void OnExecutionStart() => _index = 0;

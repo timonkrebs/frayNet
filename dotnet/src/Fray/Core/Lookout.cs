@@ -22,14 +22,20 @@ internal sealed class Lookout
     /// </summary>
     private const double MinWaitMs = 0.05;
 
-    /// <summary>The same in a replay for somebody who does not seem to wait, at the place where this has happened before.</summary>
+    /// <summary>
+    /// The same for somebody who does not seem to wait. Only in a replay, this is enough at the place where it has happened
+    /// before.
+    /// </summary>
     private const double MinWorkMs = 20;
 
     /// <summary>
-    /// The same in a replay. There, others go on without a thread where they have done so before. Anywhere else, it
-    /// probably goes on by itself, as it has done before.
+    /// Whoever waits without a pause keeps a processor busy for at least so much of the time. If this process uses less than
+    /// that, the machine is busy with something else, and the thread does not even run.
     /// </summary>
-    private const double MinWaitOfReplayMs = 100;
+    private const double PartForSpinning = 0.25;
+
+    /// <summary>If nobody else can go on, either, it takes at least so long until the next try, and longer and longer.</summary>
+    private const double MinPauseInVainMs = 100;
 
     /// <summary>How much of the time for an execution is left to report what has happened, and to unwind the threads.</summary>
     private const double PartForReport = 0.1;
@@ -69,6 +75,7 @@ internal sealed class Lookout
     private double _workedMs;
     private double _nextTryMs;
     private double _nextTryOfWorkMs;
+    private (double WorkedMs, double ProcessorMs)? _firstTryOfWork;
     private long _latestLook;
 
     /// <param name="timeoutMs">How long an execution may take.</param>
@@ -96,7 +103,7 @@ internal sealed class Lookout
 
     /// <summary>
     /// The same if one of the others may hold a lock that Fray does not know. There are locks for which one waits without a
-    /// pause. But it could also be that the machine is busy with something else, and that the thread does not even run.
+    /// pause. If .NET lets a thread wait for the end of a static constructor, one cannot see that, either.
     /// </summary>
     public LearnedPatience WithSpinning { get; }
 
@@ -188,6 +195,7 @@ internal sealed class Lookout
         {
             (_thread, _visits, _isWaiting, _isForLock, _isHeldUp) = (thread, visits, waits, null, null);
             (_waitedMs, _workedMs, _nextTryMs, _nextTryOfWorkMs) = (0, 0, MinWaitMs, MinWorkMs);
+            _firstTryOfWork = null;
             return;
         }
         stepMs = Math.Min(MaxStepMs, stepMs);
@@ -217,7 +225,7 @@ internal sealed class Lookout
             return;
         }
         // From here on, nobody else changes anything about the execution.
-        if (thread.Thread.InterruptSignaled)
+        if (_isWaiting && thread.Thread.InterruptSignaled)
         {
             // In reality, this ends the wait at once.
             thread.Thread.InterruptSignaled = false;
@@ -233,13 +241,13 @@ internal sealed class Lookout
             _isHeldUp ??= execution.Absences.IsAnybodyInTheWay(except: thread.Thread);
             var time = _isWaiting ? _waitedMs : _workedMs;
             patience = _isWaiting ? _isHeldUp.Value || _isForLock.Value ? null : WithWaiting
-                : _isHeldUp.Value ? WithSpinning : WithWork;
-            var limitMs = execution.IsRecorded
-                ? patience == null ? MinWaitOfReplayMs : WithWork.MaxMilliseconds
-                : patience?.Milliseconds ?? 0;
+                : _isHeldUp.Value && (Spins() || execution.IsInStaticConstructor) ? WithSpinning : WithWork;
+            // In a replay, others go on without a thread where they have done so before. Anywhere else, it probably goes on
+            // by itself, as it has done before.
+            var limitMs = execution.IsRecorded ? WithWork.MaxMilliseconds : patience?.Milliseconds ?? 0;
             if (time < limitMs || !(_isHeldUp.Value || execution.CanGoOnWithout(thread.Thread)))
             {
-                var next = time < limitMs ? limitMs : 2 * Math.Max(time, MinWaitOfReplayMs);
+                var next = time < limitMs ? limitMs : 2 * Math.Max(time, MinPauseInVainMs);
                 (_nextTryMs, _nextTryOfWorkMs) = _isWaiting ? (next, _nextTryOfWorkMs) : (_nextTryMs, next);
                 thread.GiveTurnBack();
                 return;
@@ -249,6 +257,33 @@ internal sealed class Lookout
         _closeLookMs = Math.Min(MaxCloseLookMs, _closeLookMs + 2 * _pauseMs);
         _thread = null;
         execution.GoOnWithoutOther(thread.Thread, new AbsenceReason(_isHeldUp == true, _isForLock.Value, patience));
+    }
+
+    /// <summary>Whether the thread has probably been running all the time, as far as it did not seem to wait.</summary>
+    private bool Spins()
+    {
+        if (_firstTryOfWork is { } first)
+        {
+            return ProcessorMs - first.ProcessorMs >= PartForSpinning * (_workedMs - first.WorkedMs);
+        }
+        _firstTryOfWork = (_workedMs, ProcessorMs);
+        // From now on, it takes some time anyway. If the lookout itself kept a processor busy, one could not tell the difference.
+        _closeLookMs = 0;
+        return true;
+    }
+
+    /// <summary>How long the threads of this process have been running, all taken together.</summary>
+    private static double ProcessorMs
+    {
+        get
+        {
+#if NET9_0_OR_GREATER
+            return Environment.CpuUsage.TotalTime.TotalMilliseconds;
+#else
+            using var process = Process.GetCurrentProcess();
+            return process.TotalProcessorTime.TotalMilliseconds;
+#endif
+        }
     }
 
     /// <summary>

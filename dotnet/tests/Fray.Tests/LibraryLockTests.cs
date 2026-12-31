@@ -66,25 +66,45 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
     [Theory]
     [InlineData("Monitor")]
     [InlineData("SpinLock")]
+    [InlineData("Undisturbed")]
     public void ThreadsThatNeverGoOnDoNoHarm(string kind)
     {
-        var target = Target<Action<Exclusive, Action<Thread>>>("OneThreadNeverGetsTheLock");
+        var target = Target<Action<Exclusive, Action<string>>>("OneThreadNeverGetsTheLock");
         var locks = new List<Exclusive>();
         var threads = new List<Thread>();
+        var reports = new List<string>();
+        void Report(string message)
+        {
+            lock (reports)
+            {
+                reports.Add(message);
+                if (message == "begin")
+                {
+                    threads.Add(Thread.CurrentThread);
+                }
+            }
+        }
         var result = Explore(() =>
         {
             locks.Add(Exclusive.With(kind));
-            target(locks[^1], threads.Add);
-        }, iterations: 5);
+            target(locks[^1], Report);
+        }, iterations: 5, timeoutMs: 5_000);
         Assert.True(result.BugFound == null, result.ErrorReport);
+        Assert.Equal(0, result.AbortedIterations);
+        Assert.Equal(5, threads.Count);
 
         // Fray interrupts them at the end. If this does not help, they keep on waiting.
-        Assert.Equal(5, threads.Count);
-        if (kind == "SpinLock")
+        if (kind == "Undisturbed")
         {
+            Assert.All(threads, thread => Assert.True(thread.IsAlive, "It does not wait."));
             locks.ForEach(exclusive => exclusive.Exit());
         }
-        Assert.All(threads, thread => Assert.True(thread.Join(10_000), "It goes on."));
+        Assert.All(threads, thread => Assert.True(thread.Join(10_000), "It is still running."));
+        Assert.Equal(kind == "Undisturbed" ? 5 : 0, reports.Count(report => report == "got the lock"));
+        Assert.DoesNotContain("went on", reports);
+
+        // Fray no longer controls anything here.
+        Target("OnlyOneAtATimeWithoutACallback", "Monitor")();
     }
 
     [Theory]
@@ -106,7 +126,7 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
     public void TimePassesWithoutThreadsThatWait(string method)
     {
         // At first, Fray waits for a while in reality as well, because others may need their time.
-        var result = Explore(Target(method), iterations: 100);
+        var result = Explore(Target(method), iterations: 100, timeoutMs: 2_000);
         Assert.True(result.BugFound == null, result.ErrorReport);
         WithoutFray.RunWithTimeouts(Target(method));
     }
@@ -130,6 +150,69 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
         var result = Explore(target);
         Assert.True(result.BugFound == null, result.ErrorReport);
         WithoutFray.Run(target);
+    }
+
+    [Fact]
+    public void ALibraryCanPutOffAnInterrupt()
+    {
+        var target = Target<Action<Action>>("ALibraryPutsOffAnInterrupt");
+        foreach (var milliseconds in new[] { 0, 20 })
+        {
+            void Call() => Undisturbed.Wait(() => Thread.Sleep(milliseconds));
+            var result = Explore(() => target(Call), iterations: 50, timeoutMs: 5_000);
+            Assert.True(result.BugFound == null, result.ErrorReport);
+            WithoutFray.Run(() => target(Call));
+        }
+    }
+
+    /// <summary>Whoever has waited is awake a moment later. Until then, the others could always be faster.</summary>
+    [Theory]
+    [InlineData("Exit")]
+    [InlineData("Return")]
+    [InlineData("Interrupt")]
+    public void EverybodyCanBeTheFirstAfterAWait(string how)
+    {
+        var target = Target<Func<string, int>>("WhoIsFirstAfterAWait");
+        var results = new int[3];
+        var result = Explore(() => results[target(how)]++);
+        Assert.True(result.BugFound == null, result.ErrorReport);
+        Assert.True(results[1] >= 10 && results[2] >= 10 && results[1] + results[2] == 200, string.Join(", ", results));
+    }
+
+    [Fact]
+    public void StopsAtAnyStep()
+    {
+        for (var maxSteps = 1; maxSteps <= 40; maxSteps++)
+        {
+            var result = FrayTestRunner.Run(Target("TwoThreadsShareASingleton"), new FrayConfiguration
+            {
+                Iterations = 5,
+                Seed = maxSteps,
+                MaxScheduledSteps = maxSteps,
+                IterationTimeoutMs = 5_000,
+            });
+            Assert.True(result.BugFound == null, $"{maxSteps} steps: {result.ErrorReport}");
+        }
+    }
+
+    /// <summary>There is more than one thing that somebody can really wait for.</summary>
+    [Fact]
+    public void LibrariesCanAlsoAnswerLater()
+    {
+        var result = FrayTestRunner.Run(Target("AStoreIsFilledAfterAnAnswer"), new FrayConfiguration
+        {
+            Iterations = 20,
+            Seed = 42,
+            IterationTimeoutMs = 5_000,
+            AllowUncontrolledThreads = true,
+        });
+        Assert.True(result.BugFound == null, result.ErrorReport);
+
+        var answer = Target<Action<Action>>("AnAnswerComesAfterACall");
+        result = Explore(() => answer(() => Thread.Sleep(50)), iterations: 5);
+        Assert.True(result.BugFound == null, result.ErrorReport);
+        // Fray does not wait for the answer any longer as soon as somebody can go on.
+        Assert.InRange(result.ElapsedMilliseconds, 0, 3_000);
     }
 
     [Fact]
@@ -158,13 +241,16 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("LoopWithYield")]
     [InlineData("LoopWithSleep")]
     [InlineData("LoopWithTimeout")]
+    [InlineData("SpinUntil")]
     [InlineData("Timer")]
     public void SlowCallsAreInTime(string how)
     {
         var target = Target<Action<Action, string>>("SomebodyWaitsForASlowCall");
         foreach (var call in new Action[] { () => Thread.Sleep(300), () => SpinWait.SpinUntil(() => false, 300) })
         {
-            var result = Explore(() => target(call, how), iterations: 5);
+            // A loop does not have to turn all the time, either.
+            var result = FrayTestRunner.Run(() => target(call, how),
+                new FrayConfiguration { Iterations = 5, Seed = 42, MaxScheduledSteps = 10_000 });
             Assert.True(result.BugFound == null, result.ErrorReport);
             Assert.Equal(0, result.AbortedIterations);
         }
@@ -200,9 +286,135 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
             time = isReplay ? millisecondsOfReplay : milliseconds);
     }
 
+    /// <summary>The others must not go on earlier, either. It does not matter what the library waits for.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AReplayIsMorePatientWithALibrary(bool isLocked)
+    {
+        var target = Target<Action<Action>>("SomebodyLooksSoonAfterACall");
+        var library = Exclusive.With("Monitor");
+        var time = 0;
+        FindsAndReplays(() => target(() => library.Run(() => Thread.Sleep(time))), "It has just done something.",
+            prepare: isReplay =>
+            {
+                if (isReplay && isLocked)
+                {
+                    using var hasLock = new ManualResetEventSlim();
+                    new Thread(() => library.Run(() =>
+                    {
+                        hasLock.Set();
+                        Thread.Sleep(600);
+                    })).Start();
+                    hasLock.Wait();
+                }
+                else if (isReplay)
+                {
+                    time = 300;
+                }
+            });
+    }
+
+    /// <summary>What Fray has noted down does not matter anymore if the bug is not there anymore, for example.</summary>
+    [Theory]
+    [InlineData("OneThreadAlone")]
+    [InlineData("ManyThreads")]
+    public void AReplayOfSomethingElseGoesOnAsUsual(string method)
+    {
+        var target = Target<Action<Action>>("SomebodyLooksDuringACall");
+        var reports = Directory.CreateTempSubdirectory("fray-");
+        try
+        {
+            var exploration = Find(() => target(() => Thread.Sleep(150)), "Somebody was busy.", SchedulerKind.Random, reports);
+            var replay = FrayTestRunner.Run(Target(method), FrayConfiguration.Replay(exploration.ReportPath!));
+            Assert.True(replay.BugFound == null, replay.ErrorReport);
+            Assert.NotNull(replay.ReplayDivergence);
+            Assert.InRange(replay.ElapsedMilliseconds, 0, 4_000);
+        }
+        finally
+        {
+            reports.Delete(recursive: true);
+        }
+    }
+
+    /// <summary>For example, because the library has cached something.</summary>
+    [Fact]
+    public void ALibraryCanDoSomethingElseInAReplay()
+    {
+        var target = Target<Action<Action>>("SomebodyLooksDuringACall");
+        var asksFray = Target<Func<bool>>("AsksFray");
+        var isLessWork = false;
+        FindsAndReplays(() => target(() =>
+        {
+            for (var i = 0; i < 5 && !isLessWork; i++)
+            {
+                asksFray();
+            }
+            Thread.Sleep(isLessWork ? 0 : 150);
+        }), "Somebody was busy.", prepare: isReplay => isLessWork = isReplay);
+    }
+
+    [Fact]
+    public void AReplayDoesNotDependOnStaticConstructors()
+    {
+        var target = _fixture.Assembly.GetType("Fray.TargetCode.LibraryLockTargets")!
+            .GetMethod("AStaticConstructorComesFirst")!;
+        // Only the first execution with each of the types runs the constructor.
+        foreach (var type in new[] { typeof(sbyte), typeof(short), typeof(int), typeof(long) })
+        {
+            var targetFor = target.MakeGenericMethod(type).CreateDelegate<Action<Action>>();
+            FindsAndReplays(() => targetFor(() => Thread.Sleep(150)), "Somebody was busy.");
+        }
+    }
+
+    [Fact]
+    public void AReplayAlsoRepeatsWhatIsNoStep()
+    {
+        var target = Target<Action<Action, Action<string>>>("EverybodyLooksAroundTheCall");
+        var time = 0;
+        var log = new List<string>();
+        void Test()
+        {
+            lock (log)
+            {
+                log.Clear();
+            }
+            target(() => Thread.Sleep(time), message =>
+            {
+                lock (log)
+                {
+                    log.Add(message);
+                }
+            });
+        }
+        foreach (var (milliseconds, millisecondsOfReplay) in new[] { (150, 0), (150, 0), (0, 150), (150, 300) })
+        {
+            List<string>? original = null;
+            FindsAndReplays(Test, "This always happens.", prepare: isReplay =>
+            {
+                original = log.ToList();
+                time = isReplay ? millisecondsOfReplay : milliseconds;
+            });
+            Assert.Equal(original, log);
+        }
+    }
+
     // -----------------------------------------------------------------
     // Bugs
     // -----------------------------------------------------------------
+
+    private static FrayResult Find(Action target, string message, SchedulerKind scheduler, DirectoryInfo reports)
+    {
+        var result = FrayTestRunner.Run(target, new FrayConfiguration
+        {
+            Iterations = 500,
+            Seed = 42,
+            Scheduler = scheduler,
+            ReportDirectory = reports.FullName,
+        });
+        Assert.True(result.BugFound?.Message == message, $"{scheduler}: {result.ErrorReport}");
+        return result;
+    }
 
     private static void FindsAndReplays(Action target, string message, SchedulerKind scheduler = SchedulerKind.Random,
         Action<bool>? prepare = null)
@@ -211,15 +423,7 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
         try
         {
             prepare?.Invoke(false);
-            var exploration = FrayTestRunner.Run(target, new FrayConfiguration
-            {
-                Iterations = 500,
-                Seed = 42,
-                Scheduler = scheduler,
-                ReportDirectory = reports.FullName,
-            });
-            Assert.True(exploration.BugFound?.Message == message, $"{scheduler}: {exploration.ErrorReport}");
-
+            var exploration = Find(target, message, scheduler, reports);
             prepare?.Invoke(true);
             var replay = FrayTestRunner.Run(target, FrayConfiguration.Replay(exploration.ReportPath!));
             Assert.True(replay.ReplayDivergence == null, $"{scheduler}: {replay.ReplayDivergence}");
@@ -267,8 +471,7 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
     public void AVerySlowCallIsNoDeadlock()
     {
         var target = Target<Action<Action, string>>("SomebodyWaitsForASlowCall");
-        var exclusive = Exclusive.With("SemaphoreSlim");
-        var result = Explore(() => exclusive.Run(() => target(() => Thread.Sleep(7_000), "")), iterations: 1);
+        var result = Explore(() => target(() => Thread.Sleep(7_000), "Callback"), iterations: 1);
         Assert.True(result.BugFound == null, result.ErrorReport);
     }
 

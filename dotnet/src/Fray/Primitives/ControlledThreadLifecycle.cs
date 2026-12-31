@@ -57,7 +57,7 @@ internal static class ControlledThreadLifecycle
             unhandled = e;
         }
         // The rest is up to Fray. However long this takes, others do not go on before.
-        if (!context.Presence.TryArriveInFray(out _))
+        if (!context.Presence.TryArriveInFray())
         {
             // Nobody waits for the thread anymore. The execution may already be over.
             return;
@@ -122,6 +122,7 @@ internal static class ControlledThreadLifecycle
     /// <summary>Returns whether the thread has ended in time.</summary>
     internal static bool Join(RunContext runContext, object thread, Func<bool> isCompleted, int millisecondsTimeout)
     {
+        using var call = RunContext.BeginCall();
         using var limit = runContext.LimitWait(millisecondsTimeout);
         if (!isCompleted() && millisecondsTimeout != Timeout.Infinite)
         {

@@ -182,25 +182,26 @@ public static class ControlledSemaphoreSlim
         ModelTimer? timer = null;
         CancellationTokenRegistration cancellation = default;
         // As in .NET, this happens elsewhere and a moment later.
+        var startEnd = ControlledCarrier.StartLater(runContext, () =>
+        {
+            runContext.BeforeObjectOperation(semaphore, MemoryOpType.MemoryWrite);
+            // Until now, it could still get a permit.
+            var isInVain = model.AsyncWaits.Remove(wait);
+            ControlledTask.BeforeCompletion(task);
+            if (isInVain && cancellationToken.IsCancellationRequested)
+            {
+                builder.SetException(new OperationCanceledException(cancellationToken));
+            }
+            else
+            {
+                builder.SetResult(!isInVain);
+            }
+        }, "semaphore-wait");
         wait.End = () =>
         {
             timer?.Stop();
             cancellation.Unregister();
-            ControlledCarrier.Start(runContext, () =>
-            {
-                runContext.BeforeObjectOperation(semaphore, MemoryOpType.MemoryWrite);
-                // Until now, it could still get a permit.
-                var isInVain = model.AsyncWaits.Remove(wait);
-                ControlledTask.BeforeCompletion(task);
-                if (isInVain && cancellationToken.IsCancellationRequested)
-                {
-                    builder.SetException(new OperationCanceledException(cancellationToken));
-                }
-                else
-                {
-                    builder.SetResult(!isInVain);
-                }
-            }, "semaphore-wait");
+            startEnd();
             wait.End = null;
         };
         if (milliseconds != Timeout.Infinite)

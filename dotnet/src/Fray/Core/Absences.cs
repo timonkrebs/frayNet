@@ -66,7 +66,7 @@ internal sealed class Absences
     /// <summary>Whether one of them waits for its turn by now.</summary>
     public bool AnyIsBack => _all.Exists(static absence => absence.Thread.Presence.IsBack);
 
-    private ControlledRandom? Recording => _runContext.Randomness as ControlledRandom;
+    private ControlledRandom? Recording => _runContext.Recording;
 
     public bool Contains(ThreadContext thread) => _all.Exists(absence => absence.Thread == thread);
 
@@ -85,7 +85,6 @@ internal sealed class Absences
     {
         _all.Remove(absence);
         var thread = absence.Thread;
-        thread.WakesAt = _runContext.Now;
         thread.PendingOperation = new ThreadResumeOperation(noTimeout: true);
         thread.State = FrayThreadState.Runnable;
     }

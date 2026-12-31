@@ -18,6 +18,7 @@ public abstract class Exclusive
         "SpinLock" => new WithSpinLock(),
         "Task" => new WithTask(),
         "Sleep" => new WithSleep(),
+        "Undisturbed" => new WithPatience(),
         _ => throw new ArgumentOutOfRangeException(nameof(kind)),
     };
 
@@ -147,6 +148,16 @@ public abstract class Exclusive
         public override void Exit() => Interlocked.Exchange(ref _end, null)!.SetResult();
     }
 
+    /// <summary>An interrupt does not end the wait.</summary>
+    private sealed class WithPatience : Exclusive
+    {
+        private readonly SemaphoreSlim _gate = new(1);
+
+        public override void Enter() => Undisturbed.Wait(() => _gate.Wait());
+
+        public override void Exit() => _gate.Release();
+    }
+
     private sealed class WithSleep : Exclusive
     {
         private int _isTaken;
@@ -160,6 +171,31 @@ public abstract class Exclusive
         }
 
         public override void Exit() => Volatile.Write(ref _isTaken, 0);
+    }
+}
+
+/// <summary>Does not let an interrupt disturb it. The next wait of the thread fails instead.</summary>
+public static class Undisturbed
+{
+    public static void Wait(Action wait)
+    {
+        var isInterrupted = false;
+        while (true)
+        {
+            try
+            {
+                wait();
+                break;
+            }
+            catch (ThreadInterruptedException)
+            {
+                isInterrupted = true;
+            }
+        }
+        if (isInterrupted)
+        {
+            Thread.CurrentThread.Interrupt();
+        }
     }
 }
 

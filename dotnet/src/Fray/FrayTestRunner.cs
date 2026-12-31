@@ -103,8 +103,9 @@ public static class FrayTestRunner
     public const string ScheduleFileName = "schedule.json";
     public const string ErrorFileName = "error.txt";
 
-    // Fray controls one execution at a time (the runtime is ambient).
-    private static readonly object Gate = new();
+    // Fray controls one execution at a time (the runtime is ambient). This is no lock: whoever waits here must not look like
+    // a thread of the test that waits for a lock (see Lookout).
+    private static readonly SemaphoreSlim Gate = new(1, 1);
 
     public static FrayResult Run(Action body) => Run(body, new FrayConfiguration());
 
@@ -120,20 +121,19 @@ public static class FrayTestRunner
             // The enclosing run holds the gate until this thread is done.
             throw new InvalidOperationException("A Fray run cannot be started from within another Fray run.");
         }
-        lock (Gate)
+        Gate.Wait();
+        try
         {
             // SURW samples by racing-operation call site, so it needs the
             // stack hashes just like timeline coverage does.
             Core.Operations.RacingOperation.ResolveStackTraceHashes =
                 config.TrackTimelineCoverage || config.Scheduler == SchedulerKind.Surw;
-            try
-            {
-                return RunInternal(body, config);
-            }
-            finally
-            {
-                Core.Operations.RacingOperation.ResolveStackTraceHashes = false;
-            }
+            return RunInternal(body, config);
+        }
+        finally
+        {
+            Core.Operations.RacingOperation.ResolveStackTraceHashes = false;
+            Gate.Release();
         }
     }
 
@@ -199,7 +199,7 @@ public static class FrayTestRunner
 
             var context = new RunContext(config, scheduler, randomness, observers, patience, lookout)
             {
-                RecordedDecisions = replayRecordings?.Count ?? 0,
+                Verifier = verifier,
             };
             Exception? harnessError = null;
             var iterationThread = new Thread(() =>
@@ -210,7 +210,6 @@ public static class FrayTestRunner
                 {
                     context.Start();
                     uncontrolled.Watch();
-                    context.BeforeTest();
                     try
                     {
                         body();

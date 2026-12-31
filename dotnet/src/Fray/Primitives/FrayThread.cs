@@ -44,6 +44,7 @@ public sealed class FrayThread
             _thread.Start();
             return;
         }
+        using var call = RunContext.BeginCall();
         _runContext = runContext;
         _context = runContext.ThreadCreate(_thread, Name);
         using var engineScope = FrayRuntime.EnterEngine();

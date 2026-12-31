@@ -78,6 +78,7 @@ internal static class ControlledCarrier
             IsBackground = true,
             Name = name,
         };
+        using var call = RunContext.BeginCall();
         context = runContext.ThreadCreate(thread, name, parent);
         context.IsPoolThread = isPoolThread;
         using var engineScope = FrayRuntime.EnterEngine();

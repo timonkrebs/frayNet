@@ -89,6 +89,15 @@ public static class LibraryLockTargets
         Expect(count == 40, $"The count is {count}.");
     }
 
+    /// <summary>There is nobody else who could go on.</summary>
+    public static void OneThreadAlone()
+    {
+        for (var i = 0; i < 20; i++)
+        {
+            Thread.Yield();
+        }
+    }
+
     /// <summary>Nobody really has to wait a minute.</summary>
     public static void AMinuteUnderTheLock()
     {
@@ -152,20 +161,36 @@ public static class LibraryLockTargets
         store.Put(1);
     }
 
-    /// <param name="lend">Gets a thread that waits for the lock, which nobody releases before the end.</param>
-    public static void OneThreadNeverGetsTheLock(Exclusive exclusive, Action<Thread> lend)
+    /// <summary>Another thread waits for the lock, which nobody releases before the end.</summary>
+    /// <param name="report">Gets to know what the other thread does.</param>
+    public static void OneThreadNeverGetsTheLock(Exclusive exclusive, Action<string> report)
     {
         exclusive.Enter();
+        var isWaiting = false;
         var thread = new Thread(() =>
         {
-            exclusive.Enter();
-            while (true)
+            var (library, tell) = (exclusive, report);
+            tell("begin");
+            // This is the last step before it waits.
+            Volatile.Write(ref isWaiting, true);
+            library.Enter();
+            tell("got the lock");
+            try
             {
                 Thread.Yield();
+                tell("went on");
+            }
+            finally
+            {
+                Thread.Yield();
+                tell("went on");
             }
         }) { IsBackground = true };
         thread.Start();
-        lend(thread);
+        while (!Volatile.Read(ref isWaiting))
+        {
+            Thread.Yield();
+        }
     }
 
     public static void AnExceptionReleasesTheLock()
@@ -206,11 +231,30 @@ public static class LibraryLockTargets
     {
         var exclusive = Exclusive.With(kind);
         exclusive.Enter();
-        var thread = new Thread(() => Throws<ThreadInterruptedException>(exclusive.Enter));
+        var thread = new Thread(() =>
+        {
+            Throws<ThreadInterruptedException>(exclusive.Enter);
+            // It only counts once.
+            Thread.Sleep(1);
+        });
         thread.Start();
         thread.Interrupt();
         thread.Join();
         exclusive.Exit();
+    }
+
+    /// <param name="call">Does not let an interrupt disturb it. The next wait fails instead.</param>
+    public static void ALibraryPutsOffAnInterrupt(Action call)
+    {
+        var thread = new Thread(() =>
+        {
+            call();
+            Throws<ThreadInterruptedException>(() => Thread.Sleep(Timeout.Infinite));
+            Thread.Sleep(1);
+        });
+        thread.Start();
+        thread.Interrupt();
+        thread.Join();
     }
 
     /// <summary>The library does not know that Fray decides when the token is canceled.</summary>
@@ -232,7 +276,7 @@ public static class LibraryLockTargets
         exclusive.Enter();
         var thread = new Thread(() => exclusive.Run(() => { }));
         thread.Start();
-        Expect(!thread.Join(100), "It must have had to wait.");
+        Expect(!thread.Join(1_000), "It must have had to wait.");
         exclusive.Exit();
         thread.Join();
     }
@@ -280,6 +324,85 @@ public static class LibraryLockTargets
 
     public static void AStaticConstructorTakesSomeTime<T>() => Both(() => Expect(Number<T>.Value == 1, "It is not ready."));
 
+    /// <summary>One thread really waits for something that the other one only has after the answer of a library.</summary>
+    public static void AStoreIsFilledAfterAnAnswer()
+    {
+        var store = new Store<int>();
+        var consumer = new Thread(() => Expect(store.Take() == 1, "It is something else."));
+        consumer.Start();
+        var mailbox = new Mailbox();
+        mailbox.AddLater(delayMs: 50);
+        store.Put(mailbox.WaitForLettersAsync().AsTask().Result);
+        consumer.Join();
+    }
+
+    /// <summary>The answer of a library only comes after a thread has gone on that waits there as well.</summary>
+    public static void AnAnswerComesAfterACall(Action call)
+    {
+        var inbox = new Inbox();
+        var thread = new Thread(() =>
+        {
+            call();
+            Thread.Yield();
+            inbox.Add(1);
+        });
+        thread.Start();
+        Expect(inbox.TakeAsync().AsTask().Result == 1, "It is another letter.");
+        thread.Join();
+    }
+
+    /// <summary>Returns which thread is the first one to go on: the second one waits for the first one before.</summary>
+    /// <param name="how">What lets it go on.</param>
+    public static int WhoIsFirstAfterAWait(string how)
+    {
+        var exclusive = Exclusive.With("Monitor");
+        var isWaiting = false;
+        var first = 0;
+        var second = new Thread(() =>
+        {
+            var library = exclusive;
+            Action goOn = () => Interlocked.CompareExchange(ref first, 2, 0);
+            // This is the last step before it waits.
+            Volatile.Write(ref isWaiting, true);
+            try
+            {
+                library.Run(goOn);
+            }
+            catch (ThreadInterruptedException)
+            {
+                goOn();
+            }
+        });
+        void LetItWait()
+        {
+            second.Start();
+            while (!Volatile.Read(ref isWaiting))
+            {
+                Thread.Yield();
+            }
+        }
+
+        switch (how)
+        {
+            case "Exit":
+                exclusive.Enter();
+                LetItWait();
+                exclusive.Exit();
+                break;
+            case "Return":
+                exclusive.Run(LetItWait);
+                break;
+            case "Interrupt":
+                exclusive.Enter();
+                LetItWait();
+                second.Interrupt();
+                break;
+        }
+        Interlocked.CompareExchange(ref first, 1, 0);
+        second.Join();
+        return first;
+    }
+
     // -----------------------------------------------------------------
     // Slow
     // -----------------------------------------------------------------
@@ -325,6 +448,12 @@ public static class LibraryLockTargets
                 {
                     Expect(clock.ElapsedMilliseconds < 5_000, "The loop took too long.");
                 }
+                break;
+            case "SpinUntil":
+                Expect(SpinWait.SpinUntil(() => Volatile.Read(ref isDone), 5_000), "The loop took too long.");
+                break;
+            case "Callback":
+                Exclusive.With("Monitor").Run(thread.Join);
                 break;
         }
         thread.Join();
@@ -392,6 +521,67 @@ public static class LibraryLockTargets
             Volatile.Write(ref isBusy, false);
         }, () => Expect(!Volatile.Read(ref isBusy), "Somebody was busy."));
     }
+
+    /// <summary>Can only happen if nobody else goes on during the call, and not right after it, either.</summary>
+    public static void SomebodyLooksSoonAfterACall(Action call)
+    {
+        var steps = 0;
+        Run(() =>
+        {
+            call();
+            Volatile.Write(ref steps, 1);
+            Volatile.Write(ref steps, 2);
+            Volatile.Write(ref steps, 3);
+        }, () => Expect(Volatile.Read(ref steps) != 2, "It has just done something."));
+    }
+
+    /// <summary>
+    /// Always fails. Who goes on after the call matters to the others, although this is not a step: the numbers and the
+    /// time are the same for all of them.
+    /// </summary>
+    /// <param name="call">Takes some time in reality.</param>
+    /// <param name="report">Gets what a thread has seen.</param>
+    public static void EverybodyLooksAroundTheCall(Action call, Action<string> report)
+    {
+        Run(() =>
+        {
+            report($"first: {Random.Shared.Next()}, {Stopwatch.GetTimestamp()}");
+            call();
+            report($"first: {Random.Shared.Next()}, {Stopwatch.GetTimestamp()}");
+        }, () =>
+        {
+            for (var i = 0; i < 3; i++)
+            {
+                report($"second: {Random.Shared.Next()}, {Stopwatch.GetTimestamp()}");
+                Thread.Yield();
+            }
+        });
+        Expect(false, "This always happens.");
+    }
+
+    // Only once per process, so that a replay does not find it anymore.
+    private static class Preparation<T>
+    {
+        public static readonly bool IsLocked = Create();
+
+        private static bool Create()
+        {
+            for (var i = 0; i < 5; i++)
+            {
+                AsksFray();
+            }
+            return AsksFray();
+        }
+    }
+
+    /// <summary>This is no step, and does not change anything.</summary>
+    public static bool AsksFray() => Monitor.IsEntered(new object());
+
+    public static void AStaticConstructorComesFirst<T>(Action call) => SomebodyLooksDuringACall(() =>
+    {
+        Expect(!Preparation<T>.IsLocked, "Nobody has locked it.");
+        call();
+    });
 
     // Is initialized under the lock, but only once per process.
     private static class Step

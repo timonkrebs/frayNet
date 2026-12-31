@@ -7,7 +7,7 @@ namespace Fray.Interception;
 /// </summary>
 public static class WaitHooks
 {
-    public static void Enter() => FrayRuntime.EnterEngine();
+    public static void Enter() => FrayRuntime.BeginPassThrough();
 
-    public static void Leave() => default(FrayRuntime.EngineScope).Dispose();
+    public static void Leave() => FrayRuntime.EndPassThrough();
 }

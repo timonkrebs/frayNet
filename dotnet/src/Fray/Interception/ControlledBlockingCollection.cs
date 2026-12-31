@@ -34,20 +34,26 @@ public static class ControlledBlockingCollection
     {
         var thread = FrayRuntime.CurrentThreadContext!;
         var models = collections.Select(collection => GetModel(runContext, collection)).ToList();
-        models.ForEach(model => model.Waiting.Add(thread));
+        using (RunContext.BeginCall())
+        {
+            models.ForEach(model => model.Waiting.Add(thread));
+        }
         try
         {
+            // The code of the collections can belong to the test.
             return runContext.WaitUntil(collections[0], ResourceType.BlockingCollection, attempt, blockedUntil,
-                cancellationToken);
+                cancellationToken, callsTest: true);
         }
         finally
         {
+            using var call = RunContext.BeginCall();
             models.ForEach(model => model.Waiting.Remove(thread));
         }
     }
 
     private static void WakeWaiting(RunContext runContext, object collection)
     {
+        using var call = RunContext.BeginCall();
         foreach (var thread in GetModel(runContext, collection).Waiting)
         {
             runContext.Wake(thread);
@@ -190,9 +196,12 @@ public static class ControlledBlockingCollection
 
     private static int Add<T>(RunContext runContext, BlockingCollection<T>[] collections, Func<int> add)
     {
-        foreach (var collection in collections)
+        using (RunContext.BeginCall())
         {
-            GetModel(runContext, collection).Adding++;
+            foreach (var collection in collections)
+            {
+                GetModel(runContext, collection).Adding++;
+            }
         }
         try
         {
@@ -200,6 +209,7 @@ public static class ControlledBlockingCollection
         }
         finally
         {
+            using var call = RunContext.BeginCall();
             foreach (var collection in collections)
             {
                 var model = GetModel(runContext, collection);
