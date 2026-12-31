@@ -559,6 +559,26 @@ jobs:
         run: |
           for f in net8.0 net10.0; do experiments/coverage.sh $f || failed=1; done
           exit ${failed:-0}
+  # Whether the tests notice deliberate mistakes.
+  mutations:
+    if: contains(github.event.head_commit.message, 'the mutations experiment')
+    name: mutations (${{ matrix.part }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+            11.0.x
+      - name: Make mistakes
+        run: experiments/mutations.py experiments/mutations.txt ${{ matrix.part }}/12
   # Failures that are found on one system are replayed on the others.
   record:
     if: contains(github.event.head_commit.message, 'all experiments')
