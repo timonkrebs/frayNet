@@ -30,6 +30,7 @@ public class StressTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("UntilASleepIsOver")]
     [InlineData("UntilADelayIsOver")]
     [InlineData("UntilAnAwaitedDelayIsOver")]
+    [InlineData("UntilTheOnlyDelayIsOver")]
     [InlineData("UntilManySleepsAreOver")]
     [InlineData("UntilASleepIsOverAfterAWait")]
     [InlineData("UntilASleepIsOverAfterAWaitInALoop")]
@@ -45,6 +46,7 @@ public class StressTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("UntilASleepIsOverUnderALock")]
     [InlineData("UntilACancelableSleepIsOver")]
     [InlineData("UntilATimerTicks")]
+    [InlineData("UntilATimerTicksThatWasPutOff")]
     [InlineData("UntilATimerHasTickedOften", 60_000)]
     [InlineData("UntilATimersTimerElapses")]
     [InlineData("UntilATokenIsCanceled")]
@@ -53,12 +55,13 @@ public class StressTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("UntilATokenIsCanceledAfterASleep")]
     [InlineData("UntilAStopwatchSaysSo", 100_000)]
     [InlineData("UntilTheirOwnStopwatchSaysSo", 100_000)]
+    [InlineData("UntilAllOfThemWork")]
     public void ThreadsStop(string method, int maxSteps = 30_000)
     {
         var target = Target<Func<TimeSpan, int>>(method);
         foreach (var scheduler in Enum.GetValues<SchedulerKind>())
         {
-            var result = FrayTestRunner.Run(() => { target(TimeSpan.FromSeconds(5)); }, new FrayConfiguration
+            var steps = Steps.CountEach(() => { target(TimeSpan.FromSeconds(5)); }, new FrayConfiguration
             {
                 // This one takes several times as long.
                 Iterations = scheduler == SchedulerKind.Surw ? 2 : 4,
@@ -66,10 +69,27 @@ public class StressTests : IClassFixture<RewrittenAssemblyFixture>
                 Scheduler = scheduler,
                 MaxScheduledSteps = maxSteps,
             });
-            AssertPasses(result, scheduler.ToString());
+            // Only the first ones wait for a long time until they are sure that the threads do not stop on their own.
+            Assert.True(steps.Count == 2 || steps[^1] < maxSteps / 2,
+                $"{scheduler}: They have taken {string.Join(", ", steps)} steps.");
         }
 
         WithoutFray.Run(patience => { target(TimeSpan.FromMilliseconds(2 * patience)); });
+    }
+
+    /// <summary>
+    /// Time passes after half of the steps. Neither the timeout of a wait that is over nor another sleep, which has only
+    /// just begun, is in its way.
+    /// </summary>
+    [Theory]
+    [InlineData("UntilASleepIsOverAfterAWait")]
+    [InlineData("UntilASleepIsOverThatBeginsLater")]
+    public void TimePassesAfterHalfOfTheSteps(string method)
+    {
+        var target = Target<Func<TimeSpan, int>>(method);
+        var steps = Steps.CountEach(() => { target(TimeSpan.FromSeconds(5)); },
+            new FrayConfiguration { Iterations = 1, Seed = 42, MaxScheduledSteps = 30_000 });
+        Assert.InRange(steps[0], 15_000, 16_000);
     }
 
     /// <summary>Time only passes with the rounds of the loop, so that it does not give up too early.</summary>
@@ -169,6 +189,12 @@ public class StressTests : IClassFixture<RewrittenAssemblyFixture>
         }
     }
 
+    /// <summary>The timeout has waited for too long, too, but it keeps its time if something else ends.</summary>
+    [Fact]
+    public void ALatePauseDoesNotShortenATimeout() =>
+        AssertPasses(FrayTestRunner.Run(Target<Action>("WaitsForWorkAfterALatePauseNextToALoop"),
+            new FrayConfiguration { Iterations = 1, Seed = 42 }), "Random");
+
     [Theory]
     [InlineData("LongWorkIsFasterThanALateSleep")]
     [InlineData("LongWorkWithPausesIsFasterThanASleep")]
@@ -198,6 +224,17 @@ public class StressTests : IClassFixture<RewrittenAssemblyFixture>
                 new FrayConfiguration { Iterations = 50, Seed = 42, Scheduler = scheduler });
             Assert.Equal("An increment is missing.", result.BugFound?.Message);
         }
+    }
+
+    /// <summary>It is not a thread's turn only because it has waited for something else than that for a long time.</summary>
+    [Theory]
+    [InlineData(SchedulerKind.Random)]
+    [InlineData(SchedulerKind.Pct)]
+    public void FindsABugAfterALongWait(SchedulerKind scheduler)
+    {
+        var result = FrayTestRunner.Run(Target<Action>("ExpectsTheOtherOneToGetTheLock"),
+            new FrayConfiguration { Iterations = 50, Seed = 42, Scheduler = scheduler, MaxScheduledSteps = 5_000 });
+        Assert.Equal("It was too slow.", result.BugFound?.Message);
     }
 
     /// <summary>It runs again in the same process, where the static constructor does not.</summary>

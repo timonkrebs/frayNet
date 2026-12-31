@@ -429,13 +429,10 @@ public sealed class RunContext
     internal void StopPolling() => _clock.StopPolling(CurrentThread());
 
     /// <summary>What code does that the current thread wakes, or the clock.</summary>
-    private Reaction CurrentReaction => _clock.CurrentReaction ?? _registeredThreads[_currentThreadIndex].Reaction.ForOthers;
+    private Reaction CurrentReaction => _clock.CurrentReaction ?? _registeredThreads[_currentThreadIndex].Reaction;
 
     /// <summary>What a thread does at first hardly takes any time in reality, either. But it may never stop.</summary>
-    internal Reaction ReactionOfNewThread() => CurrentReaction.Or(new Reaction(Step, StepsToStart)) with
-    {
-        Cause = _clock.CurrentReaction == null ? ReactionCause.Time : ReactionCause.Timer,
-    };
+    internal Reaction ReactionOfNewThread() => CurrentReaction.Or(new Reaction(Step, StepsToStart));
 
     /// <summary>What code does that goes on because of the current thread, or because of the time.</summary>
     /// <param name="since">
@@ -446,12 +443,7 @@ public sealed class RunContext
     internal Reaction ReactionAfterWait(int since, Reaction before)
     {
         var current = CurrentReaction;
-        if (since <= current.Since)
-        {
-            return current.Or(before);
-        }
-        // A server that has answered begins something new, unless it has got an answer itself.
-        return before.Cause == ReactionCause.Request && before.Since != current.Since ? default : before;
+        return since <= current.Since ? current.Or(before) : before;
     }
 
     /// <summary>Code has to wait for something.</summary>

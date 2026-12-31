@@ -390,10 +390,14 @@ public static class PunctualityTargets
     }, duration);
 
     /// <summary>Another thread needs the lock, but nobody can do anything about that.</summary>
-    public static int NextToASleeperWithALock(TimeSpan duration)
-    {
-        var exclusively = UsingALock();
-        return CountNextTo(isOver => Task.WhenAll(new Action[] { () => Thread.Sleep(duration / Times), () => { } }
+    public static int NextToASleeperWithALock(TimeSpan duration) => NextToASleeper(duration, UsingALock());
+
+    public static int NextToASleeperWithAWriterLock(TimeSpan duration) => NextToASleeper(duration, UsingAWriterLock());
+
+    public static int NextToASleeperWithAMutex(TimeSpan duration) => NextToASleeper(duration, UsingAMutex());
+
+    private static int NextToASleeper(TimeSpan duration, Action<Action> exclusively) =>
+        CountNextTo(isOver => Task.WhenAll(new Action[] { () => Thread.Sleep(duration / Times), () => { } }
             .Select(act => Task.Run(() =>
             {
                 while (!isOver())
@@ -401,7 +405,6 @@ public static class PunctualityTargets
                     exclusively(act);
                 }
             }))), duration);
-    }
 
     private static int CountNextTo(Func<Func<bool>, Task> act, TimeSpan duration, Action<Action>? exclusively = null)
     {
@@ -455,16 +458,33 @@ public static class PunctualityTargets
         }), () => ExpectProgress(counts, duration, each: 2));
     }
 
+    /// <summary>Between two pauses, this thread does so much that the others already had many turns when the next one begins.</summary>
+    public static void EverybodyWorksDuringADelay(TimeSpan duration)
+    {
+        var counts = new int[6];
+        var step = 0;
+        WhileThreadsWork(counts.Length, i =>
+        {
+            MakeSteps(ref step, 25);
+            Interlocked.Increment(ref counts[i]);
+        }, () => ExpectProgress(counts, duration, wait: time => Task.Delay(time).Wait(), act: () => MakeSteps(ref step, 300)));
+    }
+
     /// <summary>In five rounds, everybody does something.</summary>
     /// <param name="counts">How much they have done.</param>
     /// <param name="duration">How long that takes.</param>
     /// <param name="each">If this is 2, only every other thread has to do something.</param>
-    private static void ExpectProgress(int[] counts, TimeSpan duration, int each = 1)
+    /// <param name="wait">How this thread waits. By default, it sleeps.</param>
+    /// <param name="act">What it does before that.</param>
+    private static void ExpectProgress(int[] counts, TimeSpan duration, int each = 1, Action<TimeSpan>? wait = null,
+        Action? act = null)
     {
+        wait ??= Thread.Sleep;
         for (var round = 0; round < 5; round++)
         {
+            act?.Invoke();
             var before = counts.Select((_, i) => Volatile.Read(ref counts[i])).ToArray();
-            Thread.Sleep(duration / 5);
+            wait(duration / 5);
             for (var i = 0; i < counts.Length; i += each)
             {
                 Expect(Volatile.Read(ref counts[i]) > before[i], $"In round {round}, thread {i} has done nothing.");
@@ -577,6 +597,42 @@ public static class PunctualityTargets
             {
                 Expect(Volatile.Read(ref counts[i]) > 1, $"Thread {i} has not woken up.");
             }
+        });
+    }
+
+    /// <summary>One of them only waits once. When the time has come, another one has the lock that it needs to go on.</summary>
+    public static void SomebodyWakesUpWithALock(TimeSpan duration)
+    {
+        var gate = new object();
+        using var isReady = new ManualResetEvent(false);
+        var isDone = false;
+        int count = 0, step = 0;
+        WhileThreadsWork(3, _ =>
+        {
+            lock (gate)
+            {
+                count++;
+            }
+        }, () =>
+        {
+            var sleeper = Task.Run(() =>
+            {
+                MakeSteps(ref step, 300);
+                lock (gate)
+                {
+                    isReady.Set();
+                    while (Monitor.Wait(gate, duration / 5))
+                    {
+                        // Nobody has called it. This can happen nevertheless.
+                    }
+                }
+                MakeSteps(ref step, 140);
+                Volatile.Write(ref isDone, true);
+            });
+            isReady.WaitOne();
+            Thread.Sleep(duration);
+            Expect(Volatile.Read(ref isDone), "It is late.");
+            sleeper.Wait();
         });
     }
 
@@ -701,6 +757,17 @@ public static class PunctualityTargets
             gate.EnterWriteLock();
             act();
             gate.ExitWriteLock();
+        };
+    }
+
+    private static Action<Action> UsingAMutex()
+    {
+        var mutex = new Mutex();
+        return act =>
+        {
+            mutex.WaitOne();
+            act();
+            mutex.ReleaseMutex();
         };
     }
 

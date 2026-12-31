@@ -105,6 +105,32 @@ public static class WaitHandleTargets
         }), "It was not released.");
     }
 
+    /// <summary>Calls <paramref name="check"/> while this thread has a mutex, and while it does not.</summary>
+    public static void TakesAndReleasesAMutex(Action<bool> check)
+    {
+        using var mutex = new Mutex(initiallyOwned: true);
+        check(true);
+        mutex.WaitOne();
+        mutex.ReleaseMutex();
+        check(true);
+        mutex.ReleaseMutex();
+        check(false);
+        var isTaken = false;
+        var other = new Thread(() =>
+        {
+            mutex.WaitOne();
+            Volatile.Write(ref isTaken, true);
+            check(true);
+        });
+        other.Start();
+        SpinWait.SpinUntil(() => Volatile.Read(ref isTaken));
+        // The other one ends without releasing it.
+        Throws<AbandonedMutexException>(() => mutex.WaitOne());
+        check(true);
+        mutex.ReleaseMutex();
+        check(false);
+    }
+
     public static void AbandonedMutexIsReportedOnce()
     {
         var mutex = AbandonedMutex();

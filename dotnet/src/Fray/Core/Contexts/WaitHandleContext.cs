@@ -10,15 +10,15 @@ namespace Fray.Core.Contexts;
 /// and waiting threads do not miss an event that is reset again at once. For
 /// exceptions, see <see cref="HandleWait.TakesHandlesItself"/>.
 /// </summary>
-internal abstract class WaitHandleContext
+internal abstract class WaitHandleContext : Acquirable
 {
-    public ResourceInfo ResourceInfo { get; }
-
     /// <summary>The waits of the threads that are blocked on this handle, among others.</summary>
     public List<HandleWait> Waits { get; } = new();
 
-    protected WaitHandleContext(WaitHandle waitHandle, ResourceType type) =>
-        ResourceInfo = new ResourceInfo(ObjectIds.Of(waitHandle), type);
+    protected WaitHandleContext(WaitHandle waitHandle, ResourceType type)
+        : base(new ResourceInfo(ObjectIds.Of(waitHandle), type))
+    {
+    }
 
     /// <summary>Whether the handle would let the thread pass right now.</summary>
     public abstract bool IsAvailableTo(ThreadContext thread);
@@ -80,6 +80,7 @@ internal sealed class MutexContext : WaitHandleContext
         {
             _owner = thread;
             thread.OwnedMutexes.Add(this);
+            thread.AcquiredResources.Add(this);
         }
         _count++;
         var wasAbandoned = IsAbandoned;
@@ -107,6 +108,7 @@ internal sealed class MutexContext : WaitHandleContext
     private void Free()
     {
         _owner!.OwnedMutexes.Remove(this);
+        _owner.AcquiredResources.Remove(this);
         _owner = null;
         EndWaits();
     }

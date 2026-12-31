@@ -43,6 +43,17 @@ public static class StressTargets
         return Stress(() => Volatile.Read(ref isOver), () => Wait().Wait());
     }
 
+    /// <summary>It waits for nothing else, so this is no timeout.</summary>
+    public static int UntilTheOnlyDelayIsOver(TimeSpan duration)
+    {
+        var isOver = false;
+        return Stress(() => Volatile.Read(ref isOver), () =>
+        {
+            Task.WhenAny(Task.Delay(duration)).Wait();
+            Volatile.Write(ref isOver, true);
+        });
+    }
+
     public static int UntilManySleepsAreOver(TimeSpan duration)
     {
         var isOver = false;
@@ -63,6 +74,24 @@ public static class StressTargets
         var isReady = Task.Run(() => { });
         return Stress(() => !isReady.Wait(duration / 2) || Volatile.Read(ref isOver), () =>
         {
+            Thread.Sleep(duration);
+            Volatile.Write(ref isOver, true);
+        });
+    }
+
+    /// <summary>It starts after some work, but another one is late.</summary>
+    public static int UntilASleepIsOverThatBeginsLater(TimeSpan duration)
+    {
+        const int Rounds = 3_000;
+        var isOver = false;
+        var rounds = 0;
+        _ = Task.Run(() => Thread.Sleep(duration * 2));
+        return Stress(() => Volatile.Read(ref isOver), () =>
+        {
+            for (var i = 0; i < Rounds; i++)
+            {
+                Interlocked.Increment(ref rounds);
+            }
             Thread.Sleep(duration);
             Volatile.Write(ref isOver, true);
         });
@@ -250,6 +279,15 @@ public static class StressTargets
         return Stress(() => Volatile.Read(ref isOver), () => { });
     }
 
+    /// <summary>Whoever puts off a timer may do so because something has happened in time. Here, nobody does it again.</summary>
+    public static int UntilATimerTicksThatWasPutOff(TimeSpan duration)
+    {
+        var isOver = false;
+        using var timer = new Timer(_ => Volatile.Write(ref isOver, true), null, duration, Timeout.InfiniteTimeSpan);
+        timer.Change(duration, Timeout.InfiniteTimeSpan);
+        return Stress(() => Volatile.Read(ref isOver), () => { });
+    }
+
     public static int UntilATimerHasTickedOften(TimeSpan duration)
     {
         var ticks = 0;
@@ -319,6 +357,26 @@ public static class StressTargets
             }
             Volatile.Write(ref isOver, true);
         });
+    }
+
+    /// <summary>The last one of them tells the others, but it has to wait until the pool has another thread for it.</summary>
+    public static int UntilAllOfThemWork(TimeSpan duration)
+    {
+        const int count = 10;
+        var isOver = false;
+        int started = 0, total = 0;
+        Parallel.For(0, count, new ParallelOptions { MaxDegreeOfParallelism = count }, _ =>
+        {
+            if (Interlocked.Increment(ref started) == count)
+            {
+                Volatile.Write(ref isOver, true);
+            }
+            while (!Volatile.Read(ref isOver))
+            {
+                Interlocked.Increment(ref total);
+            }
+        });
+        return total;
     }
 
     /// <summary>Another thread is ready to tell it. Returns how often it has looked until that one has got its turn.</summary>
@@ -561,6 +619,34 @@ public static class StressTargets
         Expect(total == expected, "An increment is missing.");
     }
 
+    /// <summary>The other thread has waited for the lock for a long time, but it may still not be the next one that gets it.</summary>
+    public static void ExpectsTheOtherOneToGetTheLock()
+    {
+        var gate = new object();
+        int step = 0, count = 0;
+        Thread other;
+        lock (gate)
+        {
+            other = new Thread(() =>
+            {
+                lock (gate)
+                {
+                    count++;
+                }
+            });
+            other.Start();
+            for (var i = 0; i < 1_000; i++)
+            {
+                Interlocked.Increment(ref step);
+            }
+        }
+        lock (gate)
+        {
+            Expect(count == 1, "It was too slow.");
+        }
+        other.Join();
+    }
+
     // -----------------------------------------------------------------
     // Long work that comes to its end by itself. A timeout for that does not elapse.
     // -----------------------------------------------------------------
@@ -761,6 +847,24 @@ public static class StressTargets
     public static void WaitsForWorkAfterAPauseNextToALoop()
     {
         _ = Task.Run(() => Thread.Sleep(10_000));
+        WaitNextToALoop(() =>
+        {
+            Thread.Sleep(1);
+            Task.WaitAll(StartLongWork());
+        });
+    }
+
+    /// <summary>The first pause ends so late that the timeout has waited for a long time, too, but that was not in vain.</summary>
+    public static void WaitsForWorkAfterALatePauseNextToALoop() => WaitNextToALoop(() =>
+    {
+        Task.WaitAll(StartLongWork(rounds: 1_500));
+        Thread.Sleep(1);
+        _ = Task.Run(() => Thread.Sleep(10_000));
+        Task.WaitAll(StartLongWork(rounds: 2_500));
+    });
+
+    private static void WaitNextToALoop(Action act)
+    {
         var isOver = false;
         var rounds = 0;
         var other = Task.Run(() =>
@@ -770,12 +874,7 @@ public static class StressTargets
                 Interlocked.Increment(ref rounds);
             }
         });
-        var work = Task.Run(() =>
-        {
-            Thread.Sleep(1);
-            Task.WaitAll(StartLongWork());
-        });
-        Expect(work.Wait(5_000), "Gave up.");
+        Expect(Task.Run(act).Wait(5_000), "Gave up.");
         Volatile.Write(ref isOver, true);
         other.Wait();
     }

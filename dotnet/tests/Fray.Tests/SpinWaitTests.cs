@@ -65,17 +65,17 @@ public class SpinWaitTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("AsksWithoutWaiting", 1_000)]
     [InlineData("WorksInTheMeantime", 6_000)]
     [InlineData("WorksALotInTheMeantime", 15_000)]
+    [InlineData("ManyWaitTogether", 1_600)]
     public void OthersGetTheirShare(string method, int maxSteps)
     {
+        var target = Target(method);
         foreach (var scheduler in Enum.GetValues<SchedulerKind>())
         {
-            var result = FrayTestRunner.Run(Target(method),
-                new FrayConfiguration { Iterations = 30, Seed = 42, Scheduler = scheduler, MaxScheduledSteps = maxSteps });
-            Assert.True(result.BugFound == null, $"{scheduler}: {result.ErrorReport}");
-            Assert.True(result.AbortedIterations == 0, $"{scheduler}: {result.AbortedIterations} executions were cut off.");
+            var steps = Steps.CountEach(target, new FrayConfiguration { Iterations = 30, Seed = 42, Scheduler = scheduler });
+            Assert.True(steps.Max() <= maxSteps, $"{scheduler}: An execution has taken {steps.Max()} steps.");
         }
 
-        WithoutFray.RunWithTimeouts(Target(method));
+        WithoutFray.RunWithTimeouts(target);
     }
 
     /// <summary>This scheduler explores nothing, but prefers the thread that waits.</summary>

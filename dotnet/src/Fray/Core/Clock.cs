@@ -600,6 +600,7 @@ internal sealed class Clock
         var until = waits.Where(wait => !MayEnd(wait) && wait.Deadline <= next)
             .Select(wait => wait.Start + (long)(PartOfTimeouts * (wait.Deadline - wait.Start)))
             .Append(next).Min();
+        // A timeout that does not elapse now was not in vain.
         var kinds = waits.Where(wait => IsOverdue(wait) && (wait.Kind != WaitKind.Timeout || wait.Deadline == until))
             .Select(wait => wait.Kind).Distinct().ToList();
         return new Overdue(Math.Max(0, until - Now), Ends: until == next, kinds);

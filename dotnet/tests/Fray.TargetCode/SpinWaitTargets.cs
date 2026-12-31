@@ -163,6 +163,13 @@ public static class SpinWaitTargets
         }
     });
 
+    /// <summary>All of them only wait, so each of them has to look just once per millisecond.</summary>
+    public static void ManyWaitTogether()
+    {
+        void Wait() => Expect(!SpinWait.SpinUntil(() => false, 200), "It was false.");
+        Run(Wait, Wait, Wait, Wait, Wait);
+    }
+
     /// <summary>A bug: whoever waits in a loop gets to look again while the other one still works.</summary>
     public static void ReactsInTheMeantime()
     {

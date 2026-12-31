@@ -104,6 +104,37 @@ public class PrimitiveTests
         Assert.True(result.BugFound == null, result.ErrorReport);
     }
 
+    /// <summary>Also if somebody else still reads, or if it is the writer itself that does so.</summary>
+    [Fact]
+    public void WhoeverLeavesAReaderWriterLockDoesNotHaveItAnymore()
+    {
+        static void ExpectToHave(int locks) =>
+            Assert.Equal(locks, FrayRuntime.CurrentThreadContext!.AcquiredResources.Count);
+
+        var result = FrayTestRunner.Run(() =>
+        {
+            var rwLock = new FrayReaderWriterLock();
+            rwLock.EnterReadLock();
+            FrayThread.StartNew(() =>
+            {
+                rwLock.EnterReadLock();
+                ExpectToHave(1);
+                rwLock.ExitReadLock();
+                ExpectToHave(0);
+            }).Join();
+            rwLock.ExitReadLock();
+            rwLock.EnterWriteLock();
+            rwLock.EnterReadLock();
+            ExpectToHave(2);
+            rwLock.ExitWriteLock();
+            ExpectToHave(1);
+            rwLock.ExitReadLock();
+            ExpectToHave(0);
+        }, new FrayConfiguration { Iterations = 20, Seed = 42 });
+
+        Assert.True(result.BugFound == null, result.ErrorReport);
+    }
+
     [Fact]
     public void ReaderWriterLockExcludesWritersFromReaders()
     {

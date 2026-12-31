@@ -255,7 +255,6 @@ internal sealed class Resumption
             var carrier = ControlledCarrier.UnsafeStart(RunContext, Run, "async-continuation");
             carrier.Polls = _polls;
             carrier.Turns = _turns;
-            carrier.Reaction = _reactionAfterwards.Value;
         }
     }
 

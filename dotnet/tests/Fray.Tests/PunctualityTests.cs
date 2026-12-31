@@ -54,6 +54,8 @@ public class PunctualityTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("NeedsAnAsynchronousLock", FewSteps)]
     [InlineData("NextToCodeThatYields", 2 * FewSteps)]
     [InlineData("NextToASleeperWithALock")]
+    [InlineData("NextToASleeperWithAWriterLock")]
+    [InlineData("NextToASleeperWithAMutex")]
     public void IsHardlyEverLate(string method, int maxSteps = ManySteps)
     {
         var target = Target<Func<TimeSpan, int>>(method);
@@ -92,6 +94,8 @@ public class PunctualityTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("EverybodyIsReady")]
     [InlineData("EverybodyIsAlive")]
     [InlineData("EverybodyWakesUp")]
+    [InlineData("EverybodyWorksDuringADelay")]
+    [InlineData("SomebodyWakesUpWithALock")]
     public void NobodyIsLeftOut(string method, int maxSteps = ManySteps)
     {
         var target = Target<Action<TimeSpan>>(method);
