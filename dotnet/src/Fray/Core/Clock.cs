@@ -100,9 +100,6 @@ internal sealed class Clock
     /// <summary>In which step the latest <see cref="Reaction"/> has stopped because others have to do something first.</summary>
     private int _latestWaitOfReaction = -MaxStepsPerAnswer;
 
-    /// <summary>Time does not stand still any longer for those that have begun before this step.</summary>
-    private int _oldestReaction;
-
     /// <summary>In which step time has passed for the last time because nobody could or did stop working.</summary>
     private int _latestWait;
     private int _period = 1;
@@ -142,9 +139,6 @@ internal sealed class Clock
     /// <summary>What threads do that are woken or started right now. Null if time is not the reason.</summary>
     public Reaction? CurrentReaction => _isElapsing ? new Reaction(_step, _limits.Reaction) : null;
 
-    /// <summary>Whether no time has passed since this step.</summary>
-    public bool HasStoodStillSince(int step) => _latestPass <= step;
-
     /// <summary>Whether no thread waits for a tick, as far as one can tell.</summary>
     public bool IgnoresTicks => _ticksInVain >= MaxTicksInVain;
 
@@ -182,7 +176,6 @@ internal sealed class Clock
     {
         _latestPass = _step;
         _stepsOfOthers = 0;
-        _oldestReaction = Math.Min(_oldestReaction, _step);
         _period++;
     }
 
@@ -199,13 +192,11 @@ internal sealed class Clock
     /// <param name="step">See <see cref="Advance"/>.</param>
     public void OnWait(Reaction reaction, int step)
     {
-        if (IsPending(reaction))
+        if (!reaction.IsOver)
         {
             _latestWaitOfReaction = step;
         }
     }
-
-    private bool IsPending(Reaction reaction) => !reaction.IsOver && reaction.Since >= _oldestReaction;
 
     /// <summary>What had to wait for too long is over now.</summary>
     private void OnOverdue(WaitKind kind)
@@ -402,7 +393,6 @@ internal sealed class Clock
             // This does not come to an end, either.
             LoseSteps(WaitKind.Reaction);
             _stepsOfOthers = int.MaxValue;
-            _oldestReaction = int.MaxValue;
             next = new List<ThreadContext>();
         }
         return next;
@@ -410,15 +400,15 @@ internal sealed class Clock
 
     private List<ThreadContext> FindNext(IReadOnlyList<ThreadContext> threads, Predicate<ThreadContext> hasHadFewTurns)
     {
-        var reacting = FindReady(threads, thread => IsPending(thread.Reaction) && !thread.Polls.OnlyTimeHelps);
+        var reacting = FindReady(threads, thread => !thread.Reaction.IsOver);
         if (reacting.FindAll(thread => !_fairness.HasToWait(thread)) is { Count: > 0 } busy)
         {
             return busy;
         }
         // Whatever they look for or have asked for, only the others can do it.
         var locks = FindLocksOfWaitingThreads(threads);
-        if (reacting.Count > 0 || _oldestReaction <= _step && MayBeAnsweredSoon(_latestWaitOfReaction) ||
-            threads.Any(thread => IsPending(thread.Reaction) && NeedsWhatOthersUse(thread, locks)))
+        if (reacting.Count > 0 || MayBeAnsweredSoon(_latestWaitOfReaction) ||
+            threads.Any(thread => !thread.Reaction.IsOver && NeedsWhatOthersUse(thread, locks)))
         {
             return FindAnybody(threads);
         }

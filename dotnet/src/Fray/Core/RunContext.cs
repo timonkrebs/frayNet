@@ -427,16 +427,8 @@ public sealed class RunContext
     /// and again, and not for whatever comes with the time.
     /// </param>
     /// <param name="before">What it has done until then.</param>
-    /// <param name="wasTimed">Whether it wanted to wait for a time.</param>
-    internal Reaction ReactionAfterWait(int since, Reaction before, bool wasTimed)
-    {
-        if (wasTimed && before.Since < since && !_clock.HasStoodStillSince(since))
-        {
-            // It was done with that.
-            before = default;
-        }
-        return since <= CurrentReaction.Since ? CurrentReaction.Or(before) : before;
-    }
+    internal Reaction ReactionAfterWait(int since, Reaction before) =>
+        since <= CurrentReaction.Since ? CurrentReaction.Or(before) : before;
 
     /// <summary>The thread has to wait.</summary>
     internal void OnWait(ThreadContext thread)

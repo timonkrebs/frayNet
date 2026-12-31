@@ -111,14 +111,29 @@ public static class PunctualityTargets
         {
             lock (gate)
             {
+                if (isOver.WaitOne(0))
+                {
+                    return false;
+                }
                 Monitor.Wait(gate, period);
+                return true;
             }
-            return !isOver.WaitOne(0);
-        }));
+        }), stop: () =>
+        {
+            lock (gate)
+            {
+                Monitor.PulseAll(gate);
+            }
+        });
     }
 
     /// <summary>Only another thread can answer, and the others keep it busy.</summary>
-    public static int AsksAnotherThread(TimeSpan duration)
+    public static int AsksAnotherThread(TimeSpan duration) => AsksAnotherThread(duration, steps: 0);
+
+    /// <summary>The one who answers may do this for it.</summary>
+    public static int DoesMuchWithTheAnswer(TimeSpan duration) => AsksAnotherThread(duration, steps: 50);
+
+    private static int AsksAnotherThread(TimeSpan duration, int steps)
     {
         using var requests = new BlockingCollection<TaskCompletionSource<int>>(4);
         var server = Task.Run(() =>
@@ -145,7 +160,7 @@ public static class PunctualityTargets
                 await Ask();
                 act();
             }
-        }, work: () => Ask().Wait());
+        }, steps, work: () => Ask().Wait());
         requests.CompleteAdding();
         server.Wait();
         return times;
@@ -160,9 +175,75 @@ public static class PunctualityTargets
             Thread.Sleep(period);
             var next = Volatile.Read(ref question) + 1;
             Volatile.Write(ref question, next);
-            SpinWait.SpinUntil(() => Volatile.Read(ref answer) == next || isOver.WaitOne(0));
+            SpinWait.SpinUntil(() => Volatile.Read(ref answer) == next);
             return !isOver.WaitOne(0);
         }), work: () => Volatile.Write(ref answer, Volatile.Read(ref question)));
+    }
+
+    /// <summary>The one who answers looks for questions all the time. It also does what comes after the answer.</summary>
+    public static int AsksAThreadThatNeverWaits(TimeSpan duration)
+    {
+        var questions = new ConcurrentQueue<TaskCompletionSource>();
+        return Count(duration, Freely, async (act, period, isOver) =>
+        {
+            while (!isOver.WaitOne(0))
+            {
+                await Task.Delay(period);
+                var question = new TaskCompletionSource();
+                questions.Enqueue(question);
+                await question.Task;
+                act();
+            }
+        }, steps: 50, work: () =>
+        {
+            if (questions.TryDequeue(out var question))
+            {
+                question.SetResult();
+            }
+        });
+    }
+
+    /// <summary>The other one has nothing else to do, but it takes many steps.</summary>
+    public static int AsksAnotherThreadForMuch(TimeSpan duration)
+    {
+        var step = 0;
+        using var request = new SemaphoreSlim(0);
+        using var answer = new SemaphoreSlim(0);
+        var isOver = false;
+        var server = Task.Run(() =>
+        {
+            for (request.Wait(); !Volatile.Read(ref isOver); request.Wait())
+            {
+                MakeSteps(ref step, 140);
+                answer.Release();
+            }
+        });
+        var times = Count(duration, act =>
+        {
+            request.Release();
+            answer.Wait();
+            act();
+        }, OnAThread(TryWait), work: () => Interlocked.Increment(ref step));
+        Volatile.Write(ref isOver, true);
+        request.Release();
+        server.Wait();
+        return times;
+    }
+
+    /// <summary>It lets a new thread do it every time.</summary>
+    public static int StartsAnotherThread(TimeSpan duration)
+    {
+        var step = 0;
+        return Count(duration, act =>
+        {
+            var thread = new Thread(() =>
+            {
+                MakeSteps(ref step, 140);
+                act();
+            });
+            thread.Start();
+            thread.Join();
+        }, OnAThread(TryWait), work: () => Interlocked.Increment(ref step));
     }
 
     // -----------------------------------------------------------------
@@ -243,6 +324,28 @@ public static class PunctualityTargets
                 {
                     Expect(Volatile.Read(ref counts[i]) > before[i], $"In round {round}, thread {i} has done nothing.");
                 }
+            }
+        });
+    }
+
+    /// <summary>They have to do a lot before they begin.</summary>
+    public static void EverybodyIsReady(TimeSpan duration)
+    {
+        var areReady = new bool[4];
+        var step = 0;
+        WhileThreadsWork(areReady.Length, i =>
+        {
+            if (!Volatile.Read(ref areReady[i]))
+            {
+                MakeSteps(ref step, 140);
+                Volatile.Write(ref areReady[i], true);
+            }
+        }, () =>
+        {
+            Thread.Sleep(duration);
+            for (var i = 0; i < areReady.Length; i++)
+            {
+                Expect(Volatile.Read(ref areReady[i]), $"Thread {i} is not ready.");
             }
         });
     }
@@ -367,23 +470,29 @@ public static class PunctualityTargets
             await serve(act, period, isOver);
         };
 
+    private static void MakeSteps(ref int step, int count)
+    {
+        for (var i = 0; i < count; i++)
+        {
+            Volatile.Write(ref step, i);
+        }
+    }
+
     /// <param name="duration">When everything ends.</param>
     /// <param name="exclusively">What everybody needs for whatever they do.</param>
     /// <param name="serve">Does something again and again after some time.</param>
     /// <param name="steps">How many steps that takes.</param>
     /// <param name="work">What the others do all the time.</param>
+    /// <param name="stop">Tells it that everything is over, unless it finds out on its own.</param>
     private static int Count(TimeSpan duration, Action<Action> exclusively,
-        Func<Action, TimeSpan, ManualResetEvent, Task> serve, int steps = 0, Action? work = null)
+        Func<Action, TimeSpan, ManualResetEvent, Task> serve, int steps = 0, Action? work = null, Action? stop = null)
     {
         var isOver = false;
         int times = 0, step = 0, total = 0;
         using var end = new ManualResetEvent(false);
         var service = serve(() => exclusively(() =>
         {
-            for (var i = 0; i < steps; i++)
-            {
-                Volatile.Write(ref step, i);
-            }
+            MakeSteps(ref step, steps);
             Interlocked.Increment(ref times);
         }), duration / Times, end);
         work ??= () => exclusively(() => Interlocked.Increment(ref total));
@@ -396,10 +505,12 @@ public static class PunctualityTargets
         })).ToArray();
         Thread.Sleep(duration);
         var result = Volatile.Read(ref times);
-        Volatile.Write(ref isOver, true);
+        // It may still need an answer.
         end.Set();
-        Task.WaitAll(workers);
+        stop?.Invoke();
         service.Wait();
+        Volatile.Write(ref isOver, true);
+        Task.WaitAll(workers);
         return result;
     }
 }

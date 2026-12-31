@@ -63,7 +63,6 @@ public sealed class ThreadContext
     private void OnBlocked()
     {
         HasTriedInVain = _wasReady;
-        _waitsForTime = PendingOperation is BlockedOperation { IsTimed: true };
         _waitsForLock = PendingOperation is BlockedOperation { IsForLock: true };
         BlockedSince = RunContext.Step;
         RunContext.OnWait(this);
@@ -82,7 +81,7 @@ public sealed class ThreadContext
         _wasReady = true;
         Reaction = _state == FrayThreadState.Created
             ? RunContext.ReactionOfNewThread()
-            : RunContext.ReactionAfterWait(BlockedSince, Reaction, _waitsForTime);
+            : RunContext.ReactionAfterWait(BlockedSince, Reaction);
     }
 
     /// <summary>The thread has done something, and wants to go on.</summary>
@@ -144,9 +143,8 @@ public sealed class ThreadContext
     /// <summary>Whether the thread could have run since it had to wait. Maybe it has not had its turn since then.</summary>
     private bool _wasReady;
 
-    // What it has had to wait for the last time
+    /// <summary>Whether it needs a lock, or did so the last time it had to wait.</summary>
     private bool _waitsForLock;
-    private bool _waitsForTime;
 
     /// <summary>What the thread does because time has passed, or what it wants to do but has to wait for others first.</summary>
     internal Reaction Reaction { get; set; }

@@ -87,7 +87,7 @@ internal sealed class Resumption
     private bool IsTimerWork => _isPartOfTimerWork || Type == ResourceType.Timer;
 
     /// <summary>What the code does if it goes on right now.</summary>
-    private Reaction CurrentReaction => RunContext.ReactionAfterWait(_since, _reaction, wasTimed: Type == ResourceType.Timer);
+    private Reaction CurrentReaction => RunContext.ReactionAfterWait(_since, _reaction);
 
     /// <summary>Its place among the others that wait (see <see cref="RunContext.Suspend"/>).</summary>
     internal LinkedListNode<Resumption>? Place { get; set; }
