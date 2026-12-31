@@ -10,11 +10,15 @@ on:
       - 'dotnet/**'
       - '.github/workflows/dotnet.yml'
 
+env:
+  # On most computers, it is not UTC. Windows ignores this.
+  TZ: Asia/Kathmandu
+
 jobs:
   test:
     name: test (${{ matrix.os }}${{ matrix.architecture && format(', {0}', matrix.architecture) }}, ${{ matrix.configurations }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:

@@ -71,10 +71,12 @@ internal sealed class TimedLoops
                 body.Variables.Add(variable);
                 body.InitLocals = true;
             }
-            var hook = look.EndsOtherwise ? nameof(TimedLoopHooks.EnterRoundOfWait) : nameof(TimedLoopHooks.EnterRound);
-            inserter.InsertBefore(look.Call, field == null
+            Instruction[] CallWithRounds(string hook) => field == null
                 ? new[] { il.Create(OpCodes.Ldloca, variable), CallTo(hook) }
-                : new[] { il.Create(OpCodes.Ldarg, body.ThisParameter), il.Create(OpCodes.Ldflda, field), CallTo(hook) });
+                : new[] { il.Create(OpCodes.Ldarg, body.ThisParameter), il.Create(OpCodes.Ldflda, field), CallTo(hook) };
+
+            inserter.InsertBefore(look.Call,
+                CallWithRounds(look.EndsOtherwise ? nameof(TimedLoopHooks.EnterRoundOfWait) : nameof(TimedLoopHooks.EnterRound)));
             if (!look.IsCertain)
             {
                 inserter.InsertAfter(look.Call, CallTo(nameof(TimedLoopHooks.LeaveRound)));
@@ -82,10 +84,7 @@ internal sealed class TimedLoops
             // The code can get to the loop again, and in many ways.
             foreach (var next in look.Ends)
             {
-                var zero = il.Create(OpCodes.Ldc_I4_0);
-                inserter.InsertBefore(next, field == null
-                    ? new[] { zero, il.Create(OpCodes.Stloc, variable) }
-                    : new[] { il.Create(OpCodes.Ldarg, body.ThisParameter), zero, il.Create(OpCodes.Stfld, field) });
+                inserter.InsertBefore(next, CallWithRounds(nameof(TimedLoopHooks.LeaveLoop)));
             }
         }
         inserter.Complete();

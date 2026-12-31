@@ -159,6 +159,7 @@ public class StressTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("LongWorkIsFasterThanItsOwnToken")]
     [InlineData("LongWorkWithManyMeasurementsIsFasterThanATimeout")]
     [InlineData("LongWorkIsFasterThanASleep")]
+    [InlineData("WaitsForWorkAfterAPauseNextToALoop")]
     public void OthersCanDoALotBeforeTimePasses(string method)
     {
         foreach (var scheduler in Enum.GetValues<SchedulerKind>())

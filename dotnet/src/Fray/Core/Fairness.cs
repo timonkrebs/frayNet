@@ -1,3 +1,5 @@
+using Fray.Core.Randomness;
+
 namespace Fray.Core;
 
 /// <summary>
@@ -21,6 +23,7 @@ internal sealed class Fairness
     /// </summary>
     private const int MaxStepsPerLook = 10;
 
+    private readonly IRandomness _randomness;
     private readonly List<ThreadContext> _preferred = new();
     private List<ThreadContext> _next = new();
 
@@ -33,7 +36,11 @@ internal sealed class Fairness
     /// <summary>Counts what may have changed something for threads that look for it.</summary>
     private long _progress;
 
-    public Fairness(StepLimits limits) => _patience = limits.Turn;
+    public Fairness(StepLimits limits, IRandomness randomness)
+    {
+        _patience = limits.Turn;
+        _randomness = randomness;
+    }
 
     /// <summary>The current thread has looked for something in vain.</summary>
     public void OnPoll(ThreadContext thread)
@@ -108,7 +115,13 @@ internal sealed class Fairness
                 _preferred.Add(thread);
             }
         }
-        return _preferred.Count == 0 ? threads : _preferred;
+        if (_preferred.Count == 0)
+        {
+            // All of them wait. If a scheduler could prefer one now, this one would look again and again, and time only
+            // passes once everybody has done so.
+            _preferred.Add(threads[_randomness.NextInt() % threads.Count]);
+        }
+        return _preferred;
     }
 
     /// <summary>Whether the thread waits in a loop, and the others have not done enough yet for it to look again.</summary>
@@ -162,9 +175,9 @@ internal sealed class Polls
     // -----------------------------------------------------------------
 
     /// <summary>Tells how often time has passed before.</summary>
-    public int Period { get; set; }
+    public int Period { get; private set; }
 
-    /// <summary>How many there were in this period.</summary>
+    /// <summary>How many there were in this period. If there were none, the code works.</summary>
     public int Count { get; set; }
 
     /// <summary>How many milliseconds pass if nobody does anything else.</summary>
@@ -206,6 +219,15 @@ internal sealed class Polls
 
     /// <summary>Whether it already had to let others go first.</summary>
     public bool HasWaited { get; set; }
+
+    /// <summary>For the <see cref="Clock"/>, there were none yet.</summary>
+    public void BeginAnew(int period)
+    {
+        Period = period;
+        Count = 0;
+        Time = 0;
+        OnlyTimeHelps = false;
+    }
 
     public Polls Copy() => (Polls)MemberwiseClone();
 }

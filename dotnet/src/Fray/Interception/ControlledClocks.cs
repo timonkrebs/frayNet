@@ -177,6 +177,16 @@ public static class TimedLoopHooks
         }
     }
 
+    /// <summary>The code gets to a place where it goes on after the loop. It can also have come from somewhere else.</summary>
+    public static void LeaveLoop(ref int rounds)
+    {
+        if (rounds > 0)
+        {
+            rounds = 0;
+            FrayRuntime.ContextOfCallback()?.StopPolling();
+        }
+    }
+
     private static void Enter(ref int rounds, bool endsOtherwise)
     {
         if (FrayRuntime.CurrentThreadContext is { } thread)

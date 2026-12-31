@@ -29,6 +29,8 @@ public class TimedLoopTests : IClassFixture<RewrittenAssemblyFixture>
         }
     }
 
+    private static bool IsLook(string hook) => hook is nameof(TimedLoopHooks.EnterRound) or nameof(TimedLoopHooks.EnterRoundOfWait);
+
     [Theory]
     [MemberData(nameof(Loops))]
     public void KnowsWhatEndsTheLoops(string method)
@@ -36,12 +38,8 @@ public class TimedLoopTests : IClassFixture<RewrittenAssemblyFixture>
         using var module = ModuleDefinition.ReadModule(_fixture.Result.OutputPath);
         var hooks = CodeOf(module, method).Instructions.Select(i => i.Operand).OfType<MethodReference>()
             .Where(m => m.DeclaringType.Name == nameof(TimedLoopHooks)).Select(m => m.Name);
-        var ends = hooks.Where(name => name != nameof(TimedLoopHooks.LeaveRound)).Select(name => name switch
-        {
-            nameof(TimedLoopHooks.EnterRound) => LoopEnd.Time,
-            nameof(TimedLoopHooks.EnterRoundOfWait) => LoopEnd.TimeOrMore,
-            _ => throw new InvalidOperationException(name),
-        });
+        var ends = hooks.Where(IsLook)
+            .Select(name => name == nameof(TimedLoopHooks.EnterRound) ? LoopEnd.Time : LoopEnd.TimeOrMore);
 
         var expected = typeof(TimedLoopTargets).GetMethod(method)!.GetCustomAttribute<EndsWithAttribute>()!;
         Assert.Equal(expected.Ends, ends);
@@ -54,7 +52,7 @@ public class TimedLoopTests : IClassFixture<RewrittenAssemblyFixture>
         foreach (var method in Loops.Select(row => (string)row[0]))
         {
             foreach (var hook in CodeOf(module, method).Instructions.Where(i =>
-                i.Operand is MethodReference { DeclaringType.Name: nameof(TimedLoopHooks), Name: not nameof(TimedLoopHooks.LeaveRound) }))
+                i.Operand is MethodReference { DeclaringType.Name: nameof(TimedLoopHooks) } hook && IsLook(hook.Name)))
             {
                 var look = (MethodReference)hook.Next.Operand;
                 // The others may do something else instead.

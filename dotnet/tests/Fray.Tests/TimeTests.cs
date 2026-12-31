@@ -17,8 +17,14 @@ public class TimeTests : IClassFixture<RewrittenAssemblyFixture>
         _fixture.Assembly.GetType("Fray.TargetCode.TimeTargets")!.GetMethod(method)!.CreateDelegate<TDelegate>();
 
     private static FrayResult Explore(Action target, SchedulerKind scheduler = SchedulerKind.Random, int iterations = 100) =>
-        FrayTestRunner.Run(target,
-            new FrayConfiguration { Iterations = iterations, Seed = 42, Scheduler = scheduler, IterationTimeoutMs = 20_000 });
+        FrayTestRunner.Run(target, new FrayConfiguration
+        {
+            // This one takes several times as long.
+            Iterations = scheduler == SchedulerKind.Surw ? Math.Max(2, iterations / 5) : iterations,
+            Seed = 42,
+            Scheduler = scheduler,
+            IterationTimeoutMs = 20_000,
+        });
 
     private static void AssertPasses(FrayResult result, SchedulerKind scheduler)
     {
@@ -30,8 +36,8 @@ public class TimeTests : IClassFixture<RewrittenAssemblyFixture>
     {
         "DateTimeUtcNow", "DateTimeNow", "DateTimeOffsetUtcNow", "DateTimeOffsetNow", "TickCount", "TickCount64",
         "Timestamp", "Timestamps", "Elapsed", "ElapsedMilliseconds", "ElapsedTicks", "ElapsedWithoutPauses",
-        "SystemUtcNow", "SystemLocalNow", "SystemTimestamp", "SystemTimestamps", "DerivedProvider",
-        "ThroughADelegate", "OnAnotherThread", "InAnAsyncMethod",
+        "SystemUtcNow", "SystemLocalNow", "SystemTimestamp", "SystemTimestamps", "OwnUtcNow", "OwnLocalNow", "OwnTimestamp",
+        "InheritedUtcNow", "InheritedLocalNow", "InheritedTimestamp", "ThroughADelegate", "OnAnotherThread", "InAnAsyncMethod",
     };
 
     [Theory]
@@ -155,9 +161,16 @@ public class TimeTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("FailsForAMinute")]
     [InlineData("StaticConstructorsLookAtTheClock")]
     [InlineData("AnEarlierExecutionHasStartedIt")]
+    [InlineData("TheNextExecutionBeginsLater")]
+    [InlineData("EveryLookTakesAMoment")]
+    [InlineData("NoTimePassesAfterALoop")]
+    [InlineData("NoTimePassesAfterTheLastRound")]
+    [InlineData("WaitsForAMomentAfterAMinute")]
+    [InlineData("WaitsForWorkAfterALoop")]
+    [InlineData("ALibraryWaitsForAMinute")]
     public void AlsoPasses(string method)
     {
-        // Without Fray, they take long, or the time in a static field could still be to come.
+        // Without Fray, they take long, or the time in a static field could still be to come. Or it depends on the machine.
         var target = Target<Action>(method);
         foreach (var scheduler in Schedulers)
         {

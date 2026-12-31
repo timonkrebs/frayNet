@@ -29,6 +29,7 @@ public class SpinWaitTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("TakesTurnsAndYields")]
     [InlineData("TakesTurnsAndSleepsForNoTime")]
     [InlineData("TakesTurnsAndSpins")]
+    [InlineData("GetsTwoLocksInAnyOrder")]
     [InlineData("ALockThatSpinsExcludesOthers")]
     [InlineData("AStackWithoutLocksLosesNothing")]
     public void BehavesLikeInDotNet(string method)
@@ -44,8 +45,24 @@ public class SpinWaitTests : IClassFixture<RewrittenAssemblyFixture>
         WithoutFray.RunWithTimeouts(Target(method));
     }
 
+    /// <summary>In reality, it depends on the machine.</summary>
+    [Theory]
+    [InlineData("OnlyLongWaitsTakeTime")]
+    [InlineData("GivesUpBeforeItAsksAgain")]
+    public void TakesAsLongAsItShould(string method)
+    {
+        foreach (var scheduler in Enum.GetValues<SchedulerKind>())
+        {
+            var result = FrayTestRunner.Run(Target(method),
+                new FrayConfiguration { Iterations = 5, Seed = 42, Scheduler = scheduler });
+            Assert.True(result.BugFound == null, $"{scheduler}: {result.ErrorReport}");
+            Assert.True(result.AbortedIterations == 0, $"{scheduler}: {result.AbortedIterations} executions were cut off.");
+        }
+    }
+
     /// <summary>The others need 200 steps. It should not take many more, no matter how long a round of the loop is.</summary>
     [Theory]
+    [InlineData("AsksWithoutWaiting", 1_000)]
     [InlineData("WorksInTheMeantime", 6_000)]
     [InlineData("WorksALotInTheMeantime", 15_000)]
     public void OthersGetTheirShare(string method, int maxSteps)

@@ -646,8 +646,8 @@ In [rewritten](#testing-plain-code-with-the-il-rewriter) code, `DateTime`,
 `DateTimeOffset`, `Stopwatch`, `Environment.TickCount`, `Environment.TickCount64` and
 `TimeProvider.System` show this time. After a `Thread.Sleep(1000)`, a second has
 passed on all of them, although it took none in reality. Work takes no time, but every look
-at a clock shows a little more than the one before. Two threads that look at the same
-moment can see the same time, as in .NET.
+at a clock shows a little more than the one before. Only if two threads look one right after
+the other, they see the same time, as can happen in .NET.
 
 - A loop like `while (stopwatch.Elapsed < duration)` ends after a hundred rounds or two, no
   matter how long the duration is: the longer it runs, the more time passes with every

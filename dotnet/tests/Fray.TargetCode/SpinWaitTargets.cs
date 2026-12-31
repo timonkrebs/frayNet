@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using static Fray.TargetCode.Check;
 
 namespace Fray.TargetCode;
@@ -60,6 +61,48 @@ public static class SpinWaitTargets
             !SpinWait.SpinUntil(() => false, TimeSpan.FromMilliseconds(20)), "It was false.");
     }
 
+    /// <summary>Lock-free code hardly ever gets any further than the first rounds.</summary>
+    public static void OnlyLongWaitsTakeTime()
+    {
+        var watch = Stopwatch.StartNew();
+        foreach (var threshold in new[] { -1, 0, 15, 20, 30 })
+        {
+            var spinner = new SpinWait();
+            void Spin(int rounds)
+            {
+                for (var i = 0; i < rounds; i++)
+                {
+                    spinner.SpinOnce(threshold);
+                }
+            }
+
+            var roundsBefore = threshold == -1 ? 20 : Math.Max(threshold, 10);
+            Spin(roundsBefore);
+            Expect(watch.ElapsedMilliseconds == 0, $"It has taken {watch.Elapsed} with {threshold}.");
+            Spin(5);
+            Expect(watch.ElapsedMilliseconds == 5, $"It has only taken {watch.Elapsed} with {threshold}.");
+            watch.Restart();
+        }
+        for (var i = 0; i < 30; i++)
+        {
+            Thread.SpinWait(100);
+        }
+        Expect(watch.ElapsedMilliseconds == 0, $"Empty loops have taken {watch.Elapsed}.");
+
+        var asked = 0;
+        Expect(SpinWait.SpinUntil(() => ++asked > 20, 1_000) && watch.ElapsedMilliseconds == 0, $"It has taken {watch.Elapsed}.");
+        // Whoever waits for a minute does so in vain, so that it does not have to ask 60,000 times.
+        asked = 0;
+        Expect(!SpinWait.SpinUntil(() => ++asked < 0, 60_000) && asked is > 1_000 and < 3_000, $"It has asked {asked} times.");
+    }
+
+    /// <summary>It has given up as soon as the time has come, even if it could find out something else now.</summary>
+    public static void GivesUpBeforeItAsksAgain()
+    {
+        var watch = Stopwatch.StartNew();
+        Expect(!SpinWait.SpinUntil(() => watch.ElapsedMilliseconds >= 1_000, 1_000), "It has asked again.");
+    }
+
     // -----------------------------------------------------------------
     // Waiting for another thread
     // -----------------------------------------------------------------
@@ -92,6 +135,13 @@ public static class SpinWaitTargets
         while (!isDone())
         {
             Thread.SpinWait(10);
+        }
+    });
+
+    public static void AsksWithoutWaiting() => WhileAnotherThreadWorks(isDone =>
+    {
+        while (!SpinWait.SpinUntil(isDone, 0))
+        {
         }
     });
 
@@ -314,6 +364,33 @@ public static class SpinWaitTargets
         }
 
         public void Exit() => Volatile.Write(ref _isLocked, 0);
+    }
+
+    /// <summary>
+    /// Whoever does not get the second one gives up the first one as well. If both did that at the same time again and again,
+    /// this would never end.
+    /// </summary>
+    public static void GetsTwoLocksInAnyOrder()
+    {
+        static void Work(object first, object second)
+        {
+            for (var isDone = false; !isDone;)
+            {
+                if (!Monitor.TryEnter(first))
+                {
+                    continue;
+                }
+                if (Monitor.TryEnter(second))
+                {
+                    isDone = true;
+                    Monitor.Exit(second);
+                }
+                Monitor.Exit(first);
+            }
+        }
+
+        object one = new(), other = new();
+        Run(() => Work(one, other), () => Work(other, one));
     }
 
     public static void ALockThatSpinsExcludesOthers()

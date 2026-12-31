@@ -83,14 +83,26 @@ public static class ControlledSpinWait
         {
             return SpinWait.SpinUntil(condition!, millisecondsTimeout);
         }
+        if (millisecondsTimeout == 0)
+        {
+            return runContext.Polled(LibraryCode.Call(condition));
+        }
+        try
+        {
+            return SpinUntil(runContext, condition, millisecondsTimeout);
+        }
+        finally
+        {
+            runContext.StopPolling();
+        }
+    }
+
+    private static bool SpinUntil(RunContext runContext, Func<bool> condition, int millisecondsTimeout)
+    {
         using var limit = runContext.LimitWait(millisecondsTimeout);
         long waited = 0;
         for (var round = 1; !LibraryCode.Call(condition); round++)
         {
-            if (millisecondsTimeout == 0)
-            {
-                return false;
-            }
             var time = round > DefaultSleepThreshold ? Clock.PollTimeOf(round - DefaultSleepThreshold) : 0;
             runContext.Yield(time);
             CheckInterrupt(round - 1, sleeps: round > DefaultSleepThreshold);

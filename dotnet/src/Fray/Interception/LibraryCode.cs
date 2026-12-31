@@ -9,7 +9,7 @@ namespace Fray.Interception;
 internal static class LibraryCode
 {
     // The rewriter makes sure that nothing is missing in the code of the test itself.
-    private const MethodImplOptions StaysVisible = MethodImplOptions.NoOptimization;
+    private const MethodImplOptions StaysVisible = MethodImplOptions.NoOptimization | MethodImplOptions.NoInlining;
 
     [MethodImpl(StaysVisible)]
     public static void Call(Action code) => code();

@@ -92,9 +92,12 @@ public static class TimeTargets
     public static TimeSpan ElapsedTicks(Action action)
     {
         var stopwatch = new Stopwatch();
-        stopwatch.Restart();
-        action();
-        stopwatch.Stop();
+        for (var i = 0; i < 2; i++)
+        {
+            stopwatch.Restart();
+            action();
+            stopwatch.Stop();
+        }
         return Stopwatch.GetElapsedTime(0, stopwatch.ElapsedTicks);
     }
 
@@ -141,15 +144,37 @@ public static class TimeTargets
         return time.GetElapsedTime(start, time.GetTimestamp());
     }
 
-    public static TimeSpan DerivedProvider(Action action)
+    public static TimeSpan OwnUtcNow(Action action) => UtcNowOf(new Tomorrow(), action);
+
+    public static TimeSpan OwnLocalNow(Action action) => LocalNowOf(new Tomorrow(), action);
+
+    public static TimeSpan OwnTimestamp(Action action) => TimestampOf(new Tomorrow(), action);
+
+    public static TimeSpan InheritedUtcNow(Action action) => UtcNowOf(new Elsewhere(), action);
+
+    public static TimeSpan InheritedLocalNow(Action action) => LocalNowOf(new Elsewhere(), action);
+
+    public static TimeSpan InheritedTimestamp(Action action) => TimestampOf(new Elsewhere(), action);
+
+    private static TimeSpan UtcNowOf(TimeProvider time, Action action)
     {
-        var time = new Tomorrow();
-        var start = time.GetTimestamp();
-        var date = time.GetUtcNow();
+        var start = time.GetUtcNow();
         action();
-        var elapsed = time.GetElapsedTime(start);
-        Expect((time.GetUtcNow() - date - elapsed).Duration() < Second, "The clocks of the provider differ.");
-        return elapsed;
+        return time.GetUtcNow() - start;
+    }
+
+    private static TimeSpan LocalNowOf(TimeProvider time, Action action)
+    {
+        var start = time.GetLocalNow();
+        action();
+        return time.GetLocalNow() - start;
+    }
+
+    private static TimeSpan TimestampOf(TimeProvider time, Action action)
+    {
+        var start = time.GetTimestamp();
+        action();
+        return time.GetElapsedTime(start);
     }
 
     public static TimeSpan ThroughADelegate(Action action)
@@ -201,12 +226,19 @@ public static class TimeTargets
         Expect(offset.Offset == TimeZoneInfo.Local.GetUtcOffset(utc) && utcOffset.Offset == TimeSpan.Zero, "The offset is wrong.");
         Expect(utc <= local.ToUniversalTime() && local.ToUniversalTime() <= offset.UtcDateTime && offset <= utcOffset,
             "Some clocks are slower.");
-        Expect(DateTime.Today is { Hour: 0, Minute: 0, Second: 0, Millisecond: 0, Kind: DateTimeKind.Local }, "Today is wrong.");
+        var today = DateTime.Today;
+        Expect(today is { Hour: 0, Minute: 0, Second: 0, Millisecond: 0, Kind: DateTimeKind.Local } &&
+            today >= local.Date && today <= DateTime.Now, "Today is wrong.");
         var tickCount = Environment.TickCount64;
         Expect(Math.Abs(unchecked(Environment.TickCount - (int)tickCount)) < 1_000, "The number of ticks is wrong.");
         Expect(TimeProvider.System.LocalTimeZone.Equals(TimeZoneInfo.Local) &&
             TimeProvider.System.TimestampFrequency == Stopwatch.Frequency, "The provider is wrong.");
-        Expect((new Tomorrow().GetUtcNow() - TimeProvider.System.GetUtcNow()).TotalHours is > 23 and < 25, "Tomorrow is wrong.");
+        Expect((new Tomorrow().GetUtcNow() - TimeProvider.System.GetUtcNow()).TotalHours is > 23 and < 25 &&
+            Stopwatch.GetElapsedTime(Stopwatch.GetTimestamp(), new Tomorrow().GetTimestamp()).TotalHours is > 23 and < 25,
+            "Tomorrow is wrong.");
+        var elsewhere = new Elsewhere().GetLocalNow();
+        Expect(elsewhere.Offset == new TimeSpan(5, 45, 0) && elsewhere >= offset && elsewhere <= DateTimeOffset.UtcNow,
+            "The time is wrong elsewhere.");
     }
 
     public static void StopwatchesKnowTheirState()
@@ -1065,16 +1097,168 @@ public static class TimeTargets
 
     public static void StaticConstructorsLookAtTheClock()
     {
-        var time = Startup.Time;
-        var now = DateTime.UtcNow;
-        Expect(time <= now, "It has started in the future.");
+        var start = DateTime.UtcNow;
+        var time = LookAtStartup<int>.Time;
+        Expect(time < DateTime.UtcNow && Startup.Time < DateTime.UtcNow, "It has started in the future.");
+        Expect(_hasStarted || time > start, "It has started too early.");
+        _hasStarted = true;
     }
 
-    private static class LateStartup
+    private static bool _hasStarted;
+
+    /// <summary>For every type, there is another static constructor.</summary>
+    private static class LookAtStartup<T>
     {
         public static readonly DateTime Time;
 
-        static LateStartup() => Time = DateTime.UtcNow;
+        static LookAtStartup() => Time = DateTime.UtcNow;
+    }
+
+    private static (DateTime UtcNow, long TickCount, long Timestamp) _latest;
+
+    /// <summary>The last execution has seen that it is an hour later than in reality.</summary>
+    public static void TheNextExecutionBeginsLater()
+    {
+        var (utcNow, tickCount, timestamp) = _latest;
+        Expect(DateTime.UtcNow > utcNow && Environment.TickCount64 >= tickCount && Stopwatch.GetTimestamp() > timestamp,
+            "A clock has been turned back.");
+        Thread.Sleep(3_600_000);
+        _latest = (DateTime.UtcNow, Environment.TickCount64, Stopwatch.GetTimestamp());
+    }
+
+    /// <summary>But not even a millisecond.</summary>
+    public static void EveryLookTakesAMoment()
+    {
+        void Look()
+        {
+            var start = DateTime.UtcNow;
+            var latest = start;
+            for (var i = 0; i < 20; i++)
+            {
+                var now = DateTime.UtcNow;
+                Expect(now > latest && now < start.AddMilliseconds(1), $"The look has taken {now - latest}.");
+                latest = now;
+            }
+        }
+
+        Look();
+        Run(Look, Look);
+    }
+
+    /// <summary>The last one still waits, so that time passes again and again. But whoever is done works.</summary>
+    public static void NoTimePassesAfterALoop()
+    {
+        var steps = 0;
+        var isOver = false;
+        void Work(Stopwatch stopwatch, TimeSpan start)
+        {
+            for (var i = 0; i < 5; i++)
+            {
+                Interlocked.Increment(ref steps);
+                Expect((stopwatch.Elapsed - start).TotalMilliseconds < 1, $"{stopwatch.Elapsed - start} have passed.");
+            }
+        }
+
+        void Wait(int milliseconds)
+        {
+            var stopwatch = Stopwatch.StartNew();
+            TimeSpan latest;
+            var rounds = 0;
+            // As far as Fray knows, the loop can also end earlier. Otherwise, it would not wait for the work of others.
+            while ((latest = stopwatch.Elapsed).TotalMilliseconds < milliseconds && Volatile.Read(ref steps) >= 0)
+            {
+                rounds++;
+            }
+            Expect(rounds < 300, $"The others did not get their turn for {rounds} rounds.");
+            Work(stopwatch, latest);
+        }
+
+        Run(() =>
+        {
+            Wait(milliseconds: 10);
+            Volatile.Write(ref isOver, true);
+        }, () =>
+        {
+            SpinWait.SpinUntil(() => Volatile.Read(ref isOver));
+            Work(Stopwatch.StartNew(), TimeSpan.Zero);
+        }, () => Wait(milliseconds: 20));
+    }
+
+    /// <summary>In the last round, the method does not look at the clock. So the next look does not belong to the loop.</summary>
+    public static void NoTimePassesAfterTheLastRound()
+    {
+        var steps = 0;
+        var stopwatch = Stopwatch.StartNew();
+        bool Waits() => Volatile.Read(ref steps) < 50 && stopwatch.Elapsed < 60 * Second;
+        Run(() =>
+        {
+            for (var i = 0; i < 50; i++)
+            {
+                Interlocked.Increment(ref steps);
+            }
+        }, () =>
+        {
+            while (Waits())
+            {
+            }
+            var start = stopwatch.Elapsed;
+            Interlocked.Increment(ref steps);
+            var elapsed = stopwatch.Elapsed - start;
+            Expect(elapsed.TotalMilliseconds < 1, $"{elapsed} have passed.");
+        });
+    }
+
+    /// <summary>Half a second can pass at once in the first loop, but not in the second one.</summary>
+    public static void WaitsForAMomentAfterAMinute()
+    {
+        var time = TimeProvider.System;
+        var start = time.GetTimestamp();
+        while (time.GetElapsedTime(start) < 60 * Second)
+        {
+        }
+        start = time.GetTimestamp();
+        while (time.GetElapsedTime(start).TotalMilliseconds < 5)
+        {
+        }
+        var elapsed = time.GetElapsedTime(start);
+        Expect(elapsed.TotalMilliseconds < 10, $"It has taken {elapsed}.");
+    }
+
+    /// <summary>The first loop only ends through a clock, but in the second one, time cannot help.</summary>
+    public static void WaitsForWorkAfterALoop()
+    {
+        var steps = 0;
+        var isDone = false;
+        using var isOver = new ManualResetEventSlim();
+        Run(() =>
+        {
+            var stopwatch = Stopwatch.StartNew();
+            while (stopwatch.ElapsedMilliseconds < 5)
+            {
+            }
+            isOver.Set();
+            while (!Volatile.Read(ref isDone))
+            {
+                Thread.Yield();
+            }
+        }, () =>
+        {
+            isOver.Wait();
+            var stopwatch = Stopwatch.StartNew();
+            for (var i = 0; i < 200; i++)
+            {
+                Interlocked.Increment(ref steps);
+            }
+            Expect(stopwatch.ElapsedMilliseconds < 1, $"{stopwatch.Elapsed} have passed.");
+            Volatile.Write(ref isDone, true);
+        });
+    }
+
+    public static void ALibraryWaitsForAMinute()
+    {
+        var cache = new Cache(TimeProvider.System, 60 * Second);
+        cache.Fill();
+        cache.WaitUntilItIsEmpty(sleeps: false);
     }
 
     private static bool _hasStartedLate;
@@ -1084,10 +1268,10 @@ public static class TimeTargets
     {
         if (Volatile.Read(ref _hasStartedLate))
         {
-            Expect(LateStartup.Time < DateTime.UtcNow, "It has started in the future.");
+            Expect(LookAtStartup<long>.Time < DateTime.UtcNow, "It has started in the future.");
         }
         Thread.Sleep(3_600_000);
-        RuntimeHelpers.RunClassConstructor(typeof(LateStartup).TypeHandle);
+        RuntimeHelpers.RunClassConstructor(typeof(LookAtStartup<long>).TypeHandle);
         Volatile.Write(ref _hasStartedLate, true);
     }
 
@@ -1170,12 +1354,13 @@ public static class TimeTargets
     /// <summary>The time is part of the message, so a replay can be compared.</summary>
     public static void FailsAtACertainTime()
     {
+        // Only the first execution runs the static constructor.
+        Expect(LookAtStartup<string>.Time < DateTime.UtcNow, "It has started in the future.");
         var random = new Random(Environment.TickCount);
         var times = new long[2];
         Run(() => times[0] = DateTime.UtcNow.Ticks, () => times[1] = Stopwatch.GetTimestamp());
         Thread.Sleep(10);
-        Expect(false, $"{times[0]} {times[1]} {Environment.TickCount64} {DateTimeOffset.Now:O} {Startup.Time > default(DateTime)} " +
-            random.Next());
+        Expect(false, $"{times[0]} {times[1]} {Environment.TickCount64} {DateTimeOffset.Now:O} {random.Next()}");
     }
 
     // -----------------------------------------------------------------

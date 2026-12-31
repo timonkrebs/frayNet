@@ -131,6 +131,9 @@ internal sealed class Clock
     /// <summary>In which step time has passed for the last time because nobody could or did stop working.</summary>
     private int _latestWait;
 
+    /// <summary>The same, but only if the time has come then that somebody has waited for.</summary>
+    private int _latestEnd;
+
     /// <summary>In which step it makes sense to look for something that has waited for too long.</summary>
     private int _nextSearch;
     private int _period = 1;
@@ -216,9 +219,11 @@ internal sealed class Clock
     }
 
     /// <summary>The threads could not go on without that, or have not stopped working for too long.</summary>
-    private void OnWait()
+    /// <param name="ends">Whether the time has come that somebody has waited for.</param>
+    private void OnWait(bool ends)
     {
         _latestWait = _step;
+        _latestEnd = ends ? _step : _latestEnd;
         _looksInVain = 0;
         _fairness.OnTimePassed();
     }
@@ -239,7 +244,7 @@ internal sealed class Clock
     {
         _overdueCount++;
         overdue.Kinds.ForEach(LoseSteps);
-        OnWait();
+        OnWait(overdue.Ends);
     }
 
     /// <summary>Threads have worked for longer than they were allowed to.</summary>
@@ -333,16 +338,22 @@ internal sealed class Clock
         }
     }
 
+    /// <summary>What the thread has waited for in a loop is over now, so it works again. No time passes meanwhile.</summary>
+    public void StopPolling(ThreadContext thread)
+    {
+        if (thread.StaticConstructorDepth == 0)
+        {
+            thread.Polls.BeginAnew(_period);
+        }
+    }
+
     /// <summary>What it has done since time has passed for the last time: now it has to look again.</summary>
     private Polls PollsOf(ThreadContext thread)
     {
         var polls = thread.Polls;
         if (polls.Period != _period)
         {
-            polls.Period = _period;
-            polls.Count = 0;
-            polls.Time = 0;
-            polls.OnlyTimeHelps = false;
+            polls.BeginAnew(_period);
         }
         return polls;
     }
@@ -406,7 +417,7 @@ internal sealed class Clock
             }
             _now = Math.Max(_now, next);
             BeginPeriod();
-            OnWait();
+            OnWait(ends: true);
             // The real clock is coarse and may lag behind the sleep.
             while (_isReal && Now < next)
             {
@@ -591,12 +602,13 @@ internal sealed class Clock
             .Append(next).Min();
         var kinds = waits.Where(wait => IsOverdue(wait) && (wait.Kind != WaitKind.Timeout || wait.Deadline == until))
             .Select(wait => wait.Kind).Distinct().ToList();
-        return new Overdue(Math.Max(0, until - Now), kinds);
+        return new Overdue(Math.Max(0, until - Now), Ends: until == next, kinds);
 
         bool MayEnd(TimedWait wait) => wait.Kind == WaitKind.Pause || IsOverdue(wait);
     }
 
-    private bool IsOverdue(TimedWait wait) => _step - wait.Since > _limits.For(wait.Kind);
+    private bool IsOverdue(TimedWait wait) =>
+        _step - Math.Max(wait.Since, _latestEnd) > _limits.For(wait.Kind);
 
     /// <summary>Whatever ends at a certain time that is still to come.</summary>
     private IEnumerable<TimedWait> FindTimedWaits(IReadOnlyList<ThreadContext> threads, IReadOnlyList<ModelTimer> timers)
@@ -738,8 +750,9 @@ internal readonly record struct TimedWait(long Start, long Deadline, int Since, 
 
 /// <summary>Somebody has waited for too long while others were working.</summary>
 /// <param name="TimeLeft">How many milliseconds have to pass now. If this is 0, others have to do something first.</param>
+/// <param name="Ends">Whether that is the end of it.</param>
 /// <param name="Kinds">What it has waited for.</param>
-internal sealed record Overdue(long TimeLeft, List<WaitKind> Kinds);
+internal sealed record Overdue(long TimeLeft, bool Ends, List<WaitKind> Kinds);
 
 /// <summary>Something that happens at a certain time without a thread that waits for it.</summary>
 internal sealed class ModelTimer

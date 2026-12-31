@@ -57,6 +57,9 @@ internal sealed class ShownTime
     /// </summary>
     private const int LooksOutsideOfTime = 100;
 
+    /// <summary>How much later the next look is. What a static constructor sees is in between.</summary>
+    private const int TicksPerLook = 2;
+
     private static readonly TimeSpan MaxLead = TimeSpan.FromDays(10_000);
 
     /// <summary>
@@ -66,7 +69,6 @@ internal sealed class ShownTime
     private static ClockStart? _latestOfAll;
     private static readonly object Gate = new();
 
-    private readonly IRandomness _randomness;
     private readonly ClockStart _start;
     private long _looks;
     private long _latest;
@@ -75,7 +77,6 @@ internal sealed class ShownTime
 
     public ShownTime(IRandomness randomness)
     {
-        _randomness = randomness;
         var recording = randomness as ControlledRandom;
         _start = recording?.Start ?? StartNow();
         if (recording != null)
@@ -103,9 +104,9 @@ internal sealed class ShownTime
     /// <param name="decision">Counts how often Fray has chosen a thread.</param>
     public Moment Look(ThreadContext thread, long now, int decision)
     {
-        // If two threads look one right after the other, that can be at the same moment in reality.
-        var isSameMoment = decision == _decisionOfLatest + 1 && At(now) == _latest && thread.LatestLook < _latest &&
-            _randomness.NextInt() % 2 == 0;
+        // If two threads look one right after the other, that can be at the same moment in reality. If nothing at all
+        // happens in between, a test does not need to see two different times: it can also look a step later.
+        var isSameMoment = decision == _decisionOfLatest + 1 && At(now) == _latest && thread.LatestLook < _latest;
         if (!isSameMoment)
         {
             _looks++;
@@ -129,7 +130,7 @@ internal sealed class ShownTime
     /// <summary>The time without anybody looking at a clock.</summary>
     public Moment Peek(long now) => Show(At(now));
 
-    private long At(long now) => now * TimeSpan.TicksPerMillisecond + _looks;
+    private long At(long now) => now * TimeSpan.TicksPerMillisecond + _looks * TicksPerLook;
 
     private Moment Show(long ticksSinceStart)
     {

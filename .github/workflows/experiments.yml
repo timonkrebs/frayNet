@@ -578,6 +578,8 @@ jobs:
             10.0.x
             11.0.x
       - name: Make mistakes
+        env:
+          TZ: Asia/Kathmandu
         run: experiments/mutations.py experiments/mutations.txt ${{ matrix.part }}/12
   # Failures that are found on one system are replayed on the others.
   record:

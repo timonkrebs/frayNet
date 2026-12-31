@@ -3,7 +3,7 @@
 Each entry of the list: (name, target version, test filter, file below dotnet/, [(old, new)...]). Survivors do not fail the job; mistakes that do not fit do."""
 import ast, os, queue, re, shutil, signal, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__))); OUT=ROOT+'/experiments/out/mutations'; N=int(os.environ.get('WORKERS','4')); C=os.environ.get('CONFIG','Debug')
+ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__))); OUT=os.environ.get('OUT',ROOT+'/experiments/out/mutations'); N=int(os.environ.get('WORKERS','4')); C=os.environ.get('CONFIG','Debug')
 def sh(d,*a,t=600):
     p=subprocess.Popen(a,cwd=d+'/dotnet',stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,errors='replace',start_new_session=True)
     try: o,_=p.communicate(timeout=t)

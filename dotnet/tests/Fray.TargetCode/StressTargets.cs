@@ -495,19 +495,29 @@ public static class StressTargets
             });
     }
 
-    /// <summary>The same if the thread that needs it does not do much else.</summary>
+    /// <summary>The same if the thread that needs it hardly does anything else during a short sleep.</summary>
     public static int UntilASleepIsOverAfterTheSetupOfTheLastThread(TimeSpan duration)
     {
-        var isOver = false;
+        const int Sleeps = 20;
+        var sleeps = 0;
         var started = 0;
+        var isLast = new ThreadLocal<bool>();
         return Stress(
-            () => Volatile.Read(ref isOver),
             () =>
             {
-                Thread.Sleep(duration);
-                Volatile.Write(ref isOver, true);
+                var current = Volatile.Read(ref sleeps);
+                Expect(!isLast.Value || current != Sleeps / 2 || Setup<string>.Steps == 200, "The setup is not complete.");
+                return current == Sleeps;
             },
-            () => Expect(Interlocked.Increment(ref started) != 3 || Setup<string>.Steps == 200, "The setup is not complete."));
+            () =>
+            {
+                for (var i = 0; i < Sleeps; i++)
+                {
+                    Thread.Sleep(duration / Sleeps);
+                    Interlocked.Increment(ref sleeps);
+                }
+            },
+            () => isLast.Value = Interlocked.Increment(ref started) == 3);
     }
 
     private static int Stress(Func<bool> isOver, Action wait, Action? prepare = null)
@@ -745,6 +755,29 @@ public static class StressTargets
             Task.WaitAll(StartLongWork());
         });
         Expect(work.Wait(5_000), "Gave up.");
+    }
+
+    /// <summary>Another thread never stops working. So nobody has to wait, but the pause has to end nevertheless.</summary>
+    public static void WaitsForWorkAfterAPauseNextToALoop()
+    {
+        _ = Task.Run(() => Thread.Sleep(10_000));
+        var isOver = false;
+        var rounds = 0;
+        var other = Task.Run(() =>
+        {
+            while (!Volatile.Read(ref isOver))
+            {
+                Interlocked.Increment(ref rounds);
+            }
+        });
+        var work = Task.Run(() =>
+        {
+            Thread.Sleep(1);
+            Task.WaitAll(StartLongWork());
+        });
+        Expect(work.Wait(5_000), "Gave up.");
+        Volatile.Write(ref isOver, true);
+        other.Wait();
     }
 
     private static void WaitNextToASleep(Func<Task[], bool> wait)

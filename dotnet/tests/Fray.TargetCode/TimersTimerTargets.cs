@@ -355,6 +355,18 @@ public static class TimersTimerTargets
         timer.Stop();
         Thread.Sleep(100_000);
         Expect(ticks == 6, "It was stopped in time.");
+
+        // The handler is late, but it gets to know when the timer has ticked.
+        var loop = new Loop();
+        var times = new List<DateTime>();
+        using var other = new Timer(10_000) { SynchronizingObject = loop };
+        other.Elapsed += (_, e) => times.Add(e.SignalTime);
+        other.Start();
+        Thread.Sleep(25_000);
+        loop.RunNext();
+        loop.RunNext();
+        Expect((times[1] - times[0]).TotalSeconds is >= 10 and < 11 && (DateTime.Now - times[1]).TotalSeconds is >= 5 and < 6,
+            $"It has ticked at {times[0]:O} and {times[1]:O}.");
     }
 
     public static Timer CreateFor(ManualResetEventSlim ticked)

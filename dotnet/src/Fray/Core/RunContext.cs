@@ -147,7 +147,7 @@ public sealed class RunContext
         ForeignTasks = new ForeignTasks(this, patience);
         ForeignTimeouts = new ForeignTimeouts(this);
         var limits = patience.LimitsFor(randomness);
-        _fairness = new Fairness(limits);
+        _fairness = new Fairness(limits, randomness);
         _clock = new Clock(config, randomness, _fairness, patience, limits, ForeignTasks, ForeignTimeouts);
         _shownTime = new ShownTime(randomness);
     }
@@ -424,6 +424,9 @@ public sealed class RunContext
         _clock.Poll(CurrentThread(), milliseconds);
         BeforeObjectOperation(CurrentThread(), MemoryOpType.MemoryRead);
     }
+
+    /// <summary>The current thread has looked for something in a loop, but does not do that any more.</summary>
+    internal void StopPolling() => _clock.StopPolling(CurrentThread());
 
     /// <summary>What code does that the current thread wakes, or the clock.</summary>
     private Reaction CurrentReaction => _clock.CurrentReaction ?? _registeredThreads[_currentThreadIndex].Reaction.ForOthers;
