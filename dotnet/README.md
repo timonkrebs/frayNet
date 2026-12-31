@@ -764,7 +764,8 @@ Five things to know when a replay diverges:
 - What the test reads from files or the network has to be the same again. It does not
   matter whether that takes more or less time. The same goes for the few
   [random numbers](#random-numbers) that Fray does not control. On another machine, it also
-  goes for what the test learns about that, such as `Environment.ProcessorCount`.
+  goes for what the test learns about that, such as `Environment.ProcessorCount`, or the
+  time zone with `DateTime.Now`.
 - `SchedulerKind.Surw` recognizes places in the code by their stack traces, which
   change when .NET optimizes the code. It does not do that with rewritten code and
   debug builds. Release builds that only use the wrappers can diverge.
