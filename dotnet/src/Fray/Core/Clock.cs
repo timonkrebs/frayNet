@@ -322,7 +322,7 @@ internal sealed class Clock
             // No time passes. But maybe the others only wait for what somebody does who has been woken before.
             if (isLate)
             {
-                StandsStill(threads, Now);
+                _fairness.TakeTurns(FindUnfinished(threads, _ => false));
             }
         }
         else if (othersWork && StandsStill(threads, Now + time.Value))
@@ -379,50 +379,65 @@ internal sealed class Clock
         var turns = Math.Clamp(_limits.Pause / LimitPerTurn, 1, Turns.Max);
         bool HasHadFewTurns(ThreadContext thread) => thread.Turns.AreFewerThan(turns, since);
 
-        var ready = threads.Where(thread => thread.State == FrayThreadState.Runnable).ToList();
-        var next = _stepsOfOthers > _limits.Reaction
-            ? new List<ThreadContext>()
-            : FindUnfinished(threads, ready, HasHadFewTurns);
+        var next = FindUnfinished(threads, HasHadFewTurns);
+        if (next.Count == 0)
+        {
+            next = FindReady(threads, thread => thread.ReadySince <= since && HasHadFewTurns(thread));
+        }
+        _fairness.TakeTurns(next);
+        return next.Count > 0;
+    }
+
+    /// <summary>
+    /// Who has to do something so that all that began before comes to its end, or at least gets on. But time does not
+    /// wait for that forever.
+    /// </summary>
+    /// <param name="threads">All threads.</param>
+    /// <param name="hasHadFewTurns">Whether a thread has hardly done anything while others waited for a time.</param>
+    private List<ThreadContext> FindUnfinished(IReadOnlyList<ThreadContext> threads, Predicate<ThreadContext> hasHadFewTurns)
+    {
+        var next = _stepsOfOthers > _limits.Reaction ? new List<ThreadContext>() : FindNext(threads, hasHadFewTurns);
         if (next.Count > 0 && ++_stepsOfOthers > _limits.Reaction)
         {
             // This does not come to an end, either.
             LoseSteps(WaitKind.Reaction);
             _stepsOfOthers = int.MaxValue;
             _oldestReaction = int.MaxValue;
-            next.Clear();
+            next = new List<ThreadContext>();
         }
-        if (next.Count == 0)
-        {
-            next = ready.FindAll(thread => thread.ReadySince <= since && HasHadFewTurns(thread));
-        }
-        _fairness.TakeTurns(next);
-        return next.Count > 0;
+        return next;
     }
 
-    /// <summary>Who has to do something so that all that began before comes to its end, or at least gets on.</summary>
-    /// <param name="threads">All threads.</param>
-    /// <param name="ready">Those that can run.</param>
-    /// <param name="hasHadFewTurns">Whether a thread has hardly done anything while others waited for a time.</param>
-    private List<ThreadContext> FindUnfinished(IReadOnlyList<ThreadContext> threads, List<ThreadContext> ready,
-        Predicate<ThreadContext> hasHadFewTurns)
+    private List<ThreadContext> FindNext(IReadOnlyList<ThreadContext> threads, Predicate<ThreadContext> hasHadFewTurns)
     {
-        var reacting = ready.FindAll(thread => IsPending(thread.Reaction) && !thread.Polls.OnlyTimeHelps);
+        var reacting = FindReady(threads, thread => IsPending(thread.Reaction) && !thread.Polls.OnlyTimeHelps);
         if (reacting.FindAll(thread => !_fairness.HasToWait(thread)) is { Count: > 0 } busy)
         {
             return busy;
         }
         // Whatever they look for or have asked for, only the others can do it.
+        var locks = FindLocksOfWaitingThreads(threads);
         if (reacting.Count > 0 || _oldestReaction <= _step && MayBeAnsweredSoon(_latestWaitOfReaction) ||
-            threads.Any(thread => IsPending(thread.Reaction) && WaitsForOthers(thread, threads)))
+            threads.Any(thread => IsPending(thread.Reaction) && NeedsWhatOthersUse(thread, locks)))
         {
-            return ready.ToList();
+            return FindAnybody(threads);
         }
-        var starving = ready.FindAll(hasHadFewTurns);
+        var starving = FindReady(threads, hasHadFewTurns);
         return starving.Count == 0 && threads.Any(thread => hasHadFewTurns(thread) &&
-                (WaitsForOthers(thread, threads) || IsBlockedByOthers(thread) && MayBeAnsweredSoon(thread.BlockedSince)))
-            ? ready.ToList()
+                (NeedsWhatOthersUse(thread, locks) || IsBlockedByOthers(thread) && MayBeAnsweredSoon(thread.BlockedSince)))
+            ? FindAnybody(threads)
             : starving;
     }
+
+    private static List<ThreadContext> FindReady(IReadOnlyList<ThreadContext> threads, Predicate<ThreadContext> condition) =>
+        threads.Where(thread => thread.State == FrayThreadState.Runnable && condition(thread)).ToList();
+
+    /// <summary>
+    /// One of the threads has to do something, but nobody knows which. So it is the turn of the one that has waited for that
+    /// for the longest time, whatever the scheduler prefers.
+    /// </summary>
+    private List<ThreadContext> FindAnybody(IReadOnlyList<ThreadContext> threads) => FindReady(threads, _ => true)
+        .OrderBy(thread => (_fairness.HasToWait(thread), thread.WaitsForTurnSince)).Take(1).ToList();
 
     /// <summary>Whether the others have not had much time since then to do what code waits for.</summary>
     private bool MayBeAnsweredSoon(int since) => _step - since < Math.Min(MaxStepsPerAnswer, _limits.Pause);
@@ -434,11 +449,17 @@ internal sealed class Clock
     /// Whether the thread has to wait for a lock, or for something else that others need again and again, and can get
     /// it as soon as they have done something, as far as one can tell.
     /// </summary>
-    private static bool WaitsForOthers(ThreadContext thread, IReadOnlyList<ThreadContext> threads) =>
+    /// <param name="thread">The thread.</param>
+    /// <param name="locksOfWaitingThreads">These do not get free that soon.</param>
+    private static bool NeedsWhatOthersUse(ThreadContext thread, HashSet<int> locksOfWaitingThreads) =>
         LockFor(thread) is { } id
-            ? threads.Where(other => other.AcquiredResources.Any(resource => resource.ResourceInfo.Id == id))
-                .All(holder => holder.State == FrayThreadState.Runnable || LockFor(holder) != null)
+            ? !locksOfWaitingThreads.Contains(id)
             : thread is { State: FrayThreadState.Blocked, HasTriedInVain: true };
+
+    /// <summary>The locks of threads that have to wait for something else than another lock.</summary>
+    private static HashSet<int> FindLocksOfWaitingThreads(IReadOnlyList<ThreadContext> threads) => threads
+        .Where(thread => thread.State == FrayThreadState.Blocked && LockFor(thread) == null)
+        .SelectMany(thread => thread.AcquiredResources, (_, resource) => resource.ResourceInfo.Id).ToHashSet();
 
     /// <summary>The lock that the thread has to wait for, if that is the reason why it cannot run.</summary>
     private static int? LockFor(ThreadContext thread) =>

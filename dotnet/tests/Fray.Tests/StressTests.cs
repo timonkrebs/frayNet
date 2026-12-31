@@ -71,7 +71,7 @@ public class StressTests : IClassFixture<RewrittenAssemblyFixture>
                 new FrayConfiguration { Iterations = 4, Seed = 42, Scheduler = scheduler }), scheduler.ToString());
         }
 
-        WithoutFray.Run(() => target(TimeSpan.FromMilliseconds(50)));
+        WithoutFray.Run(patience => { target(TimeSpan.FromMilliseconds(2 * patience)); });
     }
 
     [Theory]
@@ -97,7 +97,7 @@ public class StressTests : IClassFixture<RewrittenAssemblyFixture>
             AssertPasses(result, scheduler.ToString());
         }
 
-        WithoutFray.Run(target);
+        WithoutFray.RunWithTimeouts(target);
     }
 
     /// <summary>
@@ -131,7 +131,7 @@ public class StressTests : IClassFixture<RewrittenAssemblyFixture>
                 scheduler.ToString());
         }
 
-        WithoutFray.Run(target);
+        WithoutFray.RunWithTimeouts(target);
     }
 
     /// <summary>After even more steps, nobody can tell whether the work ever ends.</summary>

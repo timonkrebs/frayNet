@@ -101,7 +101,7 @@ public class TimeTests : IClassFixture<RewrittenAssemblyFixture>
             AssertPasses(Explore(target, scheduler), scheduler);
         }
 
-        WithoutFray.Run(target);
+        WithoutFray.RunWithTimeouts(target);
     }
 
     [Theory]
@@ -122,7 +122,7 @@ public class TimeTests : IClassFixture<RewrittenAssemblyFixture>
             AssertPasses(Explore(target, scheduler, iterations: 30), scheduler);
         }
 
-        WithoutFray.Run(target);
+        WithoutFray.RunWithTimeouts(target);
     }
 
     [Theory]

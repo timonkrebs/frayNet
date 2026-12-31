@@ -26,7 +26,7 @@ internal sealed class Fairness
     private const int MaxStepsPerLook = 10;
 
     private readonly List<ThreadContext> _preferred = new();
-    private ThreadContext? _next;
+    private List<ThreadContext> _next = new();
     private int _patience;
 
     /// <summary>Counts what may have changed something for threads that look for it.</summary>
@@ -69,12 +69,8 @@ internal sealed class Fairness
 
     public void OnTimePassed() => _progress++;
 
-    /// <summary>
-    /// No matter what the scheduler wants, it is the turn of one of these threads now, if there are any: of the one that
-    /// has waited for that for the longest time.
-    /// </summary>
-    public void TakeTurns(IEnumerable<ThreadContext> threads) =>
-        _next = threads.MinBy(thread => (HasToWait(thread), thread.WaitsForTurnSince));
+    /// <summary>The scheduler can only choose one of these threads now, if there are any.</summary>
+    public void TakeTurns(List<ThreadContext> threads) => _next = threads;
 
     /// <summary>Which of the threads the scheduler can choose from.</summary>
     /// <param name="threads">All that could run.</param>
@@ -82,18 +78,17 @@ internal sealed class Fairness
     public IReadOnlyList<ThreadContext> Choose(IReadOnlyList<ThreadContext> threads, int decision)
     {
         var next = _next;
-        _next = null;
+        _next = new List<ThreadContext>();
         if (threads.Count == 1)
         {
             return threads;
         }
-        _preferred.Clear();
-        if (next != null && threads.Contains(next))
+        // Otherwise, the execution has been cut off since.
+        if (next.Count > 0 && next.All(thread => thread.State == FrayThreadState.Runnable))
         {
-            // Otherwise, the execution has been cut off since.
-            _preferred.Add(next);
-            return _preferred;
+            return next;
         }
+        _preferred.Clear();
         foreach (var thread in threads)
         {
             if (decision - thread.WaitsForTurnSince > _patience)

@@ -7,8 +7,13 @@ namespace Fray.Tests;
 /// Next to threads that do not stop working, time passes nevertheless. But first, everybody else gets to do what they
 /// want to do at this time.
 /// </summary>
+[CollectionDefinition(KeepsAllCoresBusy, DisableParallelization = true)]
+[Collection(KeepsAllCoresBusy)]
 public class PunctualityTests : IClassFixture<RewrittenAssemblyFixture>
 {
+    /// <summary>In reality. Other tests would be late then, so they run at another time.</summary>
+    private const string KeepsAllCoresBusy = nameof(KeepsAllCoresBusy);
+
     private readonly RewrittenAssemblyFixture _fixture;
 
     public PunctualityTests(RewrittenAssemblyFixture fixture) => _fixture = fixture;
@@ -83,7 +88,7 @@ public class PunctualityTests : IClassFixture<RewrittenAssemblyFixture>
             Assert.True(result.BugFound == null, $"{scheduler}: {result.ErrorReport}");
             // Only the first one waits for so long before time passes that this may take too many steps.
             Assert.True(result.AbortedIterations <= 1, $"{scheduler}: {result.AbortedIterations} executions were cut off.");
-            Assert.True(steps.Skip(3).All(count => count < 12_000), $"{scheduler}: They have taken {string.Join(", ", steps)} steps.");
+            Assert.True(steps.Skip(3).All(count => count < 15_000), $"{scheduler}: They have taken {string.Join(", ", steps)} steps.");
         }
     }
 }

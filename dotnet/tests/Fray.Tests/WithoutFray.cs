@@ -41,6 +41,9 @@ internal static class WithoutFray
         }
     }
 
+    /// <summary>For code that gives up after some time, although it hardly takes any if the machine has not too much to do.</summary>
+    public static void RunWithTimeouts(Action target) => Run((int _) => target());
+
     /// <summary>
     /// The code gets a method that returns once a thread waits. If a token is canceled right before,
     /// .NET 11.0.1 can miss it: an event, and whatever is built on it, like a task or a countdown, then

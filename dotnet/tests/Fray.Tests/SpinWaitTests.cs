@@ -38,7 +38,7 @@ public class SpinWaitTests : IClassFixture<RewrittenAssemblyFixture>
             Assert.True(result.AbortedIterations == 0, $"{scheduler}: {result.AbortedIterations} executions were cut off.");
         }
 
-        WithoutFray.Run(Target(method));
+        WithoutFray.RunWithTimeouts(Target(method));
     }
 
     /// <summary>The others need 200 steps. It should not take many more, no matter how long a round of the loop is.</summary>
@@ -55,7 +55,7 @@ public class SpinWaitTests : IClassFixture<RewrittenAssemblyFixture>
             Assert.True(result.AbortedIterations == 0, $"{scheduler}: {result.AbortedIterations} executions were cut off.");
         }
 
-        WithoutFray.Run(Target(method));
+        WithoutFray.RunWithTimeouts(Target(method));
     }
 
     /// <summary>This scheduler explores nothing, but prefers the thread that waits.</summary>
