@@ -262,7 +262,7 @@ public static class FrayTestRunner
                 LeaveBehind(context);
                 var hang = new FrayInternalException(
                     $"Iteration {iteration} did not finish within {config.IterationTimeoutMs}ms. " +
-                    "This usually means a controlled thread blocked outside of Fray's primitives.\n" +
+                    "Either it takes more time than that, or a thread waits for something in code that Fray does not control.\n" +
                     uncontrolled.Explain(null) + (uncontrolled.HasThreads ? "" : UncontrolledCode.RewritingHint()));
                 // Prefer a bug the engine already found over the watchdog error.
                 bugFound = context.BugFound ?? hang;

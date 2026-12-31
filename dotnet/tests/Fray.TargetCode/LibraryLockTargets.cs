@@ -152,6 +152,22 @@ public static class LibraryLockTargets
         store.Put(1);
     }
 
+    /// <param name="lend">Gets a thread that waits for the lock, which nobody releases before the end.</param>
+    public static void OneThreadNeverGetsTheLock(Exclusive exclusive, Action<Thread> lend)
+    {
+        exclusive.Enter();
+        var thread = new Thread(() =>
+        {
+            exclusive.Enter();
+            while (true)
+            {
+                Thread.Yield();
+            }
+        }) { IsBackground = true };
+        thread.Start();
+        lend(thread);
+    }
+
     public static void AnExceptionReleasesTheLock()
     {
         var attempts = 0;

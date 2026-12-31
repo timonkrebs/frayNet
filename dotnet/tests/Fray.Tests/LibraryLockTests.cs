@@ -62,6 +62,31 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
         }
     }
 
+    /// <summary>Nobody waits for such a thread at the end, and it does not go on with the test later.</summary>
+    [Theory]
+    [InlineData("Monitor")]
+    [InlineData("SpinLock")]
+    public void ThreadsThatNeverGoOnDoNoHarm(string kind)
+    {
+        var target = Target<Action<Exclusive, Action<Thread>>>("OneThreadNeverGetsTheLock");
+        var locks = new List<Exclusive>();
+        var threads = new List<Thread>();
+        var result = Explore(() =>
+        {
+            locks.Add(Exclusive.With(kind));
+            target(locks[^1], threads.Add);
+        }, iterations: 5);
+        Assert.True(result.BugFound == null, result.ErrorReport);
+
+        // Fray interrupts them at the end. If this does not help, they keep on waiting.
+        Assert.Equal(5, threads.Count);
+        if (kind == "SpinLock")
+        {
+            locks.ForEach(exclusive => exclusive.Exit());
+        }
+        Assert.All(threads, thread => Assert.True(thread.Join(10_000), "It goes on."));
+    }
+
     [Theory]
     [MemberData(nameof(Kinds))]
     public void ALibraryCanUseAnyLock(string kind)
@@ -117,6 +142,7 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
         {
             var result = Explore(TargetFor(type), iterations: 1);
             Assert.True(result.BugFound == null, result.ErrorReport);
+            Assert.InRange(result.ElapsedMilliseconds, 0, 4_000);
         }
         WithoutFray.Run(TargetFor(typeof(string)));
     }
@@ -143,6 +169,22 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
             Assert.Equal(0, result.AbortedIterations);
         }
         WithoutFray.RunWithTimeouts(() => target(() => Thread.Sleep(20), how));
+    }
+
+    /// <summary>The loop only takes more steps than it gets.</summary>
+    [Fact]
+    public void ALoopThatWaitsForALibraryIsNoLivelock()
+    {
+        var target = Target<Action<Action, string>>("SomebodyWaitsForASlowCall");
+        var result = FrayTestRunner.Run(() => target(() => Thread.Sleep(500), "Loop"), new FrayConfiguration
+        {
+            Iterations = 1,
+            Seed = 42,
+            MaxScheduledSteps = 500,
+            ReportLivelocks = true,
+        });
+        Assert.True(result.BugFound == null, result.ErrorReport);
+        Assert.Equal(1, result.AbortedIterations);
     }
 
     /// <summary>In a replay, the same thread is away at the same time, even if the library is faster or slower now.</summary>
@@ -204,16 +246,18 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
     [Fact]
     public void FindsDeadlocksWithALibrary()
     {
-        // .NET notices that somebody waits for a lock. So this does not take until the end of the time limit.
-        FindsDeadlock(Target("DeadlockWithALibrary", "Monitor"));
         FindsDeadlock(Target("DeadlockInALog"), timeoutMs: 2_000);
+        // .NET notices that somebody waits for a lock. So this does not take until the end of the time limit.
+        var result = FindsDeadlock(Target("DeadlockWithALibrary", "Monitor"), timeoutMs: 60_000);
+        Assert.InRange(result.ElapsedMilliseconds, 0, 40_000);
     }
 
     /// <summary>The threads could also just wait for a server. So Fray gives them as much time as it can.</summary>
     [Fact]
     public void FindsDeadlocksThatDoNotLookLikeOne()
     {
-        FindsDeadlock(Target("DeadlockWithALibrary", "SemaphoreSlim"), timeoutMs: 2_000);
+        var result = FindsDeadlock(Target("DeadlockWithALibrary", "SemaphoreSlim"), timeoutMs: 2_000);
+        Assert.Contains("Not rewritten: ", result.ErrorReport);
         FindsDeadlock(Target("DeadlockWithALibrary", "SpinLock"), timeoutMs: 2_000);
         FindsDeadlock(Target("DeadlockOfTwoLibraries"), timeoutMs: 2_000);
     }
@@ -228,11 +272,12 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
         Assert.True(result.BugFound == null, result.ErrorReport);
     }
 
-    private static void FindsDeadlock(Action target, int timeoutMs = 60_000)
+    private static FrayResult FindsDeadlock(Action target, int timeoutMs)
     {
         var result = Explore(target, iterations: 500, timeoutMs: timeoutMs);
         Assert.True(result.BugFound is DeadlockException, $"{result.BugFound}");
         Assert.Contains(", in code that Fray does not control", result.ErrorReport);
         Assert.Contains("Libraries can hold locks while they call the test.", result.ErrorReport);
+        return result;
     }
 }
