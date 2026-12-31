@@ -165,7 +165,7 @@ They appear as warnings of the build:
 | Warning | Meaning |
 | ------- | ------- |
 | `FRAY001` | Blocks for real or runs code on other threads, such as `AsParallel`, `BackgroundWorker` or `Dispatcher.Invoke`. Tests that use it can hang, fail for no reason or miss bugs. |
-| `FRAY002` | Works, but Fray does not switch threads there, such as `SpinWait`. Bugs around it can be missed, and a loop that waits for a change can hang. |
+| `FRAY002` | Works, but Fray does not switch threads there, such as `IAsyncResult.IsCompleted`. Bugs around it can be missed, and a loop that waits for a change can hang. |
 | `FRAY003` | One of your assemblies is used but has not been rewritten. This only happens if you name single assemblies instead of a directory. |
 
 To turn one off, add it to `NoWarn` in the test project. To let it fail the build,
@@ -344,6 +344,10 @@ scheduling points around memory accesses:
   `UnsafeObjectHooks` for the same reason (see [below](#stringbuilder-random-and-streams))
 - random numbers without a seed come from Fray, so that a replay gets the same ones
   again (see [below](#random-numbers))
+- `DateTime.UtcNow`, `Stopwatch` and the other clocks show Fray's own [time](#time). The
+  rewriter also finds the loops that run until a certain time, so that they do not need
+  thousands of rounds
+- `SpinWait` and `Thread.SpinWait` let other threads run
 - release builds run without optimizations, like debug builds: Fray recognizes
   places in the code by their stack traces, where inlined methods would be missing
 - static constructors are marked, because the runtime blocks every other thread
@@ -609,8 +613,21 @@ reading a file, [takes real time](#tasks-of-libraries).
   another thread sleeps for a moment.
 - A loop that keeps asking for something that has not happened yet, like
   `task.IsCompleted`, `resetEvent.IsSet` or `Monitor.TryEnter(gate)`, has nothing
-  else to do, and neither has a loop that calls `Thread.Yield()`. If that goes for
-  all the threads that do not wait, a millisecond passes with every round.
+  else to do, and neither has a loop that calls `Thread.Yield()` or `SpinWait.SpinOnce()`. If
+  that goes for all the threads that do not wait, a millisecond passes with every round.
+- Some threads work until another one tells them to stop, as in a stress test. If threads
+  do not come to an end after 50,000 steps, or half of `MaxScheduledSteps`, time passes
+  nevertheless: a thread that sleeps wakes up, a timer ticks, and a token is canceled that
+  they look at in their loops and that has a `CancelAfter`. In the following iterations,
+  this happens much earlier. The timeout of a thread that waits for something else, as in
+  `signal.WaitOne(100)`, only elapses if it keeps one of these from coming to its end, and
+  only after 60,000 steps: the others may still be working on what it is for.
+- In reality, such threads run next to the others. So before time passes, every thread has had
+  a turn, and those that have been woken before finish what they do first, even if they need a
+  lock or an answer of another thread for that. A heartbeat that sends something once a second
+  does so once a second, and a watchdog has no reason to complain.
+- A test that sleeps to give others the time for so many steps fails, so let it wait for
+  them instead.
 - A timer with a period never stops, but it does not hide a deadlock: if no other
   thread continues for 1,000 ticks, or for 250 in a 32-bit process, Fray assumes that none
   of them waits for a tick. The same goes for a loop that does nothing but wait for a
@@ -622,6 +639,42 @@ as long as in reality, unless `VirtualClock = true`.
 A test can also have a `TimeProvider` of its own and pass it to `Task.Delay`,
 `Task.WaitAsync` or a `CancellationTokenSource`. If it creates timers of its own, the
 timeouts elapse when one of the threads of the test says so.
+
+### Clocks
+
+In [rewritten](#testing-plain-code-with-the-il-rewriter) code, `DateTime`,
+`DateTimeOffset`, `Stopwatch`, `Environment.TickCount`, `Environment.TickCount64` and
+`TimeProvider.System` show this time. After a `Thread.Sleep(1000)`, a second has
+passed on all of them, although it took none in reality. Work takes no time, but every look
+at a clock shows a little more than the one before. Only if two threads look one right after
+the other, they see the same time, as can happen in .NET.
+
+- A loop like `while (stopwatch.Elapsed < duration)` ends after about 100 rounds if the
+  duration is a second, and after 250 if it is a minute: the longer the loop runs, the more
+  time passes with every round. If it can also end earlier, as in
+  `while (!isDone && stopwatch.Elapsed < timeout)`, or later because something restarts the
+  stopwatch, time only passes once the other threads have nothing to do. The rewriter has to
+  find such a loop. If it depends on a delegate, for example, time passes after 50,000 steps,
+  as above.
+- If others work in the meantime without looking at a clock, they get at least one step
+  for every millisecond. Such a stress test of a minute takes 60,000 steps. A much
+  shorter one finds the same bugs.
+- Threads are not punctual here either: a `Sleep(100)` can take up to half a second longer if
+  another thread sleeps or waits with a timeout at the same time. A test that does not allow
+  for that fails, as it can on a busy machine.
+- A replay shows the same times again, except for those that the test only looks at once for
+  all iterations: in the constructor of the test class, or for a static field.
+- Whatever else has a time takes it from the real clock: files, certificates, databases, and
+  libraries that are not rewritten. The clocks of the test begin with the real time, but
+  never go back, so they are ahead of it by what the iterations before have slept. Pass
+  `TimeProvider.System` to a library if possible, which then has the time of the test. Only if
+  it waits in a loop until some time has passed, that takes as long as in reality.
+- For a test that has to compare both, set `RealClocks`. Then, a loop that waits for a time
+  takes that long, and Fray does not switch threads when somebody looks at a clock.
+- `$"{stopwatch}"` is wrong while the stopwatch runs, because .NET itself looks at the clock
+  for that. Use `stopwatch.Elapsed` instead.
+- In reality, a delay sometimes ends a millisecond too early, and `Environment.TickCount64`
+  can lag behind by more than ten. Under Fray, both are exact.
 
 ## Random numbers
 
@@ -642,8 +695,7 @@ does:
 - what a library draws, unless you rewrite it as well, or pass it one of your `Random`s
 - what the test draws only once for all iterations: in the constructor of the test class, or
   for a static field, as in `static readonly int Salt = Random.Shared.Next()`
-- seeds from the clock, as in `new Random(Environment.TickCount)`, and
-  `Path.GetRandomFileName()`
+- `Path.GetRandomFileName()`
 - hash codes of strings and `HashCode.Combine`, which .NET changes with every process
 - hash codes of objects without a `GetHashCode` of their own, and the ids of threads and
   tasks
@@ -654,20 +706,21 @@ An iteration that takes more than `MaxScheduledSteps` steps (100,000 by
 default) is cut off, because it is probably stuck in an endless loop:
 
 - `[FrayFact]` with the default `Random` scheduler fails and shows where the
-  loop is. `Random` lets every thread run sooner or later, so a correct
+  loop is. `Random` lets every thread run again and again, so a correct
   spin-wait ends long before the limit.
-- The limit proves nothing with a scheduler that can starve the thread a
-  spin-wait is waiting for (FIFO always does, PCT and POS sometimes), nor while
-  a thread waits for a timeout: a loop that only reads a field until then never
-  ends, because no time passes. `Thread.Yield()` in the loop helps. In these cases
-  `[FrayFact]` only fails if no iteration finished; otherwise the test output says
-  how many were cut off.
+- With the other schedulers, it ends as well, but maybe not that early. If a thread only
+  looks for something in vain, others go first, whatever the scheduler prefers. But if it
+  waits by reading a field, Fray does not know that, and the others get their turn
+  after 10,000 steps at the latest, or a tenth of the limit. `Thread.Yield()` or a `SpinWait`
+  in the loop helps.
+- The limit proves nothing while a thread waits for a [time](#time) that has not come yet,
+  such as the end of a `Thread.Sleep`: this may be what ends the loop of another one.
+- In the last two cases, `[FrayFact]` only fails if no iteration finished. Otherwise, the
+  test output says how many were cut off.
 - `FrayTestRunner.Run` counts such iterations in `FrayResult.AbortedIterations`,
   and with `ReportLivelocks` it reports them like `[FrayFact]` does.
 
-If the test simply needs more steps, raise the limit. If it uses `Thread.Sleep`
-to give a background loop time to work, and the loop never yields, run the test
-through `FrayTestRunner.Run` with `SleepAsYield`.
+If the test simply needs more steps, raise the limit.
 
 ## Reports and replay
 
@@ -676,8 +729,8 @@ With `ReportDirectory` set, the first failing iteration writes:
 - `recording.json` — every scheduling decision up to the bug
 - `random.json` — all random values drawn, by the scheduler as well as by the
   engine itself (spurious wakeups, signal choice, [random numbers](#random-numbers) of the
-  test), and whether the [tasks of libraries](#tasks-of-libraries) had completed whenever
-  that mattered
+  test), whether the [tasks of libraries](#tasks-of-libraries) had completed whenever
+  that mattered, and what the [clocks](#clocks) showed at the beginning
 - `schedule.json` — the scheduler and its state
 - `error.txt` — the failure. For a deadlock, it lists the threads that are blocked, and the
   async methods that wait for something
@@ -711,7 +764,8 @@ Five things to know when a replay diverges:
 - What the test reads from files or the network has to be the same again. It does not
   matter whether that takes more or less time. The same goes for the few
   [random numbers](#random-numbers) that Fray does not control. On another machine, it also
-  goes for what the test learns about that, such as `Environment.ProcessorCount`.
+  goes for what the test learns about that, such as `Environment.ProcessorCount`, or the
+  time zone with `DateTime.Now`.
 - `SchedulerKind.Surw` recognizes places in the code by their stack traces, which
   change when .NET optimizes the code. It does not do that with rewritten code and
   debug builds. Release builds that only use the wrappers can diverge.
