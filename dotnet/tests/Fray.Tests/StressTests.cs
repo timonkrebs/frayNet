@@ -69,7 +69,7 @@ public class StressTests : IClassFixture<RewrittenAssemblyFixture>
             AssertPasses(result, scheduler.ToString());
         }
 
-        WithoutFray.Run(() => target(TimeSpan.FromMilliseconds(50)));
+        WithoutFray.Run(patience => { target(TimeSpan.FromMilliseconds(2 * patience)); });
     }
 
     /// <summary>Time only passes with the rounds of the loop, so that it does not give up too early.</summary>
@@ -200,11 +200,13 @@ public class StressTests : IClassFixture<RewrittenAssemblyFixture>
     }
 
     /// <summary>It runs again in the same process, where the static constructor does not.</summary>
-    [Fact]
-    public void AReplayDoesNotNeedTheStaticConstructor()
+    [Theory]
+    [InlineData("UntilASleepIsOverAfterASetup", SchedulerKind.Random)]
+    [InlineData("UntilASleepIsOverAfterTheSetupOfTheLastThread", SchedulerKind.Fifo)]
+    public void AReplayDoesNotNeedTheStaticConstructor(string method, SchedulerKind scheduler)
     {
-        var target = Target<Func<TimeSpan, int>>("UntilASleepIsOverAfterASetup");
-        AssertRepeatable(() => target(TimeSpan.FromHours(1)), SchedulerKind.Random);
+        var target = Target<Func<TimeSpan, int>>(method);
+        AssertRepeatable(() => target(TimeSpan.FromHours(1)), scheduler);
     }
 
     /// <summary>The scheduler always prefers the thread that waits.</summary>

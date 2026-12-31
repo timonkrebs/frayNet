@@ -119,6 +119,9 @@ public class TimeTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("WaitsForShortMoments")]
     [InlineData("DoesNotGiveUpTooEarly")]
     [InlineData("ALibraryCallsCodeThatWaits")]
+    [InlineData("WaitsForOneThingAfterAnother")]
+    [InlineData("EndsWhenNothingHappensForSomeTime")]
+    [InlineData("EndsWhenOthersHaveDoneNothingForSomeTime")]
     [InlineData("GivesUpInTheEnd")]
     public void LoopsEndAfterSomeTime(string method)
     {
@@ -182,6 +185,33 @@ public class TimeTests : IClassFixture<RewrittenAssemblyFixture>
             new FrayConfiguration { Iterations = 1, MaxScheduledSteps = 2_000, ReportLivelocks = true });
         Assert.IsType<LivenessException>(result.BugFound);
     }
+
+    /// <summary>
+    /// Fray finds a library in the stack trace. As soon as .NET optimizes the code, methods can be missing there. That takes
+    /// some time, so every way is tried often.
+    /// </summary>
+    [Fact]
+    public void NobodyElseRunsWhileALibraryHoldsItsLock()
+    {
+#if DEBUG
+        const int iterations = 40; // Nothing gets optimized.
+#else
+        const int iterations = 1_000;
+#endif
+        var target = Target<Action<Action<string>>>("LooksAtTheClockInManyWays");
+        var switches = new SortedDictionary<string, int>();
+        var result = Explore(() => target(way => switches[way] = switches.GetValueOrDefault(way) + 1), iterations: iterations);
+        AssertPasses(result, SchedulerKind.Random);
+
+        var unexpected = switches.Where(way => !way.Key.StartsWith("own ") || way.Value < iterations / 4);
+        Assert.Equal("", string.Join(", ", unexpected.Select(way => $"{way.Key}: {way.Value}")));
+        Assert.Equal(7, switches.Count);
+    }
+
+    /// <summary>A test must not depend on the speed of the machine.</summary>
+    [Fact]
+    public void NoTimePassesWhileALibraryWorks() =>
+        AssertPasses(Explore(Target<Action>("ALibraryTakesALotOfTime"), SchedulerKind.Random, iterations: 2), SchedulerKind.Random);
 
     /// <summary>A loop looks at them a lot more often than there are steps.</summary>
     [Theory]

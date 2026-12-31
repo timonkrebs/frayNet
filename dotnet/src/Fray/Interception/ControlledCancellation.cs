@@ -371,7 +371,7 @@ public static class ControlledCancellationToken
         return callback == null
             ? token.Register(callback!, state, useSynchronizationContext)
             : CancellationCallbacks.Register(token,
-                run => original.Register(s => run(() => callback(s)), state, useSynchronizationContext));
+                run => original.Register(s => run(() => LibraryCode.Call(callback, s)), state, useSynchronizationContext));
     }
 
     public static CancellationTokenRegistration Register(ref CancellationToken token,
@@ -381,7 +381,7 @@ public static class ControlledCancellationToken
         return callback == null
             ? token.Register(callback!, state)
             : CancellationCallbacks.Register(token,
-                run => original.Register((s, canceled) => run(() => callback(s, canceled)), state));
+                run => original.Register((s, canceled) => run(() => LibraryCode.Call(callback, s, canceled)), state));
     }
 
     public static CancellationTokenRegistration UnsafeRegister(ref CancellationToken token, Action<object?> callback,
@@ -391,7 +391,7 @@ public static class ControlledCancellationToken
         return callback == null
             ? token.UnsafeRegister(callback!, state)
             : CancellationCallbacks.Register(token,
-                run => original.UnsafeRegister(s => run(() => callback(s)), state));
+                run => original.UnsafeRegister(s => run(() => LibraryCode.Call(callback, s)), state));
     }
 
     public static CancellationTokenRegistration UnsafeRegister(ref CancellationToken token,
@@ -401,7 +401,7 @@ public static class ControlledCancellationToken
         return callback == null
             ? token.UnsafeRegister(callback!, state)
             : CancellationCallbacks.Register(token,
-                run => original.UnsafeRegister((s, canceled) => run(() => callback(s, canceled)), state));
+                run => original.UnsafeRegister((s, canceled) => run(() => LibraryCode.Call(callback, s, canceled)), state));
     }
 }
 
@@ -515,14 +515,14 @@ internal static class CancellationCallbacks
     {
         if (FrayRuntime.ContextOfCallback() is not { } runContext)
         {
-            body();
+            LibraryCode.Call(body);
             return;
         }
         callback.Thread = FrayRuntime.CurrentThreadContext;
         Running(runContext).Add(callback);
         try
         {
-            body();
+            LibraryCode.Call(body);
         }
         finally
         {

@@ -91,6 +91,7 @@ public static class CallbackHooks
     internal static bool IsCalledByLibrary()
     {
         var found = false;
+        Type? called = null; // The code of the test that the next frame has called.
         foreach (var frame in new StackTrace(fNeedFileInfo: false).GetFrames())
         {
             if (frame.GetMethod()?.DeclaringType is not { } type)
@@ -103,18 +104,32 @@ public static class CallbackHooks
                 {
                     return false;
                 }
+                called = null;
             }
             else if (!IsRewritten(type.Assembly))
             {
-                found |= MayHoldLock(type);
+                found |= MayHoldLock(type) || (called != null && IsLibraryMissing(type, called));
+                called = null;
             }
             else if (found)
             {
                 return true;
             }
+            else
+            {
+                called = type;
+            }
         }
         return found;
     }
+
+    /// <summary>
+    /// Whether .NET has called a library and not the test itself, although the stack trace does not show that (see
+    /// <see cref="LibraryCode"/>). There, nobody gets to the test without Fray, except for async methods that go on.
+    /// </summary>
+    private static bool IsLibraryMissing(Type caller, Type called) =>
+        caller.Namespace is "System.Threading" or "System.Threading.Tasks" &&
+        !typeof(IAsyncStateMachine).IsAssignableFrom(called);
 
     /// <summary>Whether the type, which was not rewritten, may hold a lock while it calls code of the test.</summary>
     private static bool MayHoldLock(Type type) =>

@@ -356,7 +356,7 @@ public static class ControlledTask
         TTask? task;
         try
         {
-            task = function();
+            task = LibraryCode.Call(function);
         }
         catch (Exception e) when (e is not TargetTerminateException)
         {

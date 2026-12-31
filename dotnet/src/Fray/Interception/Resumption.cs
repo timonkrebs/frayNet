@@ -373,11 +373,11 @@ internal sealed class Resumption
     {
         if (_locals == null)
         {
-            _code();
+            LibraryCode.Call(_code);
         }
         else
         {
-            ExecutionContext.Run(_locals, static code => ((Action)code!)(), _code);
+            ExecutionContext.Run(_locals, static code => LibraryCode.Call((Action)code!), _code);
         }
     }
 }

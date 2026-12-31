@@ -25,7 +25,12 @@ internal sealed class ControlFlow
     /// The instructions between the start of the loop and the last one that goes back there, as far as they belong to
     /// it: compilers do not mix them with others.
     /// </summary>
-    public sealed record Loop(HashSet<Instruction> Code, int Start, int End)
+    /// <param name="Code">Whatever can get back to the start, even if that takes an exception.</param>
+    /// <param name="Rounds">
+    /// The part of it where the loop has not ended yet, as far as nothing goes wrong. That is not the case for
+    /// <c>Log(); break;</c>, although the loop goes on if the first call fails in a <c>try</c> block.
+    /// </param>
+    public sealed record Loop(HashSet<Instruction> Code, HashSet<Instruction> Rounds, int Start, int End)
     {
         public int Length => End - Start;
     }
@@ -82,20 +87,39 @@ internal sealed class ControlFlow
             var start = regions.Where(other => other.End >= first && other.End < end).Select(other => other.Start)
                 .Append(first).Min();
             regions.Add((start, end));
-            bool IsInside(Instruction instruction) => _positions[instruction] >= start && _positions[instruction] <= end;
-            // It can begin anew after an exception.
-            IEnumerable<Instruction> Next(Instruction instruction) =>
-                Successors(instruction).Concat(HandlersOf(instruction)).Where(IsInside);
-            var code = Reach(new[] { _instructions[first] }, Next);
-            var predecessors = code.SelectMany(from => Next(from).Select(to => (from, to)))
-                .ToLookup(edge => edge.to, edge => edge.from);
-            code.IntersectWith(Reach(jumps.Select(jump => _instructions[jump]).Where(code.Contains), i => predecessors[i]));
-            if (code.Count > 0)
+            var loop = FindLoop(_instructions[first], jumps.ConvertAll(jump => _instructions[jump]), start, end);
+            if (loop.Code.Count > 0)
             {
-                _loops.Add(new Loop(code, start, end));
+                _loops.Add(loop);
             }
         }
         _loops.Sort((one, other) => one.Length.CompareTo(other.Length));
+    }
+
+    /// <param name="first">Where every round begins.</param>
+    /// <param name="jumps">What goes back there.</param>
+    private Loop FindLoop(Instruction first, List<Instruction> jumps, int start, int end)
+    {
+        // It can begin anew after an exception.
+        IEnumerable<Instruction> Next(Instruction instruction) =>
+            Successors(instruction).Concat(HandlersOf(instruction)).Where(next => IsIn(next, (start, end + 1)));
+        var reached = Reach(new[] { first }, Next);
+
+        HashSet<Instruction> GetsBack(Func<Instruction, IEnumerable<Instruction>> next)
+        {
+            var predecessors = reached.SelectMany(from => next(from).Select(to => (from, to)))
+                .ToLookup(edge => edge.to, edge => edge.from);
+            return Reach(jumps.Where(reached.Contains), to => predecessors[to]);
+        }
+
+        var code = GetsBack(Next);
+        var rounds = GetsBack(Successors);
+        if (!rounds.Contains(first))
+        {
+            // It only begins anew if there is an exception, as in try { return Get(); } catch { }.
+            rounds.UnionWith(Reach(new[] { first }.Where(code.Contains), i => Successors(i).Where(code.Contains)));
+        }
+        return new Loop(code, rounds, start, end);
     }
 
     public Loop? InnermostLoopAround(Instruction instruction) => _loops.Find(loop => loop.Code.Contains(instruction));
@@ -113,8 +137,8 @@ internal sealed class ControlFlow
         _positions[instruction] >= part.Start && _positions[instruction] < part.End;
 
     /// <summary>Where the code can leave the loop, unless there is an exception.</summary>
-    public List<Exit> ExitsOf(Loop loop) => loop.Code
-        .SelectMany(from => Successors(from).Where(to => !loop.Code.Contains(to)).Select(to => (from, to)))
+    public List<Exit> ExitsOf(Loop loop) => loop.Rounds
+        .SelectMany(from => Successors(from).Where(to => !loop.Rounds.Contains(to)).Select(to => (from, to)))
         .Where(edge => !IsAwait(edge.to))
         .Select(edge => new Exit(edge.from, edge.to, IsFailure(edge.to)))
         .ToList();
@@ -123,9 +147,17 @@ internal sealed class ControlFlow
     public IEnumerable<Instruction> HandlersOf(Loop loop) =>
         loop.Code.SelectMany(HandlersOf).Distinct().Where(start => !loop.Code.Contains(start));
 
-    private IEnumerable<Instruction> HandlersOf(Instruction instruction) => _handlers
-        .Where(handler => _positions[instruction] >= handler.TryStart && _positions[instruction] < handler.TryEnd)
-        .Select(handler => handler.Start);
+    private IEnumerable<Instruction> HandlersOf(Instruction instruction) => NeverFails(instruction)
+        ? Enumerable.Empty<Instruction>()
+        : _handlers.Where(handler => IsIn(instruction, (handler.TryStart, handler.TryEnd))).Select(handler => handler.Start);
+
+    /// <summary>Such as what it takes to leave a <c>try</c> block with a constant as the result.</summary>
+    private static bool NeverFails(Instruction instruction) => instruction.OpCode.FlowControl switch
+    {
+        FlowControl.Branch or FlowControl.Cond_Branch => true,
+        FlowControl.Next => instruction.OpCode.StackBehaviourPop == StackBehaviour.Pop0 || instruction.OpCode.Code == Code.Stloc,
+        _ => false,
+    };
 
     /// <summary>All places that the code can reach after the instruction, unless it passes a barrier before.</summary>
     public HashSet<Instruction> ReachableAfter(Instruction instruction, Func<Instruction, bool> isBarrier) =>

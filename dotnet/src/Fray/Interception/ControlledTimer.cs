@@ -206,7 +206,7 @@ public static class ControlledTimer
         model.RunningCallbacks++;
         if (context == null)
         {
-            callback(state);
+            LibraryCode.Call(callback.Invoke, state);
         }
         else
         {
@@ -215,7 +215,7 @@ public static class ControlledTimer
             {
                 // The timer may be older than this test.
                 watcher?.Watch();
-                callback(state);
+                LibraryCode.Call(callback.Invoke, state);
             }, null);
         }
         // Others may notice that the callback is still running after its last operation.

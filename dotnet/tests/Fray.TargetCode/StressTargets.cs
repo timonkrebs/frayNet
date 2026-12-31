@@ -356,9 +356,12 @@ public static class StressTargets
         idle.Elapsed += (_, _) => Interlocked.Increment(ref ticks);
         return StressWithoutAPause(duration, time =>
         {
-            idle.Stop();
-            idle.Interval = time.TotalMilliseconds;
-            idle.Start();
+            lock (idle)
+            {
+                idle.Stop();
+                idle.Interval = time.TotalMilliseconds;
+                idle.Start();
+            }
         }, () => Volatile.Read(ref ticks) > 0);
     }
 
@@ -458,7 +461,8 @@ public static class StressTargets
         return Stress(() => stopwatch.Elapsed >= duration, () => { });
     }
 
-    private static class Setup
+    /// <summary>Only the first execution of the process has to run the static constructor.</summary>
+    private static class Setup<T>
     {
         private static int _steps;
 
@@ -473,11 +477,37 @@ public static class StressTargets
         public static int Steps => _steps;
     }
 
-    /// <summary>Only the first execution of the process has to do this as well.</summary>
+    /// <summary>One of the others needs the setup while the thread sleeps.</summary>
     public static int UntilASleepIsOverAfterASetup(TimeSpan duration)
     {
-        Expect(Setup.Steps == 200, "The setup is not complete.");
-        return UntilASleepIsOver(duration);
+        var isOver = false;
+        var rounds = 0;
+        return Stress(
+            () =>
+            {
+                Expect(Interlocked.Increment(ref rounds) != 1_000 || Setup<int>.Steps == 200, "The setup is not complete.");
+                return Volatile.Read(ref isOver);
+            },
+            () =>
+            {
+                Thread.Sleep(duration);
+                Volatile.Write(ref isOver, true);
+            });
+    }
+
+    /// <summary>The same if the thread that needs it does not do much else.</summary>
+    public static int UntilASleepIsOverAfterTheSetupOfTheLastThread(TimeSpan duration)
+    {
+        var isOver = false;
+        var started = 0;
+        return Stress(
+            () => Volatile.Read(ref isOver),
+            () =>
+            {
+                Thread.Sleep(duration);
+                Volatile.Write(ref isOver, true);
+            },
+            () => Expect(Interlocked.Increment(ref started) != 3 || Setup<string>.Steps == 200, "The setup is not complete."));
     }
 
     private static int Stress(Func<bool> isOver, Action wait, Action? prepare = null)

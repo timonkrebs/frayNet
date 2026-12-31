@@ -34,9 +34,10 @@ public static class ControlledThread
 
     public static Thread Create(ThreadStart start, int maxStackSize)
     {
+        ArgumentNullException.ThrowIfNull(start);
         var entry = new Entry();
         Thread thread = null!;
-        thread = new Thread(() => RunBody(thread, entry, () => start()), maxStackSize);
+        thread = new Thread(() => RunBody(thread, entry, start.Invoke), maxStackSize);
         Entries.Add(thread, entry);
         return thread;
     }
@@ -46,9 +47,10 @@ public static class ControlledThread
 
     public static Thread Create(ParameterizedThreadStart start, int maxStackSize)
     {
+        ArgumentNullException.ThrowIfNull(start);
         var entry = new Entry();
         Thread thread = null!;
-        thread = new Thread(parameter => RunBody(thread, entry, () => start(parameter)), maxStackSize);
+        thread = new Thread(parameter => RunBody(thread, entry, () => LibraryCode.Call(start.Invoke, parameter)), maxStackSize);
         Entries.Add(thread, entry);
         return thread;
     }

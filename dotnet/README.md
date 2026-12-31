@@ -652,8 +652,9 @@ moment can see the same time, as in .NET.
 - A loop like `while (stopwatch.Elapsed < duration)` ends after a hundred rounds or two, no
   matter how long the duration is: the longer it runs, the more time passes with every
   round. If it can also end earlier, as in `while (!isDone && stopwatch.Elapsed < timeout)`,
-  time only passes once the other threads have nothing to do. The rewriter has to find such a
-  loop. If it depends on a delegate, for example, time passes after 50,000 steps, as above.
+  or later because something restarts the stopwatch, time only passes once the other threads
+  have nothing to do. The rewriter has to find such a loop. If it depends on a delegate, for
+  example, time passes after 50,000 steps, as above.
 - If others work in the meantime without looking at a clock, they get at least one step
   for every millisecond. Such a stress test of a minute takes 60,000 steps. A much
   shorter one finds the same bugs.
@@ -665,8 +666,12 @@ moment can see the same time, as in .NET.
 - Whatever else has a time takes it from the real clock: files, certificates, databases, and
   libraries that are not rewritten. The clocks of the test begin with the real time, but
   never go back, so they are ahead of it by what the iterations before have slept. Pass
-  `TimeProvider.System` to a library if possible, which then has the time of the test, or set
-  `RealClocks` for a test that has to compare both.
+  `TimeProvider.System` to a library if possible, which then has the time of the test. Only if
+  it waits in a loop until some time has passed, that takes as long as in reality.
+- For a test that has to compare both, set `RealClocks`. Then, a loop that waits for a time
+  takes that long, and Fray does not switch threads when somebody looks at a clock.
+- `$"{stopwatch}"` is wrong while the stopwatch runs, because .NET itself looks at the clock
+  for that. Use `stopwatch.Elapsed` instead.
 - In reality, a delay sometimes ends a millisecond too early, and `Environment.TickCount64`
   can lag behind by more than ten. Under Fray, both are exact.
 
@@ -707,9 +712,8 @@ default) is cut off, because it is probably stuck in an endless loop:
   waits by reading a field, Fray does not know that, and the others get their turn
   after 10,000 steps at the latest, or a tenth of the limit. `Thread.Yield()` or a `SpinWait`
   in the loop helps.
-- The limit proves nothing while a thread waits for a timeout: a loop that only reads a
-  field until then never ends, because [no time passes](#time). `Thread.Yield()` helps
-  here, too.
+- The limit proves nothing while a thread waits for a [time](#time) that has not come yet,
+  such as the end of a `Thread.Sleep`: this may be what ends the loop of another one.
 - In the last two cases, `[FrayFact]` only fails if no iteration finished. Otherwise, the
   test output says how many were cut off.
 - `FrayTestRunner.Run` counts such iterations in `FrayResult.AbortedIterations`,

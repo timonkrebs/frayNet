@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using static Fray.TargetCode.LoopEnd;
 
 namespace Fray.TargetCode;
@@ -52,6 +53,8 @@ public static class TimedLoopTargets
     private static DateTime _latestProgress = DateTime.UtcNow;
     private static long _latestTicks = Environment.TickCount64;
     private static Stopwatch _idle = Stopwatch.StartNew();
+    private static readonly Stopwatch SinceTheBeginning = new();
+    private static long _lastTicks;
 
     private static void Work() => _number++;
 
@@ -73,8 +76,13 @@ public static class TimedLoopTargets
 
     private static DateTime LatestProgress => _latestProgress;
 
-    /// <summary>This is the only place where it changes.</summary>
-    public static void Begin() => _deadline = DateTime.UtcNow + Duration;
+    /// <summary>This is the only place where they change.</summary>
+    public static void Begin()
+    {
+        SinceTheBeginning.Start();
+        _deadline = DateTime.UtcNow + Duration;
+        _lastTicks = Environment.TickCount64 + 1_000;
+    }
 
     private static void Poll(ref bool isDone) => isDone |= _isDone;
 
@@ -424,6 +432,29 @@ public static class TimedLoopTargets
     {
         while ((_isDone ? one.UtcNow : other.UtcNow) < End)
         {
+            Work();
+        }
+    }
+
+    /// <summary>If there is a provider that is no clock at all, nobody ever looks at the other one.</summary>
+    [EndsWith(Time, TimeOrMore)]
+    public static void ProviderOrClock(TimeProvider? time)
+    {
+        while (true)
+        {
+            DateTimeOffset now;
+            if (time != null)
+            {
+                now = time.GetUtcNow();
+            }
+            else
+            {
+                now = DateTimeOffset.UtcNow;
+            }
+            if (now >= End)
+            {
+                break;
+            }
             Work();
         }
     }
@@ -784,6 +815,33 @@ public static class TimedLoopTargets
         }
     }
 
+    [EndsWith(Time)]
+    public static void TicksOfAFieldThatIsSetOnce()
+    {
+        while (DateTime.UtcNow.Ticks < _deadline.Ticks)
+        {
+            Work();
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void NumberThatIsSetOnce()
+    {
+        while (Environment.TickCount64 < Volatile.Read(ref _lastTicks))
+        {
+            Work();
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void StopwatchThatStartsOnce()
+    {
+        while (SinceTheBeginning.Elapsed < Duration)
+        {
+            Work();
+        }
+    }
+
     /// <summary>It is the same time in every round.</summary>
     [EndsWith(Time)]
     public static void LimitThatIsCalculatedAgain()
@@ -964,6 +1022,30 @@ public static class TimedLoopTargets
         await Task.Yield();
     }
 
+    /// <summary>The compiler does not say that the variables have to be zero in the beginning.</summary>
+    [EndsWith(Time)]
+    [SkipLocalsInit]
+    public static void WithoutInit()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.Elapsed < Duration)
+        {
+            Work();
+        }
+    }
+
+    [EndsWith(Time)]
+    [SkipLocalsInit]
+    public static async Task AsyncWithoutInit()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.Elapsed < Duration)
+        {
+            Work();
+            await Task.Yield();
+        }
+    }
+
     [EndsWith(Time)]
     public static async ValueTask<T> AsyncGeneric<T>(T result)
     {
@@ -1112,6 +1194,93 @@ public static class TimedLoopTargets
             catch (InvalidOperationException)
             {
                 isOver = true;
+            }
+        }
+    }
+
+    /// <summary>It only begins anew if something goes wrong, no matter how long it takes.</summary>
+    [EndsWith(TimeOrMore)]
+    public static bool ReturnInATryBlock()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (true)
+        {
+            try
+            {
+                if (stopwatch.Elapsed > Duration)
+                {
+                    return false;
+                }
+                Work();
+                return true;
+            }
+            catch (InvalidOperationException)
+            {
+            }
+        }
+    }
+
+    /// <summary>If the last call failed, it would go on.</summary>
+    [EndsWith(Time)]
+    public static void WorkBeforeABreakInATryBlock()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (true)
+        {
+            try
+            {
+                Work();
+                if (stopwatch.Elapsed > Duration)
+                {
+                    Work();
+                    break;
+                }
+            }
+            catch (InvalidOperationException)
+            {
+            }
+        }
+    }
+
+    [EndsWith(TimeOrMore)]
+    public static void ExceptionInATryBlock()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (!_isDone)
+        {
+            try
+            {
+                Work();
+                if (stopwatch.Elapsed > Duration)
+                {
+                    throw new TimeoutException();
+                }
+            }
+            catch (InvalidOperationException)
+            {
+            }
+        }
+    }
+
+    /// <summary>Only the other way out has anything to do with the time.</summary>
+    [EndsWith(TimeOrMore)]
+    public static void BreakOrAnException()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        var hasFailed = false;
+        while (!hasFailed)
+        {
+            try
+            {
+                Work();
+                if (stopwatch.Elapsed > Duration)
+                {
+                    break;
+                }
+            }
+            catch (InvalidOperationException)
+            {
+                hasFailed = true;
             }
         }
     }
@@ -1459,6 +1628,31 @@ public static class TimedLoopTargets
         }
     }
 
+    /// <summary>This one makes the loop shorter.</summary>
+    [EndsWith(TimeOrMore)]
+    public static void NoTimeLeft()
+    {
+        var end = End;
+        while (DateTime.UtcNow < end)
+        {
+            if (TryWork())
+            {
+                end = default;
+            }
+        }
+    }
+
+    [EndsWith(TimeOrMore)]
+    public static void DeadlineByReference()
+    {
+        static void Extend(ref DateTime end) => end += Duration;
+        var end = End;
+        while (DateTime.UtcNow < end)
+        {
+            Extend(ref end);
+        }
+    }
+
     [EndsWith(TimeOrMore)]
     public static void FieldThatOthersChange()
     {
@@ -1773,6 +1967,22 @@ public static class TimedLoopTargets
             var stopwatch = Stopwatch.StartNew();
             Work();
             total += stopwatch.Elapsed;
+        }
+    }
+
+    /// <summary>It ends sooner if somebody else has done something.</summary>
+    [EndsWith(TimeOrMore)]
+    public static void ElapsedTimeAndMore()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        var total = 0L;
+        while (total < 1_000)
+        {
+            total = stopwatch.ElapsedMilliseconds;
+            if (_isDone)
+            {
+                total += 1_000;
+            }
         }
     }
 

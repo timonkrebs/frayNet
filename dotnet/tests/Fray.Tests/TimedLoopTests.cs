@@ -66,6 +66,17 @@ public class TimedLoopTests : IClassFixture<RewrittenAssemblyFixture>
         }
     }
 
+    /// <summary>Otherwise, any amount of time could pass with the first round.</summary>
+    [Theory]
+    [InlineData(nameof(TimedLoopTargets.WithoutInit))]
+    [InlineData(nameof(TimedLoopTargets.AsyncWithoutInit))]
+    public void CountsTheRoundsFromZero(string method)
+    {
+        Assert.False(typeof(TimedLoopTargets).GetMethod(method)!.GetMethodBody()!.InitLocals);
+        using var module = ModuleDefinition.ReadModule(_fixture.Result.OutputPath);
+        Assert.True(module.GetType(typeof(TimedLoopTargets).FullName).Methods.Single(m => m.Name == method).Body.InitLocals);
+    }
+
     /// <summary>The runtime does not insist on it, but nothing else would be valid.</summary>
     [Fact]
     public void FieldsOfGenericTypesHaveTypeArguments()

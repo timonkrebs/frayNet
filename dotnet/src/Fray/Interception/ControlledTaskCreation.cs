@@ -47,7 +47,8 @@ public static class ControlledTaskCreation
             return new Task(action!, state, cancellationToken, creationOptions);
         }
         var code = new TaskCode();
-        return code.Of(new Task(s => code.Run(() => action(s)), state, cancellationToken, creationOptions));
+        return code.Of(new Task(s => code.Run(() => LibraryCode.Call(action, s)), state, cancellationToken,
+            creationOptions));
     }
 
     public static void Start(Task task) => Start(task, TaskScheduler.Current);
@@ -139,6 +140,7 @@ public static class ControlledTaskWithResultCreation
             return new Task<TResult>(function!, state, cancellationToken, creationOptions);
         }
         var code = new TaskCode();
-        return code.Of(new Task<TResult>(s => code.Run(() => function(s)), state, cancellationToken, creationOptions));
+        return code.Of(new Task<TResult>(s => code.Run(() => LibraryCode.Call(function, s)), state, cancellationToken,
+            creationOptions));
     }
 }

@@ -138,7 +138,7 @@ internal sealed class AsyncParallelLoop<TItem>
                     hasStartedNext = true;
                     StartWorker();
                 }
-                await PendingValueTask.Await(_body(item, _cancellation.Token));
+                await PendingValueTask.Await(LibraryCode.Call(_body, item, _cancellation.Token));
             }
         }
         catch (Exception e) when (e is not TargetTerminateException)

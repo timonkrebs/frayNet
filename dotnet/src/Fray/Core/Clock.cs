@@ -587,7 +587,7 @@ internal sealed class Clock
     }
 
     private bool IsOverdue(TimedWait wait) =>
-        _step - Math.Max(wait.Since, wait.Kind == WaitKind.Pause ? _latestWait : _latestEnd) > _limits.For(wait.Kind);
+        _step - Math.Max(wait.Since, _latestEnd) > _limits.For(wait.Kind);
 
     /// <summary>Whatever ends at a certain time that is still to come.</summary>
     private IEnumerable<TimedWait> FindTimedWaits(IReadOnlyList<ThreadContext> threads)

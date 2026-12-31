@@ -48,7 +48,7 @@ public static class ControlledLazy
     public static Lazy<T> Create<T>(Func<T> valueFactory, LazyThreadSafetyMode mode) =>
         Track(mode, resource => new Lazy<T>(valueFactory == null ? null! : () =>
         {
-            var value = valueFactory();
+            var value = LibraryCode.Call(valueFactory);
             // Others may notice that it is not there yet.
             FrayRuntime.ControlledContext()?.BeforeObjectOperation(resource, MemoryOpType.MemoryWrite);
             return value;

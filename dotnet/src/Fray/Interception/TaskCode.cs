@@ -69,7 +69,7 @@ internal sealed class TaskCode
     {
         try
         {
-            code();
+            LibraryCode.Call(code);
         }
         finally
         {
@@ -81,7 +81,7 @@ internal sealed class TaskCode
     {
         try
         {
-            return code();
+            return LibraryCode.Call(code);
         }
         finally
         {

@@ -1,5 +1,6 @@
 using Fray.Core;
 using Fray.Core.Contexts;
+using Fray.Interception;
 
 namespace Fray;
 
@@ -78,7 +79,7 @@ internal static class ControlledThreadLifecycle
         RunControlledBody(runContext, context, started, waitForItsTurn =>
         {
             waitForItsTurn();
-            body();
+            LibraryCode.Call(body);
         }, completed);
 
     /// <summary>For an exception that nobody catches on a thread. In .NET, it ends the process.</summary>

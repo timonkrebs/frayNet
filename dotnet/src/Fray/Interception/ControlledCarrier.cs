@@ -14,7 +14,7 @@ internal static class ControlledCarrier
         Start(runContext, parent: null, waitForItsTurn =>
         {
             waitForItsTurn();
-            body();
+            LibraryCode.Call(body);
         }, name, isPoolThread, thread => thread.Start());
 
     /// <param name="body">
@@ -34,7 +34,7 @@ internal static class ControlledCarrier
         {
             waitForItsTurn();
             watcher?.Watch();
-            body();
+            LibraryCode.Call(body);
         }, name, isPoolThread: true, thread => thread.UnsafeStart());
 
     /// <summary>

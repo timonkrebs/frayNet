@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using Fray.TargetLibrary;
@@ -285,6 +286,15 @@ public static class TimeTargets
         Run(Use, Use);
     }
 
+    /// <summary>In reality, it would forget everything while it works.</summary>
+    public static void ALibraryTakesALotOfTime()
+    {
+        var cache = new Cache(TimeProvider.System, Second / 20);
+        cache.Fill();
+        cache.Work(Second / 5);
+        Expect(cache.IsFull, "The cache has already forgotten everything.");
+    }
+
     private sealed class Report
     {
         public DateTime Created { get; } = DateTime.UtcNow;
@@ -312,6 +322,129 @@ public static class TimeTargets
         }
 
         Run(Start, Start);
+    }
+
+    /// <summary>In many ways, a library calls the test under its lock, and in some others, .NET calls the test itself.</summary>
+    /// <param name="onSwitch">Gets to know the way if another thread has run while the test has looked at the clock.</param>
+    public static void LooksAtTheClockInManyWays(Action<string> onSwitch)
+    {
+        var isOver = false;
+        var worker = new Thread(() =>
+        {
+            while (!Volatile.Read(ref isOver))
+            {
+                Counter.Increment();
+            }
+        });
+        worker.Start();
+
+        void Look(string way)
+        {
+            var before = Counter.Value;
+            _ = DateTime.UtcNow;
+            if (Counter.Value != before)
+            {
+                onSwitch(way);
+            }
+        }
+
+        void Try(string way, Action<Guarded> call)
+        {
+            using var isDone = new ManualResetEventSlim();
+            call(new Guarded(() =>
+            {
+                Look(way);
+                isDone.Set();
+            }));
+            isDone.Wait();
+        }
+
+        void TryToken(string way, Action<Guarded, CancellationToken> register) => Try(way, library =>
+        {
+            using var source = new CancellationTokenSource();
+            register(library, source.Token);
+            source.Cancel();
+        });
+
+        Try("Thread", library => new Thread(library.Run).Start());
+        Try("Thread with a parameter", library => new Thread(library.RunWith).Start(null));
+        Try("ThreadPool", library => ThreadPool.QueueUserWorkItem(library.RunWith));
+        Try("ThreadPool with an item", library => ThreadPool.UnsafeQueueUserWorkItem(library, preferLocal: false));
+        Try("SynchronizationContext", library => new SynchronizationContext().Post(library.RunWith, null));
+
+        Try("Task.Run", library => Task.Run(library.Run).Wait());
+        Try("Task.Run with a result", library => Task.Run(library.Get).Wait());
+        Try("Task.Run with a task", library => Task.Run(library.RunAsync).Wait());
+        Try("StartNew", library => Task.Factory.StartNew(library.RunWith, null).Wait());
+        Try("ContinueWith", library => Task.CompletedTask.ContinueWith(library.RunWith).Wait());
+        Try("ContinueWith of the library", library =>
+        {
+            var source = new TaskCompletionSource();
+            _ = library.RunAfter(source.Task);
+            source.SetResult();
+        });
+
+        Timer? timer = null;
+        Try("Timer", library => timer = new Timer(library.RunWith, null, 0, Timeout.Infinite));
+        timer!.Dispose();
+
+        TryToken("Register", (library, token) => token.Register(library.Run));
+        TryToken("Register with a state", (library, token) => token.Register(library.RunWith, null));
+        TryToken("Register with the token", (library, token) => token.Register(library.RunWithToken, null));
+        TryToken("Register of the library", (library, token) => library.RunOnCancellation(token));
+
+        Try("Parallel.For", library => Parallel.For(0, 1, library.RunFor));
+        Try("Parallel.ForEach", library => Parallel.ForEach(new[] { 1 }, library.RunFor));
+        Try("Parallel.ForEachAsync", library => Parallel.ForEachAsync(new[] { 1 }, library.RunForAsync).Wait());
+        Try("Parallel.Invoke", library => Parallel.Invoke(library.Run));
+
+        Try("Lazy", library => _ = new Lazy<string>(library.GetText).Value);
+        string? text = null;
+        Try("LazyInitializer", library => LazyInitializer.EnsureInitialized(ref text, library.GetText));
+        Try("GetOrAdd", library => new ConcurrentDictionary<int, string>().GetOrAdd(1, library.GetTextFor));
+        Try("AddOrUpdate", library => new ConcurrentDictionary<int, string>().AddOrUpdate(1, library.GetTextFor, (_, old) => old));
+        Try("SpinUntil", library => SpinWait.SpinUntil(library.Get));
+
+        Try("Dispose", library =>
+        {
+            using (library)
+            {
+            }
+        });
+        Try("DisposeAsync", library => Dispose(library).Wait());
+        async Task Dispose(Guarded library)
+        {
+            await using (library)
+            {
+            }
+        }
+
+        var thread = new Thread(() => Look("own Thread"));
+        thread.Start();
+        thread.Join();
+        Task.Run(() => Look("own Task.Run")).Wait();
+        Task.CompletedTask.ContinueWith(_ => Look("own ContinueWith")).Wait();
+        using (var source = new CancellationTokenSource())
+        {
+            source.Token.Register(() => Look("own Register"));
+            source.Cancel();
+        }
+        Parallel.For(0, 1, _ => Look("own Parallel.For"));
+        foreach (var options in new[] { TaskCreationOptions.None, TaskCreationOptions.RunContinuationsAsynchronously })
+        {
+            var signal = new TaskCompletionSource(options);
+            var waiting = Wait(signal.Task, $"own await, {options}");
+            signal.SetResult();
+            waiting.Wait();
+        }
+        async Task Wait(Task signal, string way)
+        {
+            await signal;
+            Look(way);
+        }
+
+        isOver = true;
+        worker.Join();
     }
 
     /// <summary>It waits until others have done something, and would give up earlier if they did not do anything.</summary>
@@ -755,6 +888,91 @@ public static class TimeTargets
         {
             Expect(stopwatch.Elapsed < 10 * Second, "It gave up.");
         }
+        worker.Wait();
+    }
+
+    /// <summary>The second wait has to be as patient as the first one.</summary>
+    public static void WaitsForOneThingAfterAnother()
+    {
+        var hasStarted = false;
+        var isDone = false;
+        var number = 0;
+        var worker = Task.Run(() =>
+        {
+            Volatile.Write(ref hasStarted, true);
+            for (var i = 0; i < 2_000; i++)
+            {
+                Interlocked.Increment(ref number);
+            }
+            Volatile.Write(ref isDone, true);
+        });
+        var stopwatch = Stopwatch.StartNew();
+        while (!Volatile.Read(ref hasStarted) && stopwatch.Elapsed < Second)
+        {
+            Thread.Yield();
+        }
+        while (!Volatile.Read(ref isDone) && stopwatch.Elapsed < Second)
+        {
+            Thread.Yield();
+        }
+        Expect(Volatile.Read(ref isDone), "It gave up.");
+        worker.Wait();
+    }
+
+    /// <summary>It goes on for as long as others give it something to do.</summary>
+    public static void EndsWhenNothingHappensForSomeTime()
+    {
+        var queue = new ConcurrentQueue<int>();
+        var number = 0;
+        var producer = Task.Run(() =>
+        {
+            for (var i = 0; i < 1_500; i++)
+            {
+                Interlocked.Increment(ref number);
+                if (i % 500 == 499)
+                {
+                    queue.Enqueue(i);
+                }
+            }
+        });
+        var count = 0;
+        var idle = Stopwatch.StartNew();
+        while (idle.Elapsed < Second / 2)
+        {
+            if (queue.TryDequeue(out _))
+            {
+                count++;
+                idle.Restart();
+            }
+            Thread.Yield();
+        }
+        Expect(count == 3, $"It gave up after {count} of them.");
+        producer.Wait();
+    }
+
+    /// <summary>The same, but the other one says itself that it has done something.</summary>
+    public static void EndsWhenOthersHaveDoneNothingForSomeTime()
+    {
+        var latest = Environment.TickCount64;
+        var isDone = false;
+        var number = 0;
+        var worker = Task.Run(() =>
+        {
+            for (var i = 0; i < 1_500; i++)
+            {
+                Interlocked.Increment(ref number);
+                if (i % 500 == 499)
+                {
+                    Interlocked.Exchange(ref latest, Environment.TickCount64);
+                }
+            }
+            Volatile.Write(ref isDone, true);
+        });
+        while (Environment.TickCount64 - Interlocked.Read(ref latest) < 500)
+        {
+            Thread.Yield();
+        }
+        Expect(Volatile.Read(ref isDone), "It gave up.");
         worker.Wait();
     }
 

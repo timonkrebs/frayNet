@@ -65,9 +65,11 @@ public sealed class RunContext
     private const int DecisionsPerLockSearch = 10;
     private int _lockSearches;
 
-    /// <summary>The same for <see cref="IsCalledByLibrary"/>, which matters less often.</summary>
-    private const int DecisionsPerLibrarySearch = 100;
+    /// <summary>The same for <see cref="IsCalledByLibrary"/>.</summary>
+    private const int FreeLibrarySearches = 20;
+    private const int DecisionsPerLibrarySearch = 20;
     private int _librarySearches;
+    private bool _librariesCallTest;
 
     /// <summary>For so many steps, the clock takes a new thread for one that soon comes to its end.</summary>
     private const int StepsToStart = 200;
@@ -583,11 +585,20 @@ public sealed class RunContext
 
     /// <summary>
     /// Whether code that was not rewritten has called the current code of the test, and may hold a lock meanwhile. A library
-    /// for dependency injection creates objects like that. If a test looks at the clock very often, this does not notice it.
+    /// for dependency injection creates objects like that. This takes the time of several steps, so it does not search every
+    /// time if a test looks at the clock very often: when in doubt, it is the case if it has been the case before.
     /// </summary>
-    private bool IsCalledByLibrary() =>
-        _librarySearches <= FreeLockSearches + Decisions / DecisionsPerLibrarySearch &&
-        _librarySearches++ >= 0 && CallbackHooks.IsCalledByLibrary();
+    private bool IsCalledByLibrary()
+    {
+        if (_librarySearches > FreeLibrarySearches + Decisions / DecisionsPerLibrarySearch)
+        {
+            return _librariesCallTest;
+        }
+        _librarySearches++;
+        var isCalled = CallbackHooks.IsCalledByLibrary();
+        _librariesCallTest |= isCalled;
+        return isCalled;
+    }
 
     /// <summary>Whether the current thread can wait for others, so that time passes if they have nothing to do.</summary>
     internal bool CanTimePass => _clock.IsReal || (!IsWindingDown && !CurrentThread().MustNotBeInterrupted);

@@ -33,7 +33,7 @@ public static class ControlledDisposable
                 ControlledComponent.Dispose(component);
                 break;
             default:
-                disposable.Dispose();
+                LibraryCode.Dispose(disposable);
                 break;
         }
     }
@@ -55,7 +55,7 @@ public static class ControlledAsyncDisposable
                 AsyncIteratorHooks.OnSharedUse(disposable);
                 break;
         }
-        return TaskHooks.OnValueTask(disposable.DisposeAsync());
+        return TaskHooks.OnValueTask(LibraryCode.DisposeAsync(disposable));
     }
 }
 

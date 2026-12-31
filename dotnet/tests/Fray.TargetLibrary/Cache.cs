@@ -46,6 +46,9 @@ public sealed class Cache
         }
     }
 
+    /// <summary>Does something that really takes so long. Nobody else can know that.</summary>
+    public void Work(TimeSpan duration) => Thread.Sleep(duration);
+
     /// <summary>When the date is according to the library.</summary>
     public DateTimeOffset Now => _time.GetLocalNow();
 

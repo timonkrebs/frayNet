@@ -85,7 +85,7 @@ public static class ControlledSpinWait
         }
         using var limit = runContext.LimitWait(millisecondsTimeout);
         long waited = 0;
-        for (var round = 1; !condition(); round++)
+        for (var round = 1; !LibraryCode.Call(condition); round++)
         {
             if (millisecondsTimeout == 0)
             {

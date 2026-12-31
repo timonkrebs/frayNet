@@ -32,7 +32,7 @@ public static class ControlledTaskContinuation
         }
         var code = new TaskCode(scheduler, CarrierScheduler.ForContinuations, task);
         return code.Of(ControlledTask.Controlled(task).ContinueWith(
-            _ => code.Run(() => continuationAction(task)), cancellationToken,
+            _ => code.Run(() => LibraryCode.Call(continuationAction, task)), cancellationToken,
                 code.Adapt(continuationOptions), code.Scheduler));
     }
 
@@ -61,7 +61,7 @@ public static class ControlledTaskContinuation
         }
         var code = new TaskCode(scheduler, CarrierScheduler.ForContinuations, task);
         return code.Of(ControlledTask.Controlled(task).ContinueWith(
-            (_, s) => code.Run(() => continuationAction(task, s)), state, cancellationToken,
+            (_, s) => code.Run(() => LibraryCode.Call(continuationAction, task, s)), state, cancellationToken,
                 code.Adapt(continuationOptions), code.Scheduler));
     }
 
@@ -89,7 +89,7 @@ public static class ControlledTaskContinuation
         }
         var code = new TaskCode(scheduler, CarrierScheduler.ForContinuations, task);
         return code.Of(ControlledTask.Controlled(task).ContinueWith(
-            _ => code.Run(() => continuationFunction(task)), cancellationToken,
+            _ => code.Run(() => LibraryCode.Call(continuationFunction, task)), cancellationToken,
                 code.Adapt(continuationOptions), code.Scheduler));
     }
 
@@ -120,7 +120,7 @@ public static class ControlledTaskContinuation
         }
         var code = new TaskCode(scheduler, CarrierScheduler.ForContinuations, task);
         return code.Of(ControlledTask.Controlled(task).ContinueWith(
-            (_, s) => code.Run(() => continuationFunction(task, s)), state, cancellationToken,
+            (_, s) => code.Run(() => LibraryCode.Call(continuationFunction, task, s)), state, cancellationToken,
                 code.Adapt(continuationOptions), code.Scheduler));
     }
 
@@ -148,7 +148,7 @@ public static class ControlledTaskContinuation
         }
         var code = new TaskCode(scheduler, CarrierScheduler.ForContinuations, task);
         return code.Of(ControlledTask.Controlled(task).ContinueWith(
-            _ => code.Run(() => continuationAction(task)), cancellationToken,
+            _ => code.Run(() => LibraryCode.Call(continuationAction, task)), cancellationToken,
                 code.Adapt(continuationOptions), code.Scheduler));
     }
 
@@ -179,7 +179,7 @@ public static class ControlledTaskContinuation
         }
         var code = new TaskCode(scheduler, CarrierScheduler.ForContinuations, task);
         return code.Of(ControlledTask.Controlled(task).ContinueWith(
-            (_, s) => code.Run(() => continuationAction(task, s)), state, cancellationToken,
+            (_, s) => code.Run(() => LibraryCode.Call(continuationAction, task, s)), state, cancellationToken,
                 code.Adapt(continuationOptions), code.Scheduler));
     }
 
@@ -209,7 +209,7 @@ public static class ControlledTaskContinuation
         }
         var code = new TaskCode(scheduler, CarrierScheduler.ForContinuations, task);
         return code.Of(ControlledTask.Controlled(task).ContinueWith(
-            _ => code.Run(() => continuationFunction(task)), cancellationToken,
+            _ => code.Run(() => LibraryCode.Call(continuationFunction, task)), cancellationToken,
                 code.Adapt(continuationOptions), code.Scheduler));
     }
 
@@ -242,7 +242,7 @@ public static class ControlledTaskContinuation
         }
         var code = new TaskCode(scheduler, CarrierScheduler.ForContinuations, task);
         return code.Of(ControlledTask.Controlled(task).ContinueWith(
-            (_, s) => code.Run(() => continuationFunction(task, s)), state, cancellationToken,
+            (_, s) => code.Run(() => LibraryCode.Call(continuationFunction, task, s)), state, cancellationToken,
                 code.Adapt(continuationOptions), code.Scheduler));
     }
 }
