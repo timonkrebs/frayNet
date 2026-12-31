@@ -115,15 +115,15 @@ public static class WaitHandleTargets
         check(true);
         mutex.ReleaseMutex();
         check(false);
-        var isTaken = false;
+        using var isTaken = new ManualResetEvent(false);
         var other = new Thread(() =>
         {
             mutex.WaitOne();
-            Volatile.Write(ref isTaken, true);
+            isTaken.Set();
             check(true);
         });
         other.Start();
-        SpinWait.SpinUntil(() => Volatile.Read(ref isTaken));
+        isTaken.WaitOne();
         // The other one ends without releasing it.
         Throws<AbandonedMutexException>(() => mutex.WaitOne());
         check(true);
