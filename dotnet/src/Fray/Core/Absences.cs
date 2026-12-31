@@ -24,6 +24,12 @@ internal sealed class Absences
     /// <summary>How long a thread may take to get to Fray once it no longer waits.</summary>
     private const double MaxTimeToArriveMs = 2;
 
+    /// <summary>
+    /// If somebody waits for something that is none of the business of the others, it takes at most so many times as much
+    /// time as it should. No timeout elapses before that.
+    /// </summary>
+    private const int MaxSlowness = 10;
+
     private readonly RunContext _runContext;
     private readonly Lookout _lookout;
     private readonly Elsewhere _elsewhere;
@@ -36,6 +42,9 @@ internal sealed class Absences
 
     /// <summary>Whether the current thread has done something that ends the wait of another one.</summary>
     private bool _isReturnExpected;
+
+    /// <summary>Since when they had some time to come back, if none has done so meanwhile. Otherwise 0.</summary>
+    private long _latestTry;
 
     /// <summary>Nobody else can go on, so one of them has its turn, although it still waits.</summary>
     private bool _isLastResort;
@@ -118,7 +127,7 @@ internal sealed class Absences
                 {
                     WaitBriefly();
                 }
-            }, except: current);
+            }, isAfterStep: true, except: current);
         }
     }
 
@@ -175,8 +184,9 @@ internal sealed class Absences
     /// Whether some of them are back. A replay does the same as the original execution, even if they take more or less time.
     /// </summary>
     /// <param name="wait">Gives them the time to come back.</param>
+    /// <param name="isAfterStep">Whether somebody else has just done something.</param>
     /// <param name="except">This one has just begun to wait.</param>
-    private bool FindReturned(Action wait, ThreadContext? except = null)
+    private bool FindReturned(Action wait, bool isAfterStep = false, ThreadContext? except = null)
     {
         var hasWaited = false;
         var found = false;
@@ -199,7 +209,10 @@ internal sealed class Absences
             }
             if (isBack)
             {
-                Learn(absence);
+                if (absence.Thread.Presence.IsBack)
+                {
+                    Learn(absence, isAfterStep);
+                }
                 End(absence);
                 found = true;
             }
@@ -207,21 +220,33 @@ internal sealed class Absences
         return found;
     }
 
-    /// <summary>What to do the next time that a thread waits, although nothing tells that others keep it from going on.</summary>
-    private static void Learn(Absence absence)
+    /// <summary>What to do the next time that a thread waits.</summary>
+    private void Learn(Absence absence, bool isAfterStep)
     {
-        if (absence is not { Reason.Patience: { } patience, Thread.Presence.IsBack: true })
+        if (isAfterStep)
+        {
+            // Without that step, one could have waited forever.
+            absence.InVain?.Lose();
+        }
+        if (_latestTry != 0)
+        {
+            _lookout.WithReturn.Renew(Stopwatch.GetElapsedTime(_latestTry).TotalMilliseconds);
+            _latestTry = 0;
+        }
+        if (absence.Reason.Patience is not { } patience)
         {
             return;
         }
-        if (Stopwatch.GetElapsedTime(absence.Start).TotalMilliseconds < patience.Milliseconds)
+        // Nothing has told that others keep it from going on.
+        var milliseconds = Stopwatch.GetElapsedTime(absence.Start).TotalMilliseconds;
+        if (milliseconds < patience.Milliseconds)
         {
             // Before, it had waited in vain for longer than that. So it did have to wait for the others.
             patience.Lose();
         }
         else
         {
-            patience.Renew();
+            patience.Renew(milliseconds);
         }
     }
 
@@ -247,37 +272,41 @@ internal sealed class Absences
             var time = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             if ((isAnyBack && !isAnyAwake) || time > (isAnyAwake ? Math.Max(limitMs, MaxTimeToArriveMs) : limitMs))
             {
-                if (isAnyBack)
-                {
-                    _lookout.WithReturn.Renew(time);
-                }
-                else
+                if (!isAnyBack)
                 {
                     _lookout.WithReturn.Lose();
                 }
+                _latestTry = start;
                 return;
             }
-            spinner.SpinOnce(sleep1Threshold: -1);
+            try
+            {
+                spinner.SpinOnce(sleep1Threshold: -1);
+            }
+            catch (ThreadInterruptedException)
+            {
+                RealWait.OnInterrupt();
+            }
         }
     }
 
     /// <param name="milliseconds">Null if there is nothing else that the test could wait for.</param>
     private void WaitForAny(long? milliseconds)
     {
-        var areForLocks = _all.TrueForAll(static absence => absence.Reason.IsForLock);
         if (milliseconds == null)
         {
+            var areForLocks = _all.TrueForAll(static absence => absence.Reason.IsForLock);
             var patience = _lookout.WithDeadlocks;
             // If a library has not called anybody else, they probably wait for something that just takes longer, such as the
             // answer of a server.
             _isLastResort = !Wait(patience, areForLocks ? patience.Milliseconds : patience.MaxMilliseconds) &&
                 !IsAnybodyCalledByLibrary();
         }
-        else if (!_all.TrueForAll(static absence => absence.Reason.IsHeldUp))
+        else if (_all.Exists(static absence => absence.Reason is { IsHeldUp: false, IsForLock: false }))
         {
             WaitInVain(_lookout.WithTime, ref _patienceWithTimeMs, milliseconds.Value);
         }
-        else if (!areForLocks)
+        else if (_all.Exists(static absence => absence.Reason is not { IsHeldUp: true, IsForLock: true }))
         {
             WaitInVain(_lookout.WithLocks, ref _patienceWithLocksMs, milliseconds.Value);
         }
@@ -305,11 +334,12 @@ internal sealed class Absences
             return;
         }
         var start = Stopwatch.GetTimestamp();
-        if (_elsewhere.Wait(() => AnyIsBack, Math.Min(milliseconds, patienceLeftMs)))
+        if (_elsewhere.Wait(() => AnyIsBack, Math.Min(MaxSlowness * (double)milliseconds, patienceLeftMs)))
         {
             patience.Renew();
             return;
         }
+        _all.ForEach(absence => absence.InVain = patience);
         patienceLeftMs -= Stopwatch.GetElapsedTime(start).TotalMilliseconds;
         if (patienceLeftMs <= 0)
         {
@@ -347,6 +377,9 @@ internal sealed class Absences
     {
         /// <summary>How many steps they have made.</summary>
         public int StepsOfOthers { get; set; }
+
+        /// <summary>For how long they have waited for it although they had nothing else to do, if it was in vain.</summary>
+        public LearnedPatience? InVain { get; set; }
     }
 }
 

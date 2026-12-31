@@ -83,7 +83,7 @@ internal static class ControlledCarrier
         using var engineScope = FrayRuntime.EnterEngine();
         start(thread);
         // Rendezvous: the carrier registered itself and parked.
-        started.Wait();
+        RealWait.Uninterrupted(started.Wait);
         return context;
     }
 }

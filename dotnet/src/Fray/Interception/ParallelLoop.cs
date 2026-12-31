@@ -299,7 +299,7 @@ internal static class ParallelLoop
                             {
                                 runContext.BeforeObjectOperation(items, MemoryOpType.MemoryWrite);
                             }
-                            if (!enumerator.MoveNext())
+                            if (!LibraryCode.MoveNext(enumerator))
                             {
                                 break;
                             }
@@ -319,7 +319,10 @@ internal static class ParallelLoop
                 }
                 finally
                 {
-                    enumerator?.Dispose();
+                    if (enumerator != null)
+                    {
+                        LibraryCode.Dispose(enumerator);
+                    }
                 }
             }, hasWork: () => true, stopsOnFailure: true));
         }

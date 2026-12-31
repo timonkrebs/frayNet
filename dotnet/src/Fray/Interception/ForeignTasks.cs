@@ -132,7 +132,7 @@ internal sealed class ForeignTasks
         if (hadEnded)
         {
             using var engineScope = FrayRuntime.EnterEngine();
-            SpinWait.SpinUntil(isCompleted, LongWaitMs);
+            RealWait.Uninterrupted(() => SpinWait.SpinUntil(isCompleted, LongWaitMs));
         }
         return hadEnded;
     }
@@ -349,7 +349,7 @@ internal sealed class ForeignTasks
         }
         else if (hasCompleted)
         {
-            hasCompleted = Wait(() => foreign.HasCompleted, LongWaitMs);
+            hasCompleted = _elsewhere.Wait(() => foreign.HasCompleted, LongWaitMs);
         }
         return hasCompleted;
     }

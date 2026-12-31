@@ -422,6 +422,8 @@ internal sealed class Hook : TaskScheduler
     {
         try
         {
+            // Libraries may have gone on before on the same thread.
+            FrayRuntime.OnReturn();
             ((Action)task.AsyncState!)();
         }
         catch (TargetTerminateException e)

@@ -13,7 +13,7 @@ public static class ControlledSynchronizationContext
         }
         else
         {
-            context.Post(d, state);
+            LibraryCode.Call(context.Post, d, state);
         }
     }
 

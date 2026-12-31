@@ -424,7 +424,7 @@ internal sealed class Clock
             while (_isReal && Now < next)
             {
                 using var engineScope = FrayRuntime.EnterEngine();
-                Thread.Sleep((int)Math.Clamp(next - Now, 1, int.MaxValue));
+                RealWait.Uninterrupted(() => Thread.Sleep((int)Math.Clamp(next - Now, 1, int.MaxValue)));
             }
             Elapse(threads, Now + ToleranceMs);
         }

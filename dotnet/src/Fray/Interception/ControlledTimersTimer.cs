@@ -240,6 +240,7 @@ public static class ControlledTimersTimer
         finally
         {
             // Nobody has stopped the timer or asked for the event if this did not happen.
+            FrayRuntime.OnReturn();
             Restore();
         }
 

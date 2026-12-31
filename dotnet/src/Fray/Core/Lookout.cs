@@ -28,6 +28,9 @@ internal sealed class Lookout
     /// </summary>
     private const double MinWaitOfReplayMs = 100;
 
+    /// <summary>After so long, nobody goes on anymore who waits without Fray.</summary>
+    public const int DeadlockMs = 5000;
+
     /// <summary>A debugger may have stopped the process between two looks. This does not count.</summary>
     private const double MaxStepMs = 50;
 
@@ -46,6 +49,7 @@ internal sealed class Lookout
     private Presence? _thread;
     private int _visits;
     private bool _isWaiting;
+    private bool? _isForLock;
     private bool? _isHeldUp;
     private double _waitedMs;
     private double _workedMs;
@@ -56,7 +60,7 @@ internal sealed class Lookout
     /// How long a thread may wait if nothing else tells that others keep it from going on. Usually, it waits for
     /// something that does not take long, such as a file.
     /// </summary>
-    public LearnedPatience WithWaiting { get; } = new(maxMs: 1000, minMs: 10);
+    public LearnedPatience WithWaiting { get; } = new(maxMs: 100, minMs: 1);
 
     /// <summary>
     /// The same if .NET does not know that a thread waits, because it does so in a library of the operating system, for
@@ -68,13 +72,13 @@ internal sealed class Lookout
     /// For all threads together that others have gone on without while there is nothing left to do but wait for them, or for
     /// time to pass.
     /// </summary>
-    public LearnedPatience WithTime { get; } = new(maxMs: 5000, minMs: 10);
+    public LearnedPatience WithTime { get; } = new(maxMs: 5000, minMs: 1);
 
     /// <summary>The same if they probably wait for a lock that one of the others has.</summary>
     public LearnedPatience WithLocks { get; } = new(maxMs: 50, minMs: 1);
 
     /// <summary>If they do not come back within that time, this is a deadlock.</summary>
-    public LearnedPatience WithDeadlocks { get; } = new(maxMs: 5000, minMs: 500);
+    public LearnedPatience WithDeadlocks { get; } = new(maxMs: DeadlockMs, minMs: 500);
 
     /// <summary>After everybody else has come to an end.</summary>
     public LearnedPatience WithEnd { get; } = new(maxMs: 100, minMs: 5);
@@ -138,7 +142,7 @@ internal sealed class Lookout
         var waits = thread.ReallyWaits;
         if (thread != _thread || visits != _visits || thread.IsInFray)
         {
-            (_thread, _visits, _isWaiting, _isHeldUp) = (thread, visits, waits, null);
+            (_thread, _visits, _isWaiting, _isForLock, _isHeldUp) = (thread, visits, waits, null, null);
             (_waitedMs, _workedMs, _nextTryMs) = (0, 0, MinWaitMs);
             return;
         }
@@ -169,13 +173,14 @@ internal sealed class Lookout
             return;
         }
         // From here on, nobody else changes anything about the execution.
+        _isForLock ??= HasAnybodyWaitedForLock();
         LearnedPatience? patience = null;
         if (!thread.HasLeftLikeBefore)
         {
             _isHeldUp ??= execution.Absences.IsAnybodyCalledByLibrary(except: thread.Thread);
-            patience = _isHeldUp.Value ? null : _workedMs >= WithWork.Milliseconds ? WithWork : WithWaiting;
+            patience = _isHeldUp.Value || _isForLock.Value ? null : _workedMs >= WithWork.Milliseconds ? WithWork : WithWaiting;
             var limitMs = execution.IsRecorded
-                ? _isHeldUp.Value ? MinWaitOfReplayMs : WithWork.MaxMilliseconds
+                ? patience == null ? MinWaitOfReplayMs : WithWork.MaxMilliseconds
                 : patience?.Milliseconds ?? MinWaitMs;
             var hasWaited = Math.Max(_waitedMs, _workedMs) >= limitMs;
             if (!hasWaited || !(_isHeldUp.Value || execution.CanGoOnWithout(thread.Thread)))
@@ -188,10 +193,18 @@ internal sealed class Lookout
         }
         // As long as this happens again and again, it does not cost more time than without.
         _closeLookMs = Math.Min(MaxCloseLookMs, _closeLookMs + 2 * _pauseMs);
-        var contentions = Monitor.LockContentionCount;
-        var isForLock = contentions != _contentions;
-        _contentions = contentions;
         _thread = null;
-        execution.GoOnWithoutOther(thread.Thread, new AbsenceReason(_isHeldUp == true, isForLock, patience));
+        execution.GoOnWithoutOther(thread.Thread, new AbsenceReason(_isHeldUp == true, _isForLock.Value, patience));
+    }
+
+    /// <summary>
+    /// Whether .NET has counted since the last time that a thread waits for a lock. Most likely, it was the one that has
+    /// its turn.
+    /// </summary>
+    private bool HasAnybodyWaitedForLock()
+    {
+        var former = _contentions;
+        _contentions = Monitor.LockContentionCount;
+        return _contentions != former;
     }
 }

@@ -235,7 +235,9 @@ public sealed class RunContext
                 .Select(thread => (thread, (thread.PendingOperation as BlockedOperation)?.ResourceInfo)).ToList();
             foreach (var (thread, resource) in blocked.Take(MaxReportedThreads))
             {
-                report.Append($"Blocked thread: {thread.Name} (index {thread.Index}), operation {thread.PendingOperation}, resource {resource}\n");
+                report.Append($"Blocked thread: {thread.Name} (index {thread.Index}), " + (thread.PendingOperation is LibraryWaitBlocked
+                    ? "in code that Fray does not control\n"
+                    : $"operation {thread.PendingOperation}, resource {resource}\n"));
             }
             if (blocked.Count > MaxReportedThreads)
             {
@@ -266,6 +268,12 @@ public sealed class RunContext
             {
                 report.Append($"Fray does not control {string.Join(", ", overdue)}, but the test waits for it. If this " +
                               $"only takes longer than {ForeignTasks.LongWaitMs / 1000} seconds, it is a false alarm.\n");
+            }
+            if (Absences.HasAny)
+            {
+                report.Append("Libraries can hold locks while they call the test. A thread that needs one of these waits in " +
+                              "code that Fray does not control. If it waits for anything else there, and this only takes " +
+                              $"longer than {Lookout.DeadlockMs / 1000} seconds, it is a false alarm.\n");
             }
             if (_clock.IgnoresTicks)
             {
@@ -706,6 +714,7 @@ public sealed class RunContext
     /// <summary>Lets the threads that wait for the resource try again.</summary>
     internal void Wake(object resource)
     {
+        FrayRuntime.CurrentThreadContext?.Presence.ArriveInEngine();
         foreach (var thread in _runningThreads)
         {
             if (thread.PendingOperation is WaitBlocked wait && wait.Resource == resource)
@@ -1526,6 +1535,7 @@ public sealed class RunContext
     /// <param name="isParked">Whether the thread waits for its turn.</param>
     private void BeginTurn(ThreadContext nextThread, bool isParked)
     {
+        nextThread.IsCalledByLibrary = null;
         _runningThread = nextThread;
         // Whoever is away goes on by itself.
         if (nextThread.Presence.BeginTurn(Absences.VisitsUntilAbsence(Decisions)) && isParked)

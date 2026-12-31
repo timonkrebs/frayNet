@@ -30,7 +30,14 @@ internal sealed class Elsewhere
                 {
                     return false;
                 }
-                Monitor.Wait(_monitor, (int)Math.Ceiling(remaining));
+                try
+                {
+                    Monitor.Wait(_monitor, (int)Math.Ceiling(remaining));
+                }
+                catch (ThreadInterruptedException)
+                {
+                    RealWait.OnInterrupt();
+                }
             }
             return true;
         }

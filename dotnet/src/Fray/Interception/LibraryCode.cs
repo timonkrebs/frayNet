@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Runtime.CompilerServices;
 
 namespace Fray.Interception;
@@ -129,6 +130,19 @@ internal static class LibraryCode
         try
         {
             return code(argument1, argument2, argument3, argument4);
+        }
+        finally
+        {
+            FrayRuntime.OnReturn();
+        }
+    }
+
+    [MethodImpl(StaysVisible)]
+    public static bool MoveNext(IEnumerator enumerator)
+    {
+        try
+        {
+            return enumerator.MoveNext();
         }
         finally
         {

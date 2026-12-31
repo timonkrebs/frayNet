@@ -59,35 +59,43 @@ internal sealed class LibraryCalls
     /// </summary>
     public static bool ExistIn(IReadOnlyCollection<ThreadContext> threads)
     {
-        using var engineScope = FrayRuntime.EnterEngine();
-        if (threads.Any(thread => thread.Thread == Thread.CurrentThread) && CallbackHooks.IsCalledByLibrary())
+        if (!threads.Any(thread => thread.IsCalledByLibrary == true))
         {
-            return true;
+            LookAtStacks(threads.Where(thread => thread.IsCalledByLibrary == null).ToList());
         }
-        var others = threads.Where(thread => thread.Thread != Thread.CurrentThread).ToList();
-        var hasFound = false;
+        return threads.Any(thread => thread.IsCalledByLibrary == true);
+    }
+
+    /// <summary>Only the thread itself can take a look at its stack.</summary>
+    private static void LookAtStacks(List<ThreadContext> threads)
+    {
+        using var engineScope = FrayRuntime.EnterEngine();
         // Not disposed: a thread that has taken too long still uses it.
-        var open = new CountdownEvent(others.Count + 1);
-        foreach (var thread in others)
+        var open = new CountdownEvent(threads.Count + 1);
+        foreach (var thread in threads)
         {
-            thread.RunWhileParked(() =>
+            void Look()
             {
                 try
                 {
-                    if (CallbackHooks.IsCalledByLibrary())
-                    {
-                        Volatile.Write(ref hasFound, true);
-                    }
+                    thread.IsCalledByLibrary = CallbackHooks.IsCalledByLibrary();
                 }
                 finally
                 {
                     open.Signal();
                 }
-            });
+            }
+            if (thread.Thread == Thread.CurrentThread)
+            {
+                Look();
+            }
+            else
+            {
+                thread.RunWhileParked(Look);
+            }
         }
         open.Signal();
-        open.Wait(MaxWaitMs);
-        return Volatile.Read(ref hasFound);
+        RealWait.Uninterrupted(() => open.Wait(MaxWaitMs));
     }
 
     /// <summary>In case that the machine has a lot of other things to do.</summary>

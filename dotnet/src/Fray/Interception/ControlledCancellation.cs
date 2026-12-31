@@ -148,7 +148,14 @@ public static class ControlledCancellationTokenSource
             _ = source.Token;
             CancellationCallbacks.SignalWaitHandle(runContext, source);
         }
-        source.Cancel(throwOnFirstException);
+        try
+        {
+            source.Cancel(throwOnFirstException);
+        }
+        finally
+        {
+            FrayRuntime.OnReturn();
+        }
     }
 
     /// <summary>For what .NET cancels by itself. It does not matter anymore if the source is disposed.</summary>

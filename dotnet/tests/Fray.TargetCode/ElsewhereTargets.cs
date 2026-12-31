@@ -49,13 +49,15 @@ public static class ElsewhereTargets
     }
 
     /// <summary>A thread can have to wait for the other one.</summary>
-    public static void SharesALock()
+    /// <param name="hold">What each of them does meanwhile.</param>
+    public static void SharesALock(Action hold)
     {
         var writing = new ReaderWriterLock();
         var number = 0;
         void Count()
         {
             writing.AcquireWriterLock(Timeout.Infinite);
+            hold();
             number++;
             writing.ReleaseWriterLock();
         }

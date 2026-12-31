@@ -50,7 +50,7 @@ public sealed class FrayThread
         _thread.Start();
         // Rendezvous: the child registered itself and parked; mirrors the
         // threadStart/threadStartDone synchronization of the JVM runtime.
-        _started.Wait();
+        RealWait.Uninterrupted(_started.Wait);
     }
 
     private void RunBody()

@@ -330,6 +330,7 @@ public static class ControlledAsync
             {
                 ((INotifyCompletion)awaiter!).OnCompleted(goOn);
             }
+            FrayRuntime.OnReturn();
         }
         catch (Exception e) when (stateMachine != null && e is not TargetTerminateException)
         {

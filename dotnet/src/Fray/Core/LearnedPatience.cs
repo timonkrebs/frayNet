@@ -18,7 +18,7 @@ internal sealed class LearnedPatience
 
     public double Milliseconds { get; private set; }
 
-    public void Lose() => Milliseconds = Math.Max(_minMs, Milliseconds / 2);
+    public void Lose() => Milliseconds = Math.Max(_minMs, Milliseconds / 4);
 
     public void Renew() => Milliseconds = MaxMilliseconds;
 

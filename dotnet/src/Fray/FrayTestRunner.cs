@@ -247,9 +247,18 @@ public static class FrayTestRunner
             iterationThread.Start();
             executedIterations = iteration + 1;
 
-            if (!lookout.WaitForEnd(iterationThread, context, config.IterationTimeoutMs))
+            bool hasEnded;
+            try
             {
-                FrayRuntime.Uninstall(context);
+                hasEnded = lookout.WaitForEnd(iterationThread, context, config.IterationTimeoutMs);
+            }
+            catch
+            {
+                LeaveBehind(context);
+                throw;
+            }
+            if (!hasEnded)
+            {
                 LeaveBehind(context);
                 var hang = new FrayInternalException(
                     $"Iteration {iteration} did not finish within {config.IterationTimeoutMs}ms. " +
@@ -263,6 +272,7 @@ public static class FrayTestRunner
             }
             if (harnessError != null)
             {
+                LeaveBehind(context);
                 bugFound = new FrayInternalException($"Fray harness error: {harnessError}");
                 errorReport = bugFound.Message;
                 break;
@@ -334,6 +344,7 @@ public static class FrayTestRunner
     /// <summary>The threads of an iteration that has not ended may never do so. The process has to end all the same.</summary>
     private static void LeaveBehind(RunContext context)
     {
+        FrayRuntime.Uninstall(context);
         // Some may still be going on, and start others.
         for (var i = 0; i < context.RegisteredThreads.Count; i++)
         {

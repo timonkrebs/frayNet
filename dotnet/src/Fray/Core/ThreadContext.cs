@@ -240,6 +240,12 @@ public sealed class ThreadContext
     /// <summary>How many threads had ever been away when it had its first turn since then.</summary>
     internal int AbsencesSeen { get; set; }
 
+    /// <summary>
+    /// Whether the parked thread is in such a call, which cannot change before its next turn. Null as long as nobody has
+    /// asked.
+    /// </summary>
+    internal bool? IsCalledByLibrary { get; set; }
+
     public HashSet<Acquirable> AcquiredResources { get; } = new();
 
     /// <summary>The mutexes it would abandon by ending now, in the order in which it got them.</summary>
@@ -290,13 +296,10 @@ public sealed class ThreadContext
                     return;
                 }
             }
-            catch (ThreadInterruptedException) when (Presence.TryKeepInterrupt())
-            {
-            }
             catch (ThreadInterruptedException)
             {
-                // It still is not its turn. After the time limit of a test, its own code does this as well.
-                UncontrolledCode.Current?.OnForeignInterrupt();
+                // It still is not its turn.
+                RealWait.OnInterrupt();
             }
         }
     }

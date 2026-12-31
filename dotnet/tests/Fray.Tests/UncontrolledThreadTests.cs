@@ -208,15 +208,20 @@ public class UncontrolledThreadTests : IClassFixture<RewrittenAssemblyFixture>
     [Fact]
     public void ReportOfAHangNamesAllPossibleReasons()
     {
-        var target = Target<Action>("SharesALock");
-        var result = FrayTestRunner.Run(target, new FrayConfiguration { Seed = 42, IterationTimeoutMs = 1_000 });
+        var share = Target<Action<Action>>("SharesALock");
+        using var release = new ManualResetEventSlim();
+        var result = FrayTestRunner.Run(() => share(release.Wait),
+            new FrayConfiguration { Seed = 42, IterationTimeoutMs = 1_000 });
+        release.Set();
 
         Assert.IsType<FrayInternalException>(result.BugFound);
         Assert.Contains("The test has used System.Threading.ReaderWriterLock (AcquireWriterLock), " +
             "which Fray does not control.", result.ErrorReport);
         Assert.Contains("Not rewritten: ", result.ErrorReport);
 
-        WithoutFray.Run(target);
+        // If the lock is released sooner or later, nothing hangs.
+        Assert.Null(FrayTestRunner.Run(() => share(() => { }), new FrayConfiguration { Seed = 42 }).BugFound);
+        WithoutFray.Run(() => share(() => { }));
     }
 
     /// <summary>The code is correct, but Fray does not notice the signal.</summary>

@@ -120,7 +120,7 @@ internal sealed class AsyncParallelLoop<TItem>
                 }
                 try
                 {
-                    if ((_lock != null && HasToEnd()) || !await PendingValueTask.Await(_items.MoveNextAsync()))
+                    if ((_lock != null && HasToEnd()) || !await PendingValueTask.Await(LibraryCode.Call(_items.MoveNextAsync)))
                     {
                         break;
                     }
@@ -214,12 +214,12 @@ internal static class AsyncParallelItems
         public ValueTask<bool> MoveNextAsync()
         {
             CollectionHooks.OnMoveNext(_enumerator);
-            return new ValueTask<bool>(_enumerator.MoveNext());
+            return new ValueTask<bool>(LibraryCode.MoveNext(_enumerator));
         }
 
         public ValueTask DisposeAsync()
         {
-            _enumerator.Dispose();
+            LibraryCode.Dispose(_enumerator);
             return default;
         }
     }
