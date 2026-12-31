@@ -13,10 +13,14 @@ namespace Fray.Interception;
 [Replaces(typeof(CancellationTokenSource))]
 public static class ControlledCancellationTokenSource
 {
+    /// <summary>If somebody has looked so often in vain whether a source is canceled, loops probably run until then.</summary>
+    private const int LooksOfLoops = 10;
+
     private sealed class State
     {
         public ModelTimer? Timer;
         public bool TimerHasElapsed;
+        public int LooksInVain;
     }
 
     /// <summary>
@@ -32,6 +36,15 @@ public static class ControlledCancellationTokenSource
                 .Select(token => CancellationCallbacks.Register(token, CancelToo)).ToArray();
 
         private void CancelToo() => CancelUnlessDisposed(this);
+
+        /// <summary>Whoever looks at this one also wants to know about the others.</summary>
+        public void OnLookInVain(RunContext runContext)
+        {
+            foreach (var link in _links)
+            {
+                (CancellationCallbacks.SourceOf(link.Token) as CancellationTokenSource)?.OnLookInVain(runContext);
+            }
+        }
 
         protected override void Dispose(bool disposing)
         {
@@ -110,9 +123,18 @@ public static class ControlledCancellationTokenSource
         {
             runContext.ForeignTimeouts.LookAt(source);
             runContext.BeforeObjectOperation(source, MemoryOpType.MemoryRead);
-            runContext.Polled(source.IsCancellationRequested);
+            if (!runContext.Polled(source.IsCancellationRequested))
+            {
+                source.OnLookInVain(runContext);
+            }
         }
         return source.IsCancellationRequested;
+    }
+
+    internal static void OnLookInVain(this CancellationTokenSource source, RunContext runContext)
+    {
+        GetState(runContext, source).LooksInVain++;
+        (source as LinkedSource)?.OnLookInVain(runContext);
     }
 
     public static void Cancel(CancellationTokenSource source) => Cancel(source, throwOnFirstException: false);
@@ -244,6 +266,15 @@ public static class ControlledCancellationTokenSource
         return wasReset;
     }
 
+    public static void Dispose(CancellationTokenSource source)
+    {
+        source.Dispose();
+        if (FrayRuntime.ControlledContext() is { } runContext)
+        {
+            StopTimer(runContext, source);
+        }
+    }
+
     // -----------------------------------------------------------------
     // Timers
     // -----------------------------------------------------------------
@@ -262,7 +293,8 @@ public static class ControlledCancellationTokenSource
         {
             state.TimerHasElapsed = true;
             return !IsDisposed(source);
-        }, () => CancelUnlessDisposed(source), "cancellation-timer");
+        }, () => CancelUnlessDisposed(source), "cancellation-timer",
+            () => state.LooksInVain >= LooksOfLoops ? WaitKind.Unclear : WaitKind.Timeout);
     }
 
     private static void StopTimer(RunContext runContext, CancellationTokenSource source)
@@ -297,8 +329,12 @@ public static class ControlledCancellationToken
         if (!token.IsCancellationRequested && FrayRuntime.ControlledContext() is { } runContext)
         {
             runContext.ForeignTimeouts.LookAt(token);
-            runContext.BeforeObjectOperation(CancellationCallbacks.SourceOf(token), MemoryOpType.MemoryRead);
-            runContext.Polled(token.IsCancellationRequested);
+            var source = CancellationCallbacks.SourceOf(token);
+            runContext.BeforeObjectOperation(source, MemoryOpType.MemoryRead);
+            if (!runContext.Polled(token.IsCancellationRequested))
+            {
+                (source as CancellationTokenSource)?.OnLookInVain(runContext);
+            }
         }
         return token.IsCancellationRequested;
     }
@@ -335,7 +371,7 @@ public static class ControlledCancellationToken
         return callback == null
             ? token.Register(callback!, state, useSynchronizationContext)
             : CancellationCallbacks.Register(token,
-                run => original.Register(s => run(() => callback(s)), state, useSynchronizationContext));
+                run => original.Register(s => run(() => LibraryCode.Call(callback, s)), state, useSynchronizationContext));
     }
 
     public static CancellationTokenRegistration Register(ref CancellationToken token,
@@ -345,7 +381,7 @@ public static class ControlledCancellationToken
         return callback == null
             ? token.Register(callback!, state)
             : CancellationCallbacks.Register(token,
-                run => original.Register((s, canceled) => run(() => callback(s, canceled)), state));
+                run => original.Register((s, canceled) => run(() => LibraryCode.Call(callback, s, canceled)), state));
     }
 
     public static CancellationTokenRegistration UnsafeRegister(ref CancellationToken token, Action<object?> callback,
@@ -355,7 +391,7 @@ public static class ControlledCancellationToken
         return callback == null
             ? token.UnsafeRegister(callback!, state)
             : CancellationCallbacks.Register(token,
-                run => original.UnsafeRegister(s => run(() => callback(s)), state));
+                run => original.UnsafeRegister(s => run(() => LibraryCode.Call(callback, s)), state));
     }
 
     public static CancellationTokenRegistration UnsafeRegister(ref CancellationToken token,
@@ -365,7 +401,7 @@ public static class ControlledCancellationToken
         return callback == null
             ? token.UnsafeRegister(callback!, state)
             : CancellationCallbacks.Register(token,
-                run => original.UnsafeRegister((s, canceled) => run(() => callback(s, canceled)), state));
+                run => original.UnsafeRegister((s, canceled) => run(() => LibraryCode.Call(callback, s, canceled)), state));
     }
 }
 
@@ -479,14 +515,14 @@ internal static class CancellationCallbacks
     {
         if (FrayRuntime.ContextOfCallback() is not { } runContext)
         {
-            body();
+            LibraryCode.Call(body);
             return;
         }
         callback.Thread = FrayRuntime.CurrentThreadContext;
         Running(runContext).Add(callback);
         try
         {
-            body();
+            LibraryCode.Call(body);
         }
         finally
         {

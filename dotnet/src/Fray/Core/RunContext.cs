@@ -49,7 +49,9 @@ public sealed class RunContext
     private readonly ConditionalWeakTable<object, SignalContext> _signalManager = new();
     private readonly ConditionalWeakTable<object, Tuple<ReadLockContext, WriteLockContext>> _rwLockManager = new();
     private readonly ConditionalWeakTable<object, object> _states = new();
+    private readonly Fairness _fairness;
     private readonly Clock _clock;
+    private readonly ShownTime _shownTime;
 
     private int _currentThreadIndex = -1;
     private int _mainThreadIndex = -1;
@@ -62,7 +64,15 @@ public sealed class RunContext
     private const int FreeLockSearches = 20;
     private const int DecisionsPerLockSearch = 10;
     private int _lockSearches;
-    private int _decisions;
+
+    /// <summary>The same for <see cref="IsCalledByLibrary"/>.</summary>
+    private const int FreeLibrarySearches = 20;
+    private const int DecisionsPerLibrarySearch = 20;
+    private int _librarySearches;
+    private bool _librariesCallTest;
+
+    /// <summary>For so many steps, the clock takes a new thread for one that soon comes to its end.</summary>
+    private const int StepsToStart = 200;
 
     public FrayConfiguration Config { get; }
     public IScheduler Scheduler { get; }
@@ -73,6 +83,11 @@ public sealed class RunContext
     public string? ErrorReport { get; private set; }
     public ControlledRandom? RandomSnapshotAtError { get; private set; }
     public int Step { get; private set; }
+
+    private int _stepsOfStaticConstructors;
+
+    /// <summary>How often Fray has chosen a thread.</summary>
+    internal int Decisions { get; private set; }
 
     /// <summary>
     /// True once the execution was cut off at <see cref="FrayConfiguration.MaxScheduledSteps"/>
@@ -111,8 +126,13 @@ public sealed class RunContext
             : _clock.Now + millisecondsTimeout;
     }
 
+    /// <summary>The current thread begins to wait for something. Dispose the result as soon as it no longer does.</summary>
+    /// <param name="millisecondsTimeout">See <see cref="DeadlineFor"/>.</param>
+    internal TimeLimit LimitWait(long millisecondsTimeout) =>
+        TimeLimit.Begin(CurrentThread(), DeadlineFor(millisecondsTimeout));
+
     public RunContext(FrayConfiguration config, IScheduler scheduler, IRandomness randomness, IReadOnlyList<IScheduleObserver> observers)
-        : this(config, scheduler, randomness, observers, new Patience())
+        : this(config, scheduler, randomness, observers, new Patience(config))
     {
     }
 
@@ -126,7 +146,10 @@ public sealed class RunContext
         Observers = observers;
         ForeignTasks = new ForeignTasks(this, patience);
         ForeignTimeouts = new ForeignTimeouts(this);
-        _clock = new Clock(config, randomness, ForeignTasks, ForeignTimeouts);
+        var limits = patience.LimitsFor(randomness);
+        _fairness = new Fairness(limits, randomness);
+        _clock = new Clock(config, randomness, _fairness, patience, limits, ForeignTasks, ForeignTimeouts);
+        _shownTime = new ShownTime(randomness);
     }
 
     private static ThreadContext CurrentThread() =>
@@ -393,11 +416,42 @@ public sealed class RunContext
     }
 
     /// <summary>A scheduling point of a thread that has nothing better to do.</summary>
-    public void Yield()
+    public void Yield() => Yield(milliseconds: 1);
+
+    /// <param name="milliseconds">What passes if the others have nothing to do either.</param>
+    internal void Yield(int milliseconds)
     {
-        Polled(false);
+        _clock.Poll(CurrentThread(), milliseconds);
         BeforeObjectOperation(CurrentThread(), MemoryOpType.MemoryRead);
     }
+
+    /// <summary>The current thread has looked for something in a loop, but does not do that any more.</summary>
+    internal void StopPolling() => _clock.StopPolling(CurrentThread());
+
+    /// <summary>What code does that the current thread wakes, or the clock.</summary>
+    private Reaction CurrentReaction => _clock.CurrentReaction ?? _registeredThreads[_currentThreadIndex].Reaction;
+
+    /// <summary>What a thread does at first hardly takes any time in reality, either. But it may never stop.</summary>
+    internal Reaction ReactionOfNewThread() => CurrentReaction.Or(new Reaction(Step, StepsToStart));
+
+    /// <summary>What code does that goes on because of the current thread, or because of the time.</summary>
+    /// <param name="since">
+    /// In which step it had to wait. If time has passed before, it probably waits for a lock that others need again
+    /// and again, and not for whatever comes with the time.
+    /// </param>
+    /// <param name="before">What it has done until then.</param>
+    internal Reaction ReactionAfterWait(int since, Reaction before)
+    {
+        var current = CurrentReaction;
+        return since <= current.Since ? current.Or(before) : before;
+    }
+
+    /// <summary>Code has to wait for something.</summary>
+    /// <param name="reaction">What it does.</param>
+    internal void OnWait(Reaction reaction) => _clock.OnWait(reaction, Step);
+
+    /// <summary>Whether a timeout has elapsed (see <see cref="DeadlineFor"/>).</summary>
+    internal bool HasPassed(long deadline) => _clock.HasPassed(deadline);
 
     public void ThreadSleep(long milliseconds)
     {
@@ -472,9 +526,82 @@ public sealed class RunContext
     /// </summary>
     internal bool Polled(bool answer)
     {
-        CurrentThread().HasPolled |= !answer;
+        if (!answer)
+        {
+            _clock.Poll(CurrentThread());
+        }
         return answer;
     }
+
+    /// <summary>The current thread gives up a wait. If that took no time, it has only looked for something.</summary>
+    /// <param name="start">When the wait began (see <see cref="Now"/>).</param>
+    private bool GaveUp(long start) => Now == start && Polled(false);
+
+    /// <summary>
+    /// A scheduling point: the current thread is about to look at a clock. Returns
+    /// what all of them show then, or null if these are the real ones.
+    /// </summary>
+    internal Moment? LookAtClock()
+    {
+        var thread = CurrentThread();
+        var loop = thread.Loop;
+        thread.Loop = default;
+        if (ShowsRealTime)
+        {
+            // It does not depend on any other thread, and a loop may look at it a million times.
+            return null;
+        }
+        if (thread.StaticConstructorDepth > 0)
+        {
+            return _shownTime.LookFromStaticConstructor(_clock.Now);
+        }
+        // A loop has to let others go on, no matter who has called it.
+        return loop.Round == 0 && IsCalledByLibrary() ? thread.WithUnknownLock(Look) : Look();
+
+        Moment? Look()
+        {
+            BeforeObjectOperation(_shownTime, MemoryOpType.MemoryWrite);
+            _clock.OnLook(thread, loop, canWait: CanTimePass, Step);
+            return _shownTime.Look(thread, _clock.Now, Decisions);
+        }
+    }
+
+    /// <summary>The same for a call of code that was not rewritten. It may hold a lock that Fray does not know.</summary>
+    internal Moment? LookAtClockForLibrary()
+    {
+        var thread = CurrentThread();
+        return ShowsRealTime ? null : thread.WithUnknownLock<Moment?>(() =>
+        {
+            BeforeObjectOperation(_shownTime, MemoryOpType.MemoryWrite);
+            _clock.OnLookOfLibrary(Step, Decisions);
+            return _shownTime.Look(thread, _clock.Now, Decisions);
+        });
+    }
+
+    /// <summary>
+    /// Whether code that was not rewritten has called the current code of the test, and may hold a lock meanwhile. A library
+    /// for dependency injection creates objects like that. This takes the time of several steps, so it does not search every
+    /// time if a test looks at the clock very often: when in doubt, it is the case if it has been the case before.
+    /// </summary>
+    private bool IsCalledByLibrary()
+    {
+        if (_librarySearches > FreeLibrarySearches + Decisions / DecisionsPerLibrarySearch)
+        {
+            return _librariesCallTest;
+        }
+        _librarySearches++;
+        var isCalled = CallbackHooks.IsCalledByLibrary();
+        _librariesCallTest |= isCalled;
+        return isCalled;
+    }
+
+    /// <summary>Whether the current thread can wait for others, so that time passes if they have nothing to do.</summary>
+    internal bool CanTimePass => _clock.IsReal || (!IsWindingDown && !CurrentThread().MustNotBeInterrupted);
+
+    /// <summary>What the clocks show without a look at them. Null if they are the real ones.</summary>
+    internal Moment? PeekAtClock() => ShowsRealTime ? null : _shownTime.Peek(_clock.Now);
+
+    private bool ShowsRealTime => _clock.IsReal || Config.RealClocks;
 
     /// <summary>
     /// Blocks the current thread until <paramref name="attempt"/> succeeds. It is
@@ -491,6 +618,7 @@ public sealed class RunContext
         {
             return true;
         }
+        var start = Now;
         var context = CurrentThread();
         var registration = CancellationCallbacks.React(this, cancellationToken, () => Wake(context));
         try
@@ -500,7 +628,7 @@ public sealed class RunContext
                 cancellationToken.ThrowIfCancellationRequested();
                 if (_clock.HasPassed(blockedUntil))
                 {
-                    return Polled(false);
+                    return GaveUp(start);
                 }
                 Block(context, new WaitBlocked(resource, type, blockedUntil, interrupts), interrupts);
             }
@@ -600,8 +728,9 @@ public sealed class RunContext
     /// about to be suspended then: it must not contain a scheduling point.
     /// </summary>
     /// <param name="isTick">Whether it belongs to a timer that can start itself again.</param>
-    internal ModelTimer StartTimer(long deadline, Action elapsed, bool isTick = false) =>
-        _clock.StartTimer(deadline, elapsed, isTick);
+    /// <param name="kind">See <see cref="Clock.StartTimer"/>.</param>
+    internal ModelTimer StartTimer(long deadline, Action elapsed, bool isTick = false, Func<WaitKind>? kind = null) =>
+        _clock.StartTimer(deadline, elapsed, isTick, kind);
 
     internal int TimerCount => _clock.TimerCount;
 
@@ -636,8 +765,8 @@ public sealed class RunContext
         UnlockImpl(lockContext, context, unlockBecauseOfWait: false);
     }
 
-    public bool ObjectWait(object lockObject, long blockedUntil, bool canInterrupt) =>
-        WaitImpl(GetObjectNotifyContext(lockObject), ObjectIds.Of(lockObject), blockedUntil, canInterrupt);
+    public bool ObjectWait(object lockObject, int millisecondsTimeout, bool canInterrupt) =>
+        WaitImpl(GetObjectNotifyContext(lockObject), ObjectIds.Of(lockObject), millisecondsTimeout, canInterrupt);
 
     public void ObjectPulse(object lockObject, bool all) => ObjectPulseImpl(lockObject, all, checkHolder: true);
 
@@ -658,8 +787,11 @@ public sealed class RunContext
     public void LockLock(object lockObject, bool canInterrupt) =>
         LockImpl(GetLockContext(lockObject), lockObject, canInterrupt, BlockedOperation.NotTimed);
 
-    public bool LockTryLock(object lockObject, int millisecondsTimeout) =>
-        LockImpl(GetLockContext(lockObject), lockObject, canInterrupt: true, DeadlineFor(millisecondsTimeout));
+    public bool LockTryLock(object lockObject, int millisecondsTimeout)
+    {
+        using var limit = LimitWait(millisecondsTimeout);
+        return LockImpl(GetLockContext(lockObject), lockObject, canInterrupt: true, limit.Deadline);
+    }
 
     public void LockUnlock(object lockObject)
     {
@@ -693,8 +825,8 @@ public sealed class RunContext
         return (ConditionSignalContext)signalContext!;
     }
 
-    public bool ConditionAwait(object condition, object lockObject, long blockedUntil, bool canInterrupt) =>
-        WaitImpl(GetConditionContext(condition, lockObject), ObjectIds.Of(condition), blockedUntil, canInterrupt);
+    public bool ConditionAwait(object condition, object lockObject, int millisecondsTimeout, bool canInterrupt) =>
+        WaitImpl(GetConditionContext(condition, lockObject), ObjectIds.Of(condition), millisecondsTimeout, canInterrupt);
 
     public void ConditionSignal(object condition, object lockObject, bool all)
     {
@@ -712,8 +844,9 @@ public sealed class RunContext
     /// schedule point, releasing the lock, parking until signaled *and*
     /// scheduled, then reacquiring the lock.
     /// </summary>
-    private bool WaitImpl(SignalContext signalContext, int resourceId, long blockedUntil, bool canInterrupt)
+    private bool WaitImpl(SignalContext signalContext, int resourceId, int millisecondsTimeout, bool canInterrupt)
     {
+        using var limit = LimitWait(millisecondsTimeout);
         var context = CurrentThread();
         var lockContext = signalContext.LockContext;
 
@@ -730,7 +863,8 @@ public sealed class RunContext
             throw new SynchronizationLockException("Wait requires the lock to be held by the current thread.");
         }
 
-        signalContext.AddWaitingThread(context, blockedUntil, canInterrupt);
+        var start = Now;
+        signalContext.AddWaitingThread(context, limit.Deadline, canInterrupt);
         UnlockImpl(lockContext, context, unlockBecauseOfWait: true);
 
         // Spurious wakeups are allowed by both JVM and .NET monitor semantics;
@@ -738,6 +872,11 @@ public sealed class RunContext
         if (Config.AllowSpuriousWakeups && Randomness.NextInt() % 2 == 0)
         {
             signalContext.UnblockThread(context, InterruptionType.ResourceAvailable);
+            if (limit.Deadline != BlockedOperation.NotTimed)
+            {
+                // It does the same as if its time had come.
+                context.Reaction = _clock.NewReaction;
+            }
         }
 
         CheckDeadlock(() =>
@@ -753,7 +892,7 @@ public sealed class RunContext
         // and the scheduler picked it again.
         try
         {
-            Park(context, canInterrupt ? new InterruptibleWait(blockedUntil, InterruptibleWait.Always) : null);
+            Park(context, canInterrupt ? new InterruptibleWait(limit.Deadline, InterruptibleWait.Always) : null);
         }
         catch (TargetTerminateException)
         {
@@ -774,15 +913,15 @@ public sealed class RunContext
         // rescheduled; the loop only spins during forced wind-down recovery.
         while (!lockContext.Lock(context, shouldBlock: true, lockBecauseOfWait: true, canInterrupt: false))
         {
-            context.State = FrayThreadState.Blocked;
             context.PendingOperation = new LockBlocked(BlockedOperation.NotTimed, lockContext);
+            context.State = FrayThreadState.Blocked;
             ScheduleNextOperationAndCheckDeadlock(true);
         }
         if (canInterrupt)
         {
             context.CheckWait();
         }
-        return Polled((pendingOperation as ThreadResumeOperation)?.NoTimeout ?? true);
+        return pendingOperation is not ThreadResumeOperation { NoTimeout: false } || GaveUp(start);
     }
 
     private bool LockImpl(LockContext lockContext, object lockObject, bool canInterrupt, long blockedUntil)
@@ -792,6 +931,7 @@ public sealed class RunContext
         context.State = FrayThreadState.Runnable;
         ScheduleNextOperation(true);
 
+        var start = Now;
         // A loop is required: even when an unlock made this thread runnable, a
         // third thread may have acquired the lock before this thread ran.
         while (true)
@@ -803,7 +943,7 @@ public sealed class RunContext
             }
             if (!canWait)
             {
-                return Polled(false);
+                return GaveUp(start);
             }
             Block(context, new LockBlocked(blockedUntil, lockContext), canInterrupt ? Interrupts.All : Interrupts.None);
         }
@@ -889,7 +1029,8 @@ public sealed class RunContext
         bool ignoresInterrupts = false)
     {
         var context = CurrentThread();
-        var blockedUntil = DeadlineFor(millisecondsTimeout);
+        var start = Now;
+        using var limit = LimitWait(millisecondsTimeout);
         context.CheckInterrupt();
         if (all && OperatingSystem.IsWindows() && handles.Count(handle => handle is MutexContext) > 1)
         {
@@ -900,9 +1041,9 @@ public sealed class RunContext
         var wait = new HandleWait(context, handles, all, ignoresInterrupts);
         while (!wait.TryEnd())
         {
-            if (_clock.HasPassed(blockedUntil))
+            if (_clock.HasPassed(limit.Deadline))
             {
-                Polled(false);
+                GaveUp(start);
                 return null;
             }
             if (!wait.IgnoresInterrupts)
@@ -910,11 +1051,11 @@ public sealed class RunContext
                 context.CheckInterrupt();
             }
             wait.Block();
-            context.PendingOperation = new HandleWaitBlocked(wait, blockedUntil);
+            context.PendingOperation = new HandleWaitBlocked(wait, limit.Deadline);
             context.State = FrayThreadState.Blocked;
             try
             {
-                Park(context, wait.IgnoresInterrupts ? null : new InterruptibleWait(blockedUntil,
+                Park(context, wait.IgnoresInterrupts ? null : new InterruptibleWait(limit.Deadline,
                     wait.CollectsHandles ? InterruptibleWait.Always : InterruptibleWait.Never));
             }
             finally
@@ -1131,7 +1272,7 @@ public sealed class RunContext
         if (!IsWindingDown)
         {
             ForeignTasks.Look(Step);
-            _clock.Advance(_runningThreads, _suspended.Count > 0);
+            _clock.Advance(_runningThreads, _suspended.Count > 0, Step);
         }
         _enabledBuffer.Clear();
         foreach (var thread in _runningThreads)
@@ -1198,12 +1339,12 @@ public sealed class RunContext
         }
 
         CountStep(currentThread);
-        _decisions++;
+        Decisions++;
 
         ThreadContext nextThread;
         try
         {
-            nextThread = Scheduler.ScheduleNextOperation(enabledOperations, _runningThreads);
+            nextThread = Scheduler.ScheduleNextOperation(_fairness.Choose(enabledOperations, Decisions), _runningThreads);
         }
         catch (Exception e)
         {
@@ -1217,6 +1358,7 @@ public sealed class RunContext
         }
         _currentThreadIndex = nextThread.Index;
         nextThread.State = FrayThreadState.Running;
+        _fairness.OnStep(nextThread);
         _clock.MoveTo(nextThread.WakesAt);
         if (!nextThread.IsTimerWork)
         {
@@ -1255,14 +1397,15 @@ public sealed class RunContext
             return false;
         }
         return HoldsLockOfNet(currentThread) || (currentThread.MayHoldUnknownLock ??=
-            _lockSearches++ > FreeLockSearches + _decisions / DecisionsPerLockSearch ||
+            _lockSearches++ > FreeLockSearches + Decisions / DecisionsPerLockSearch ||
             CallbackHooks.AreUnderLock(currentThread.CallbackDepth));
     }
 
     private void CountStep(ThreadContext currentThread)
     {
-        Step += 1;
-        if (Config.MaxScheduledSteps >= 1 && Step > Config.MaxScheduledSteps &&
+        // Nothing may depend on whether a static constructor has already run before.
+        var steps = currentThread.StaticConstructorDepth > 0 ? ++_stepsOfStaticConstructors : ++Step;
+        if (Config.MaxScheduledSteps >= 1 && steps > Config.MaxScheduledSteps &&
             !currentThread.IsExiting && currentThread.State != FrayThreadState.MainExiting)
         {
             throw Abort(currentThread, CutOff());
@@ -1302,7 +1445,8 @@ public sealed class RunContext
     {
         var reason = new LivenessException(Config.MaxScheduledSteps);
         var timeoutPending = _clock.TimerCount > 0 || ForeignTasks.HasPending || _runningThreads.Any(t =>
-            t.State == FrayThreadState.Blocked && t.PendingOperation is BlockedOperation { IsTimed: true });
+            t.Limit != null || t.Polls.StepsOfLoop > 0 ||
+            (t.State == FrayThreadState.Blocked && t.PendingOperation is BlockedOperation { IsTimed: true }));
         if (Config.ReportLivelocks && !timeoutPending)
         {
             // Shows where the loop is.

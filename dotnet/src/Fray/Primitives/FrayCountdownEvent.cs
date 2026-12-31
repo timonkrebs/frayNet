@@ -75,10 +75,10 @@ public sealed class FrayCountdownEvent
 
     private bool Wait(RunContext runContext, int millisecondsTimeout)
     {
-        var blockedUntil = runContext.DeadlineFor(millisecondsTimeout);
+        using var limit = runContext.LimitWait(millisecondsTimeout);
         runContext.BeforeObjectOperation(this, MemoryOpType.MemoryRead);
         return runContext.WaitUntil(this, ResourceType.CountdownLatch, () => GetModel(runContext).Count == 0,
-            blockedUntil);
+            limit.Deadline);
     }
 
     /// <summary>Decrements the count, releasing waiters when it reaches zero.</summary>

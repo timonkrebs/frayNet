@@ -410,6 +410,12 @@ public abstract class BlockedOperation : NonRacingOperation
 
     public bool IsTimed => BlockedUntil != NotTimed;
 
+    /// <summary>Whether the thread waits for the deadline, and not for something that should happen before.</summary>
+    internal virtual bool IsPause => ResourceInfo.Type == ResourceType.Sleep;
+
+    /// <summary>Whether the thread can go on as soon as nobody else has a certain lock.</summary>
+    internal virtual bool IsForLock => ResourceInfo.Type is ResourceType.Lock or ResourceType.ReaderWriterLock;
+
     /// <summary>Unblocks the given thread that is blocked on this operation.</summary>
     public abstract void Unblock(ThreadContext thread, InterruptionType type);
 }
@@ -449,6 +455,8 @@ public sealed class ObjectWakeBlocked : BlockedOperation
 {
     public ObjectNotifyContext ObjectContext { get; }
     public bool NoTimeout { get; }
+
+    internal override bool IsForLock => true;
 
     public ObjectWakeBlocked(ObjectNotifyContext objectContext, bool noTimeout)
         : base(new ResourceInfo(objectContext.LockContext.ResourceInfo.Id, ResourceType.Condition), NotTimed)
@@ -493,6 +501,8 @@ public sealed class ConditionWakeBlocked : BlockedOperation
     public ConditionSignalContext ConditionContext { get; }
     public bool NoTimeout { get; }
 
+    internal override bool IsForLock => true;
+
     public ConditionWakeBlocked(ConditionSignalContext conditionContext, bool noTimeout)
         : base(new ResourceInfo(conditionContext.ResourceId, ResourceType.Condition), NotTimed)
     {
@@ -517,6 +527,8 @@ internal sealed class HandleWaitBlocked : BlockedOperation
     private readonly HandleWait _wait;
 
     public override ResourceInfo ResourceInfo => _wait.ResourceInfo;
+
+    internal override bool IsPause => _wait.IsPause;
 
     public HandleWaitBlocked(HandleWait wait, long blockedUntil) : base(wait.ResourceInfo, blockedUntil) =>
         _wait = wait;

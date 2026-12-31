@@ -72,6 +72,38 @@ public static class ReaderWriterLockTargets
         Expect(first == 3 && second == 3, $"Lost update: {first} {second}.");
     }
 
+    /// <summary>Another thread reads all the time. This one calls <paramref name="check"/> while it has the lock, and afterwards.</summary>
+    public static void EntersAndLeavesNextToAReader(Action<bool> check)
+    {
+        using var rwLock = new ReaderWriterLockSlim(LockRecursionPolicy.SupportsRecursion);
+        rwLock.EnterReadLock();
+        Expect(OnAnotherThread(() =>
+        {
+            foreach (var (enter, exit) in new (Action, Action)[]
+                     {
+                         (rwLock.EnterReadLock, rwLock.ExitReadLock),
+                         (rwLock.EnterUpgradeableReadLock, rwLock.ExitUpgradeableReadLock),
+                     })
+            {
+                enter();
+                rwLock.EnterReadLock();
+                check(true);
+                exit();
+                check(true);
+                rwLock.ExitReadLock();
+                check(false);
+            }
+            Expect(!rwLock.TryEnterWriteLock(0), "There is still a reader.");
+            check(false);
+            return rwLock.CurrentReadCount == 1;
+        }), "There is not exactly one reader left.");
+        rwLock.ExitReadLock();
+        rwLock.EnterWriteLock();
+        check(true);
+        rwLock.ExitWriteLock();
+        check(false);
+    }
+
     public static void ReadersShareTheLock()
     {
         using var rwLock = new ReaderWriterLockSlim();

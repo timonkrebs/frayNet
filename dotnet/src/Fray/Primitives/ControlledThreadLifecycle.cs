@@ -1,5 +1,6 @@
 using Fray.Core;
 using Fray.Core.Contexts;
+using Fray.Interception;
 
 namespace Fray;
 
@@ -78,7 +79,7 @@ internal static class ControlledThreadLifecycle
         RunControlledBody(runContext, context, started, waitForItsTurn =>
         {
             waitForItsTurn();
-            body();
+            LibraryCode.Call(body);
         }, completed);
 
     /// <summary>For an exception that nobody catches on a thread. In .NET, it ends the process.</summary>
@@ -102,7 +103,7 @@ internal static class ControlledThreadLifecycle
     /// <summary>Returns whether the thread has ended in time.</summary>
     internal static bool Join(RunContext runContext, object thread, Func<bool> isCompleted, int millisecondsTimeout)
     {
-        var blockedUntil = runContext.DeadlineFor(millisecondsTimeout);
+        using var limit = runContext.LimitWait(millisecondsTimeout);
         if (!isCompleted() && millisecondsTimeout != Timeout.Infinite)
         {
             // It depends on the others whether the thread ends in time.
@@ -113,7 +114,7 @@ internal static class ControlledThreadLifecycle
             // Even if it would not have to wait, because the timeout is 0.
             FrayRuntime.CurrentThreadContext!.CheckInterrupt();
         }
-        return runContext.WaitUntil(thread, ResourceType.Thread, isCompleted, blockedUntil,
+        return runContext.WaitUntil(thread, ResourceType.Thread, isCompleted, limit.Deadline,
             interrupts: InterruptsOfJoin);
     }
 }

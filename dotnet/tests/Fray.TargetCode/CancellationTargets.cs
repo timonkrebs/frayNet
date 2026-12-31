@@ -333,6 +333,19 @@ public static class CancellationTargets
     }
 
     /// <summary>Even if this happens just when its time is up.</summary>
+    /// <summary>It would take a lot of time to look at all of them again and again.</summary>
+    public static void DisposedSourcesHaveNoTimer()
+    {
+        var before = Timer.ActiveCount;
+        for (var i = 0; i < 500; i++)
+        {
+            using var source = new CancellationTokenSource(10_000);
+            using IDisposable other = new CancellationTokenSource(10_000);
+        }
+        // Other tests can have some as well.
+        Expect(Timer.ActiveCount < before + 250, "The timers are still active.");
+    }
+
     public static void AResetSourceIsNotCanceled()
     {
         using var source = new CancellationTokenSource(10);

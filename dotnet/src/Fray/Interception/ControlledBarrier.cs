@@ -91,7 +91,7 @@ public static class ControlledBarrier
         {
             return barrier.SignalAndWait(millisecondsTimeout, cancellationToken);
         }
-        var blockedUntil = runContext.DeadlineFor(millisecondsTimeout);
+        using var limit = runContext.LimitWait(millisecondsTimeout);
         runContext.BeforeObjectOperation(barrier, MemoryOpType.MemoryWrite);
         // Does nothing if there are others to wait for. Otherwise, it ends the phase.
         if (Update(runContext, barrier, () => barrier.SignalAndWait(0, cancellationToken)))
@@ -118,7 +118,7 @@ public static class ControlledBarrier
                 var isDisposed = looksForDisposal && IsDisposed(barrier);
                 looksForDisposal = looksAgain;
                 return HasEnded() || isDisposed;
-            }, blockedUntil, cancellationToken);
+            }, limit.Deadline, cancellationToken);
         }
         catch (OperationCanceledException e)
         {

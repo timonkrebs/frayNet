@@ -188,10 +188,11 @@ public static class ClockTargets
     }
 
     /// <summary>A loop that only looks at a field lets no time pass, but there is something that will end it.</summary>
-    public static void SpinsUntilADelayIsOver()
+    public static void SpinsUntilATimeoutElapses()
     {
         var isOver = false;
-        Task.Delay(10).ContinueWith(_ => isOver = true);
+        using var source = new CancellationTokenSource(10);
+        source.Token.Register(() => isOver = true);
         while (!isOver)
         {
         }

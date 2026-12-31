@@ -67,7 +67,7 @@ public static class ControlledReaderWriterLockSlim
         }
     }
 
-    private sealed class Model
+    private sealed class Model : Acquirable
     {
         private readonly LockRecursionPolicy _recursionPolicy;
         private readonly Dictionary<ThreadContext, User> _users = new();
@@ -75,7 +75,9 @@ public static class ControlledReaderWriterLockSlim
         private User? _upgradeableReader;
         private User? _writer;
 
-        public Model(LockRecursionPolicy recursionPolicy) => _recursionPolicy = recursionPolicy;
+        public Model(ReaderWriterLockSlim rwLock)
+            : base(new ResourceInfo(ObjectIds.Of(rwLock), ResourceType.ReaderWriterLock)) =>
+            _recursionPolicy = rwLock.RecursionPolicy;
 
         public int ReaderCount => _readers.Count;
 
@@ -136,6 +138,7 @@ public static class ControlledReaderWriterLockSlim
                     _writer = user;
                     break;
             }
+            user.Thread.AcquiredResources.Add(this);
             return true;
         }
 
@@ -154,6 +157,10 @@ public static class ControlledReaderWriterLockSlim
             {
                 _writer = null;
             }
+            if (!user.IsInside)
+            {
+                user.Thread.AcquiredResources.Remove(this);
+            }
             foreach (var waiting in _users.Values)
             {
                 if (waiting.WaitsFor is { } mode && CanEnter(waiting, mode))
@@ -165,7 +172,7 @@ public static class ControlledReaderWriterLockSlim
     }
 
     private static Model GetModel(RunContext runContext, ReaderWriterLockSlim rwLock) =>
-        runContext.StateOf(rwLock, () => new Model(rwLock.RecursionPolicy));
+        runContext.StateOf(rwLock, () => new Model(rwLock));
 
     // -----------------------------------------------------------------
     // Enter
@@ -204,7 +211,7 @@ public static class ControlledReaderWriterLockSlim
 
     private static bool Enter(RunContext runContext, ReaderWriterLockSlim rwLock, Mode mode, int millisecondsTimeout)
     {
-        var blockedUntil = runContext.DeadlineFor(millisecondsTimeout);
+        using var limit = runContext.LimitWait(millisecondsTimeout);
         runContext.BeforeObjectOperation(rwLock, MemoryOpType.MemoryWrite);
         ThrowIfDisposed(rwLock);
         var model = GetModel(runContext, rwLock);
@@ -222,7 +229,7 @@ public static class ControlledReaderWriterLockSlim
                 runContext.BeforeObjectOperation(rwLock, MemoryOpType.MemoryWrite);
             }
             hasEntered = runContext.WaitUntil(rwLock, ResourceType.ReaderWriterLock,
-                () => model.TryEnter(user, mode, wasInside), blockedUntil);
+                () => model.TryEnter(user, mode, wasInside), limit.Deadline);
         }
         finally
         {

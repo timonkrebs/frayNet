@@ -19,5 +19,5 @@ public static class ControlledSynchronizationContext
 
     /// <summary>For <c>base.Post()</c>. It uses the thread pool, as in .NET.</summary>
     public static void BasePost(SynchronizationContext context, SendOrPostCallback d, object? state) =>
-        ControlledThreadPool.QueueUserWorkItem(_ => d(state));
+        ControlledThreadPool.QueueUserWorkItem(_ => LibraryCode.Call(d.Invoke, state));
 }

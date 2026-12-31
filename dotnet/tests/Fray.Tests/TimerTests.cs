@@ -34,6 +34,7 @@ public class TimerTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("OnlyTheFirstCanChooseHowToWait")]
     [InlineData("TheEndOfABlockCanLeaveTheScheduler")]
     [InlineData("AnybodyCanDisposeATimer")]
+    [InlineData("EveryTimerHasItsOwnTime")]
     public void BehavesLikeInDotNet(string method)
     {
         var result = Explore(Target(method));

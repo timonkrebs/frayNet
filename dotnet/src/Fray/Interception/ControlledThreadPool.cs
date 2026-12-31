@@ -15,22 +15,22 @@ public static class ControlledThreadPool
 
     public static bool QueueUserWorkItem(WaitCallback callBack, object? state) =>
         FrayRuntime.ControlledContext() is { } runContext && callBack != null
-            ? Start(runContext, () => callBack(state))
+            ? Start(runContext, () => LibraryCode.Call(callBack.Invoke, state))
             : ThreadPool.QueueUserWorkItem(callBack!, state);
 
     public static bool QueueUserWorkItem<TState>(Action<TState> callBack, TState state, bool preferLocal) =>
         FrayRuntime.ControlledContext() is { } runContext && callBack != null
-            ? Start(runContext, () => callBack(state))
+            ? Start(runContext, () => LibraryCode.Call(callBack.Invoke, state))
             : ThreadPool.QueueUserWorkItem(callBack!, state, preferLocal);
 
     public static bool UnsafeQueueUserWorkItem(WaitCallback callBack, object? state) =>
         FrayRuntime.ControlledContext() is { } runContext && callBack != null
-            ? UnsafeStart(runContext, () => callBack(state))
+            ? UnsafeStart(runContext, () => LibraryCode.Call(callBack.Invoke, state))
             : ThreadPool.UnsafeQueueUserWorkItem(callBack!, state);
 
     public static bool UnsafeQueueUserWorkItem<TState>(Action<TState> callBack, TState state, bool preferLocal) =>
         FrayRuntime.ControlledContext() is { } runContext && callBack != null
-            ? UnsafeStart(runContext, () => callBack(state))
+            ? UnsafeStart(runContext, () => LibraryCode.Call(callBack.Invoke, state))
             : ThreadPool.UnsafeQueueUserWorkItem(callBack!, state, preferLocal);
 
     public static bool UnsafeQueueUserWorkItem(IThreadPoolWorkItem callBack, bool preferLocal) =>

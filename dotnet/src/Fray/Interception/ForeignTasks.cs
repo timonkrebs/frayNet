@@ -9,23 +9,6 @@ using Fray.Core.Randomness;
 namespace Fray.Interception;
 
 /// <summary>
-/// How long an execution waits, all in all, for tasks that may not matter to it and may never
-/// complete, such as a server that waits for its clients. If that was in vain, the
-/// next ones are less patient.
-/// </summary>
-internal sealed class Patience
-{
-    private const double MaxMilliseconds = 50;
-    private const double MinMilliseconds = 5;
-
-    public double Milliseconds { get; private set; } = MaxMilliseconds;
-
-    public void Renew() => Milliseconds = MaxMilliseconds;
-
-    public void Lose() => Milliseconds = Math.Max(MinMilliseconds, Milliseconds / 2);
-}
-
-/// <summary>
 /// The tasks that one execution gets from code that was not rewritten, such as .NET itself.
 /// Instead of the task, everything in the test looks at a stand-in and waits for that.
 ///

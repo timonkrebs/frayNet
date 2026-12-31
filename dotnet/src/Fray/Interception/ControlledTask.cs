@@ -356,7 +356,7 @@ public static class ControlledTask
         TTask? task;
         try
         {
-            task = function();
+            task = LibraryCode.Call(function);
         }
         catch (Exception e) when (e is not TargetTerminateException)
         {
@@ -451,6 +451,7 @@ public static class ControlledTask
         var completion = new TaskCompletionSource();
         Track(completion.Task);
         ModelTimer? timer = null;
+        var use = UseOf(runContext, completion.Task);
         var cancellation = CancellationCallbacks.React(runContext, cancellationToken, () =>
         {
             BeforeCompletion(completion.Task);
@@ -461,7 +462,7 @@ public static class ControlledTask
             // As in .NET. Unlike the timer, whoever cancels the task does not run what waits for it.
             Interlocked.Or(ref StateFlags(completion.Task), (int)TaskCreationOptions.RunContinuationsAsynchronously);
             Complete(completion.Task, () => completion.TrySetCanceled(cancellationToken));
-            timer?.Stop();
+            timer?.PutOff();
         });
         if (milliseconds != Timeout.Infinite)
         {
@@ -478,9 +479,28 @@ public static class ControlledTask
             {
                 PrepareCompletion(runContext, completion.Task);
                 completion.TrySetResult();
-            }, "delay");
+            }, "delay", () => use.IsOneOfSeveral ? WaitKind.Timeout : WaitKind.Pause);
         }
         return completion.Task;
+    }
+
+    private sealed class Use
+    {
+        public bool IsOneOfSeveral { get; set; }
+    }
+
+    private static Use UseOf(RunContext runContext, Task task) => runContext.StateOf(task, () => new Use());
+
+    /// <summary>
+    /// The test only waits for the first one of these tasks. That makes a timeout of <see cref="Task.Delay(int)"/>, although
+    /// it is a pause otherwise.
+    /// </summary>
+    internal static void OnAnyOf(RunContext runContext, IReadOnlyCollection<Task> tasks)
+    {
+        foreach (var task in tasks)
+        {
+            UseOf(runContext, task).IsOneOfSeveral |= tasks.Count > 1;
+        }
     }
 
     // -----------------------------------------------------------------
@@ -529,12 +549,13 @@ public static class ControlledTask
             return task.Wait(millisecondsTimeout, cancellationToken);
         }
         task = Controlled(task);
+        using var limit = runContext.LimitWait(millisecondsTimeout);
         if (millisecondsTimeout == 0)
         {
             // Does not even look at the token.
             LookAt(task);
         }
-        else if (!Join(runContext, task, runContext.DeadlineFor(millisecondsTimeout), cancellationToken))
+        else if (!Join(runContext, task, limit.Deadline, cancellationToken))
         {
             return false;
         }
@@ -565,7 +586,8 @@ public static class ControlledTask
         if (FrayRuntime.ControlledContext() is { } runContext && HasToWait(tasks) &&
             millisecondsTimeout >= Timeout.Infinite)
         {
-            var blockedUntil = runContext.DeadlineFor(millisecondsTimeout);
+            using var limit = runContext.LimitWait(millisecondsTimeout);
+            var blockedUntil = limit.Deadline;
             if (blockedUntil == BlockedOperation.NotTimed && !cancellationToken.CanBeCanceled)
             {
                 // The first ones may need the last ones to complete.

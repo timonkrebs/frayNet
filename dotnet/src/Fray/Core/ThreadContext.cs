@@ -40,10 +40,63 @@ public sealed class ThreadContext
         get => _state;
         set
         {
-            if (_state != FrayThreadState.Completed)
+            if (_state == FrayThreadState.Completed || _state == value)
             {
-                _state = value;
+                return;
             }
+            if (value == FrayThreadState.Blocked)
+            {
+                OnBlocked();
+            }
+            else if (value == FrayThreadState.Runnable && _state == FrayThreadState.Running)
+            {
+                OnProgress();
+            }
+            else if (value == FrayThreadState.Runnable)
+            {
+                OnReady();
+            }
+            _state = value;
+        }
+    }
+
+    private void OnBlocked()
+    {
+        _hasTriedInVain = _wasReady;
+        _waitsForLock = PendingOperation is BlockedOperation { IsForLock: true };
+        BlockedSince = RunContext.Step;
+        RunContext.OnWait(Reaction);
+    }
+
+    private void OnReady()
+    {
+        if (!_hasTriedInVain)
+        {
+            WaitsForTurnSince = RunContext.Decisions;
+            if (!_waitsForLock)
+            {
+                ReadySince = RunContext.Step;
+            }
+        }
+        _wasReady = true;
+        if (_state == FrayThreadState.Created)
+        {
+            Reaction = RunContext.ReactionOfNewThread();
+        }
+        else if (!_waitsForLock)
+        {
+            Reaction = RunContext.ReactionAfterWait(BlockedSince, Reaction);
+        }
+    }
+
+    /// <summary>The thread has done something, and wants to go on.</summary>
+    private void OnProgress()
+    {
+        _wasReady = false;
+        WaitsForTurnSince = RunContext.Decisions;
+        if (StaticConstructorDepth == 0)
+        {
+            Turns.Add(RunContext.Step);
         }
     }
 
@@ -67,8 +120,52 @@ public sealed class ThreadContext
     /// <summary>When the thread was woken. By the time it continues, the <see cref="Clock"/> has got there.</summary>
     internal long WakesAt { get; set; }
 
-    /// <summary>Whether the thread has looked for something in vain since the last time the <see cref="Clock"/> moved.</summary>
-    internal bool HasPolled { get; set; }
+    /// <summary>What the current code of the thread has looked for in vain.</summary>
+    internal Polls Polls { get; set; } = new();
+
+    /// <summary>
+    /// Since which decision of Fray the thread could run (see <see cref="Fairness"/>). If others have been faster to take
+    /// what it needs, it still waits for the same turn.
+    /// </summary>
+    internal int WaitsForTurnSince { get; private set; }
+
+    /// <summary>
+    /// Since which step the thread has not waited for anything but locks, and whatever else others have taken from it
+    /// (see <see cref="Clock"/>).
+    /// </summary>
+    internal int ReadySince { get; private set; }
+
+    /// <summary>In which step the thread was blocked.</summary>
+    internal int BlockedSince { get; private set; }
+
+    /// <summary>In which steps the current code of the thread has had its turn.</summary>
+    internal Turns Turns { get; set; } = new();
+
+    /// <summary>Whether the thread could have run since it had to wait. Maybe it has not had its turn since then.</summary>
+    private bool _wasReady;
+
+    /// <summary>
+    /// Whether the thread waits for something that others need again and again: it could have run before, but then
+    /// they were faster.
+    /// </summary>
+    private bool _hasTriedInVain;
+
+    /// <summary>Whether it needs a lock, or did so the last time it had to wait.</summary>
+    private bool _waitsForLock;
+
+    /// <summary>What the thread does because time has passed, or what it wants to do but has to wait for others first.</summary>
+    internal Reaction Reaction { get; set; }
+
+    /// <summary>
+    /// When the thread gives up what it waits for. Even if it can run, it may find out that it has to go on waiting.
+    /// </summary>
+    internal TimeLimit? Limit { get; set; }
+
+    /// <summary>What the rewriter knows about the place where the thread is about to look at a clock.</summary>
+    internal TimedLoop Loop { get; set; }
+
+    /// <summary>What the thread has seen on the clock (see <see cref="ShownTime"/>).</summary>
+    internal long LatestLook { get; set; } = -1;
 
     /// <summary>In how many nested static constructors the thread is (see <see cref="StaticConstructorHooks"/>).</summary>
     internal int StaticConstructorDepth { get; set; }
@@ -91,6 +188,24 @@ public sealed class ThreadContext
     /// lock. It is null until the thread reaches a scheduling point in there.
     /// </summary>
     internal bool? MayHoldUnknownLock { get; set; } = false;
+
+    /// <summary>
+    /// Does something for somebody Fray does not know, who may hold a lock. No other thread runs in the meantime, unless
+    /// this one has to wait itself.
+    /// </summary>
+    internal TResult WithUnknownLock<TResult>(Func<TResult> action)
+    {
+        var before = MayHoldUnknownLock;
+        MayHoldUnknownLock = true;
+        try
+        {
+            return action();
+        }
+        finally
+        {
+            MayHoldUnknownLock = before;
+        }
+    }
 
     /// <summary>
     /// Locks that .NET has taken for a call of this thread (see <see cref="Core.RunContext.CallOfNet"/>),

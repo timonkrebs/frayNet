@@ -17,6 +17,9 @@ public static class ControlledDisposable
             case Timer timer:
                 ControlledTimer.Dispose(timer);
                 break;
+            case CancellationTokenSource source:
+                ControlledCancellationTokenSource.Dispose(source);
+                break;
             case CancellationTokenRegistration registration:
                 ControlledCancellationTokenRegistration.Dispose(ref registration);
                 break;
@@ -30,7 +33,7 @@ public static class ControlledDisposable
                 ControlledComponent.Dispose(component);
                 break;
             default:
-                disposable.Dispose();
+                LibraryCode.Dispose(disposable);
                 break;
         }
     }
@@ -52,7 +55,7 @@ public static class ControlledAsyncDisposable
                 AsyncIteratorHooks.OnSharedUse(disposable);
                 break;
         }
-        return TaskHooks.OnValueTask(disposable.DisposeAsync());
+        return TaskHooks.OnValueTask(LibraryCode.DisposeAsync(disposable));
     }
 }
 

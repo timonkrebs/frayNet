@@ -51,11 +51,12 @@ public class ClockTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("PollsAnArrayAndSleepsForNoTime")]
     public void PollingLetsTimePass(string method)
     {
-        foreach (var scheduler in new[] { SchedulerKind.Random, SchedulerKind.Pos })
+        foreach (var scheduler in Enum.GetValues<SchedulerKind>())
         {
-            var result = Explore(Target(method), scheduler);
-            Assert.True(result.BugFound == null, $"{scheduler}: {result.ErrorReport}");
-            Assert.Equal(0, result.AbortedIterations);
+            var steps = Steps.CountEach(Target(method),
+                new FrayConfiguration { Iterations = 300, Seed = 42, Scheduler = scheduler });
+            // There are only ten milliseconds to wait for.
+            Assert.True(steps.Max() <= 100, $"{scheduler}: An execution has taken {steps.Max()} steps.");
         }
 
         WithoutFray.Run(Target(method));
@@ -78,7 +79,7 @@ public class ClockTests : IClassFixture<RewrittenAssemblyFixture>
     [Fact]
     public void ALoopWithATimeoutAheadIsNotAFinding()
     {
-        var result = FrayTestRunner.Run(Target("SpinsUntilADelayIsOver"), new FrayConfiguration
+        var result = FrayTestRunner.Run(Target("SpinsUntilATimeoutElapses"), new FrayConfiguration
         {
             Iterations = 3,
             Seed = 42,

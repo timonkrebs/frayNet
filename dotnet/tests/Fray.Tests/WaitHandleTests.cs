@@ -18,6 +18,18 @@ public class WaitHandleTests : IClassFixture<RewrittenAssemblyFixture>
     private static FrayResult Explore(Action target, SchedulerKind scheduler = SchedulerKind.Random) =>
         FrayTestRunner.Run(target, new FrayConfiguration { Iterations = 300, Seed = 42, Scheduler = scheduler });
 
+    /// <summary>Others may have to wait for as long as a thread has the mutex, but no longer.</summary>
+    [Fact]
+    public void FrayKnowsWhoHasTheMutex()
+    {
+        var target = Target<Action<Action<bool>>>("TakesAndReleasesAMutex");
+        var result = Explore(() => target(hasMutex =>
+            Assert.Equal(hasMutex ? 1 : 0, FrayRuntime.CurrentThreadContext!.AcquiredResources.Count)));
+        Assert.True(result.BugFound == null, result.ErrorReport);
+
+        WithoutFray.Run(() => target(_ => { }));
+    }
+
     [Theory]
     [InlineData("MutexExcludesOthers")]
     [InlineData("MutexBelongsToItsThread")]

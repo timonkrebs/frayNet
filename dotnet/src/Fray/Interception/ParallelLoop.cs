@@ -212,7 +212,7 @@ internal static class ParallelLoop
                         {
                             state.Iteration = iteration;
                         }
-                        local.Value = body(iteration, state?.Handle!, local.Value!);
+                        local.Value = LibraryCode.Call(body, iteration, state?.Handle!, local.Value!);
                     }
                     runContext.BeforeObjectOperation(ranges, MemoryOpType.MemoryWrite);
                 }
@@ -239,14 +239,14 @@ internal static class ParallelLoop
                 return For(0, array.Length, options, (i, state, local) =>
                 {
                     MemoryHooks.OnElementRead(array, (nint)i);
-                    return body(array[i], state, i, local);
+                    return LibraryCode.Call(body, array[i], state, i, local);
                 }, passesState, localInit, localFinally);
             case IList<TSource> list:
                 CollectionHooks.OnCall(list, CollectionUse.Peek, method, isVirtual: true);
                 return For(0, list.Count, options, (i, state, local) =>
                 {
                     CollectionHooks.OnCall(list, CollectionUse.Read, method, isVirtual: true);
-                    return body(list[(int)i], state, i, local);
+                    return LibraryCode.Call(body, list[(int)i], state, i, local);
                 }, passesState, localInit, localFinally);
             default:
                 return ForEach(new EnumerablePartitioner<TSource>(source, buffersItems: true), options, body, passesState,
@@ -263,10 +263,11 @@ internal static class ParallelLoop
         ThrowIfCanceled(options);
         return source is OrderablePartitioner<TSource> orderable
             ? ForEachItem(orderable.GetOrderableDynamicPartitions(), options,
-                (item, state, local) => body(item.Value, state, item.Key, local), item => item.Key, passesState,
-                localInit, localFinally)
+                (item, state, local) => LibraryCode.Call(body, item.Value, state, item.Key, local), item => item.Key,
+                passesState, localInit, localFinally)
             : ForEachItem(source.GetDynamicPartitions(), options,
-                (item, state, local) => body(item, state, 0, local), indexOf: null, passesState, localInit, localFinally);
+                (item, state, local) => LibraryCode.Call(body, item, state, 0, local), indexOf: null,
+                passesState, localInit, localFinally);
     }
 
     /// <param name="items">Everybody who enumerates them gets other ones.</param>
@@ -342,7 +343,7 @@ internal static class ParallelLoop
             var state = passesState ? new State(status) : null;
             if (localInit != null)
             {
-                local.Value = localInit();
+                local.Value = LibraryCode.Call(localInit);
                 isInitialized = true;
             }
             loop(state, local);
@@ -356,7 +357,7 @@ internal static class ParallelLoop
         {
             if (isInitialized)
             {
-                localFinally!(local.Value!);
+                LibraryCode.Call(localFinally!, local.Value!);
             }
         }
     }
@@ -460,7 +461,7 @@ internal static class ParallelLoop
                     var action = actions[next++];
                     try
                     {
-                        action();
+                        LibraryCode.Call(action);
                     }
                     catch (Exception e) when (e is not TargetTerminateException)
                     {

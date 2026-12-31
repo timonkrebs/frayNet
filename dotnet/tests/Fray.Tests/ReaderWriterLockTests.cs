@@ -48,6 +48,19 @@ public class ReaderWriterLockTests : IClassFixture<RewrittenAssemblyFixture>
         Assert.Equal(real, modeled);
     }
 
+    /// <summary>Others may have to wait for as long as a thread has the lock, but no longer.</summary>
+    [Fact]
+    public void FrayKnowsWhoHasTheLock()
+    {
+        var target = Target<Action<Action<bool>>>("EntersAndLeavesNextToAReader");
+        var result = FrayTestRunner.Run(
+            () => target(hasLock => Assert.Equal(hasLock ? 1 : 0, FrayRuntime.CurrentThreadContext!.AcquiredResources.Count)),
+            new FrayConfiguration { Iterations = 20, Seed = 42 });
+        Assert.True(result.BugFound == null, result.ErrorReport);
+
+        WithoutFray.Run(() => target(_ => { }));
+    }
+
     [Fact]
     public void EveryIterationStartsAnew()
     {

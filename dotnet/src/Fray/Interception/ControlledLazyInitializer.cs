@@ -30,7 +30,7 @@ public static class ControlledLazyInitializer
     /// <summary>Others may notice that the value exists but is not in its place yet.</summary>
     private static Func<T> Observable<T>(Func<T> valueFactory) => () =>
     {
-        var value = valueFactory();
+        var value = LibraryCode.Call(valueFactory);
         ControlledInterlocked.Hook();
         return value;
     };

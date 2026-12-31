@@ -39,16 +39,8 @@ public static class ControlledGuid
     }
 
 #if NET9_0_OR_GREATER
-    /// <summary>The time comes first in it. It passes like everywhere else in the test.</summary>
-    public static Guid CreateVersion7()
-    {
-        if (RandomNumbers.CurrentRun is not { } runContext)
-        {
-            return Guid.CreateVersion7();
-        }
-        var start = runContext.StateOf<object>(typeof(ControlledGuid), () => DateTimeOffset.UtcNow.AddMilliseconds(-runContext.Now));
-        return CreateVersion7(((DateTimeOffset)start).AddMilliseconds(runContext.Now));
-    }
+    /// <summary>The time comes first in it.</summary>
+    public static Guid CreateVersion7() => CreateVersion7(ModelClock.Peek()?.UtcNow ?? DateTimeOffset.UtcNow);
 
     public static Guid CreateVersion7(DateTimeOffset timestamp)
     {

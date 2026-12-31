@@ -62,11 +62,11 @@ public sealed class ReadLockContext : LockContext
         {
             _lockTimes.Remove(lockThread.Index);
             LockHolders.Remove(lockThread.Index);
+            lockThread.AcquiredResources.Remove(this);
             if (LockHolders.Count == 0 && !WriteLockContext.IsHeld)
             {
                 WriteLockContext.UnlockWaiters();
                 UnlockWaiters();
-                lockThread.AcquiredResources.Remove(this);
                 return true;
             }
         }
@@ -173,11 +173,11 @@ public sealed class WriteLockContext : LockContext
                 _lockTimes.Remove(lockThread.Index);
             }
             _lockHolder = null;
+            lockThread.AcquiredResources.Remove(this);
             ReadLockContext.UnlockWaiters();
             if (ReadLockContext.LockHolders.Count == 0)
             {
                 UnlockWaiters();
-                lockThread.AcquiredResources.Remove(this);
                 return true;
             }
         }

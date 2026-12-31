@@ -103,7 +103,7 @@ public sealed class FrayCondition
             // must tolerate anyway.
             return Monitor.Wait(_lock.RealLock, millisecondsTimeout);
         }
-        return runContext.ConditionAwait(this, _lock, runContext.DeadlineFor(millisecondsTimeout), canInterrupt: true);
+        return runContext.ConditionAwait(this, _lock, millisecondsTimeout, canInterrupt: true);
     }
 
     public void Signal()

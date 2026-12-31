@@ -10,15 +10,15 @@ namespace Fray.Core.Contexts;
 /// and waiting threads do not miss an event that is reset again at once. For
 /// exceptions, see <see cref="HandleWait.TakesHandlesItself"/>.
 /// </summary>
-internal abstract class WaitHandleContext
+internal abstract class WaitHandleContext : Acquirable
 {
-    public ResourceInfo ResourceInfo { get; }
-
     /// <summary>The waits of the threads that are blocked on this handle, among others.</summary>
     public List<HandleWait> Waits { get; } = new();
 
-    protected WaitHandleContext(WaitHandle waitHandle, ResourceType type) =>
-        ResourceInfo = new ResourceInfo(ObjectIds.Of(waitHandle), type);
+    protected WaitHandleContext(WaitHandle waitHandle, ResourceType type)
+        : base(new ResourceInfo(ObjectIds.Of(waitHandle), type))
+    {
+    }
 
     /// <summary>Whether the handle would let the thread pass right now.</summary>
     public abstract bool IsAvailableTo(ThreadContext thread);
@@ -80,6 +80,7 @@ internal sealed class MutexContext : WaitHandleContext
         {
             _owner = thread;
             thread.OwnedMutexes.Add(this);
+            thread.AcquiredResources.Add(this);
         }
         _count++;
         var wasAbandoned = IsAbandoned;
@@ -107,6 +108,7 @@ internal sealed class MutexContext : WaitHandleContext
     private void Free()
     {
         _owner!.OwnedMutexes.Remove(this);
+        _owner.AcquiredResources.Remove(this);
         _owner = null;
         EndWaits();
     }
@@ -117,12 +119,16 @@ internal sealed class EventHandleContext : WaitHandleContext
     private readonly bool _autoReset;
     private bool _isSet;
 
-    public EventHandleContext(WaitHandle eventHandle, bool autoReset, bool isSet)
+    public EventHandleContext(WaitHandle eventHandle, bool autoReset, bool isSet, bool isCancellation = false)
         : base(eventHandle, ResourceType.Event)
     {
         _autoReset = autoReset;
         _isSet = isSet;
+        IsCancellation = isCancellation;
     }
+
+    /// <summary>Whether it only tells that something is no longer wanted.</summary>
+    public bool IsCancellation { get; }
 
     public override bool IsAvailableTo(ThreadContext thread) => _isSet;
 
@@ -207,6 +213,9 @@ internal sealed class HandleWait
 
     /// <summary>Whether an interrupt during the wait only ends the next one.</summary>
     public bool IgnoresInterrupts { get; }
+
+    /// <summary>With a timeout, <c>token.WaitHandle.WaitOne(1000)</c> is a sleep that ends early if the token is canceled.</summary>
+    public bool IsPause => _handles is [EventHandleContext { IsCancellation: true }];
 
     /// <summary>
     /// Whether the thread itself has to find out that it can have all the handles, as on Windows. Until

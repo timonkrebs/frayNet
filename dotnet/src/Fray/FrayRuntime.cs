@@ -46,6 +46,15 @@ public static class FrayRuntime
         {
             UncontrolledCode.OnRewrittenCode();
         }
+        return ContextOfHarmlessCode();
+    }
+
+    /// <summary>
+    /// The same for something that no other thread notices, such as a look at a clock. It does not
+    /// matter if Fray does not control the thread.
+    /// </summary>
+    internal static RunContext? ContextOfHarmlessCode()
+    {
         var context = ContextOfCallback();
         if (context != null && Debugger.IsAttached)
         {

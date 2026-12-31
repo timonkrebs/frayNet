@@ -1,9 +1,17 @@
 namespace Fray.TargetCode;
 
-/// <summary>Another clock, but the timers of the system.</summary>
+/// <summary>Other clocks, but the timers of the system.</summary>
 internal sealed class Tomorrow : TimeProvider
 {
     public override DateTimeOffset GetUtcNow() => base.GetUtcNow().AddDays(1);
+    public override long GetTimestamp() => base.GetTimestamp() + (long)TimeSpan.FromDays(1).TotalSeconds * TimestampFrequency;
+}
+
+/// <summary>The clocks of the system, but another time zone.</summary>
+internal sealed class Elsewhere : TimeProvider
+{
+    public override TimeZoneInfo LocalTimeZone { get; } =
+        TimeZoneInfo.CreateCustomTimeZone("Elsewhere", new TimeSpan(5, 45, 0), "Elsewhere", "Elsewhere");
 }
 
 /// <summary>Its own timers are those of the system in the end.</summary>

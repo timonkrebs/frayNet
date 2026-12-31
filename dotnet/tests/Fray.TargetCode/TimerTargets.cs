@@ -546,6 +546,17 @@ public static class TimerTargets
         Expect(ticks == 1, "It ticks although it is stopped.");
     }
 
+    /// <summary>Some of them have much more time than others.</summary>
+    public static void EveryTimerHasItsOwnTime()
+    {
+        using ManualResetEventSlim early = new(), later = new();
+        using var first = new Timer(_ => early.Set(), null, 20, Never);
+        using var second = new Timer(_ => later.Set(), null, 600, Never);
+        using var third = new Timer(_ => throw new FormatException("It has ticked too early."), null, 60_000, Never);
+        early.Wait();
+        later.Wait();
+    }
+
     /// <summary>With a due time of 0, the callback can run before the next statement.</summary>
     public static void AssumesThatChangeIsFaster()
     {

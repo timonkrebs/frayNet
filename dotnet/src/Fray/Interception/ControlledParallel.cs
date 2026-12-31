@@ -51,7 +51,7 @@ public static class ControlledParallel
         IsControlled(parallelOptions, body)
             ? ParallelLoop.For<object?>(fromInclusive, toExclusive, parallelOptions, (i, _, _) =>
             {
-                body((int)i);
+                LibraryCode.Call(body, (int)i);
                 return null;
             }, passesState: false)
             : Parallel.For(fromInclusive, toExclusive, parallelOptions, body);
@@ -61,7 +61,7 @@ public static class ControlledParallel
         IsControlled(parallelOptions, body)
             ? ParallelLoop.For<object?>(fromInclusive, toExclusive, parallelOptions, (i, _, _) =>
             {
-                body(i);
+                LibraryCode.Call(body, i);
                 return null;
             }, passesState: false)
             : Parallel.For(fromInclusive, toExclusive, parallelOptions, body);
@@ -77,7 +77,7 @@ public static class ControlledParallel
         IsControlled(parallelOptions, body)
             ? ParallelLoop.For<object?>(fromInclusive, toExclusive, parallelOptions, (i, state, _) =>
             {
-                body((int)i, state);
+                LibraryCode.Call(body, (int)i, state);
                 return null;
             }, passesState: true)
             : Parallel.For(fromInclusive, toExclusive, parallelOptions, body);
@@ -87,7 +87,7 @@ public static class ControlledParallel
         IsControlled(parallelOptions, body)
             ? ParallelLoop.For<object?>(fromInclusive, toExclusive, parallelOptions, (i, state, _) =>
             {
-                body(i, state);
+                LibraryCode.Call(body, i, state);
                 return null;
             }, passesState: true)
             : Parallel.For(fromInclusive, toExclusive, parallelOptions, body);
@@ -104,7 +104,7 @@ public static class ControlledParallel
         Func<TLocal> localInit, Func<int, ParallelLoopState, TLocal, TLocal> body, Action<TLocal> localFinally) =>
         IsControlled(parallelOptions, localInit, body, localFinally)
             ? ParallelLoop.For(fromInclusive, toExclusive, parallelOptions,
-                (i, state, local) => body((int)i, state, local), passesState: true, localInit, localFinally)
+                (i, state, local) => LibraryCode.Call(body, (int)i, state, local), passesState: true, localInit, localFinally)
             : Parallel.For(fromInclusive, toExclusive, parallelOptions, localInit, body, localFinally);
 
     public static ParallelLoopResult For<TLocal>(long fromInclusive, long toExclusive, ParallelOptions parallelOptions,
@@ -125,7 +125,7 @@ public static class ControlledParallel
         IsControlled(source, parallelOptions, body)
             ? ParallelLoop.ForEach<TSource, object?>(source, parallelOptions, (item, _, _, _) =>
             {
-                body(item);
+                LibraryCode.Call(body, item);
                 return null;
             }, passesState: false)
             : Parallel.ForEach(source, parallelOptions, body);
@@ -139,7 +139,7 @@ public static class ControlledParallel
         IsControlled(source, parallelOptions, body)
             ? ParallelLoop.ForEach<TSource, object?>(source, parallelOptions, (item, state, _, _) =>
             {
-                body(item, state);
+                LibraryCode.Call(body, item, state);
                 return null;
             }, passesState: true)
             : Parallel.ForEach(source, parallelOptions, body);
@@ -153,7 +153,7 @@ public static class ControlledParallel
         IsControlled(source, parallelOptions, body)
             ? ParallelLoop.ForEach<TSource, object?>(source, parallelOptions, (item, state, i, _) =>
             {
-                body(item, state, i);
+                LibraryCode.Call(body, item, state, i);
                 return null;
             }, passesState: true)
             : Parallel.ForEach(source, parallelOptions, body);
@@ -166,8 +166,8 @@ public static class ControlledParallel
         ParallelOptions parallelOptions, Func<TLocal> localInit, Func<TSource, ParallelLoopState, TLocal, TLocal> body,
         Action<TLocal> localFinally) =>
         IsControlled(source, parallelOptions, localInit, body, localFinally)
-            ? ParallelLoop.ForEach(source, parallelOptions, (item, state, _, local) => body(item, state, local),
-                passesState: true, localInit, localFinally)
+            ? ParallelLoop.ForEach(source, parallelOptions,
+                (item, state, _, local) => LibraryCode.Call(body, item, state, local), passesState: true, localInit, localFinally)
             : Parallel.ForEach(source, parallelOptions, localInit, body, localFinally);
 
     public static ParallelLoopResult ForEach<TSource, TLocal>(IEnumerable<TSource> source, Func<TLocal> localInit,
@@ -193,7 +193,7 @@ public static class ControlledParallel
         IsControlled(source, parallelOptions, body) && SupportsLoops(source)
             ? ParallelLoop.ForEach<TSource, object?>(source, parallelOptions, (item, _, _, _) =>
             {
-                body(item);
+                LibraryCode.Call(body, item);
                 return null;
             }, passesState: false)
             : Parallel.ForEach(source, parallelOptions, body);
@@ -207,7 +207,7 @@ public static class ControlledParallel
         IsControlled(source, parallelOptions, body) && SupportsLoops(source)
             ? ParallelLoop.ForEach<TSource, object?>(source, parallelOptions, (item, state, _, _) =>
             {
-                body(item, state);
+                LibraryCode.Call(body, item, state);
                 return null;
             }, passesState: true)
             : Parallel.ForEach(source, parallelOptions, body);
@@ -221,7 +221,7 @@ public static class ControlledParallel
         IsControlled(source, parallelOptions, body) && SupportsLoops(source, needsIndex: true)
             ? ParallelLoop.ForEach<TSource, object?>(source, parallelOptions, (item, state, i, _) =>
             {
-                body(item, state, i);
+                LibraryCode.Call(body, item, state, i);
                 return null;
             }, passesState: true)
             : Parallel.ForEach(source, parallelOptions, body);
@@ -234,8 +234,8 @@ public static class ControlledParallel
         ParallelOptions parallelOptions, Func<TLocal> localInit, Func<TSource, ParallelLoopState, TLocal, TLocal> body,
         Action<TLocal> localFinally) =>
         IsControlled(source, parallelOptions, localInit, body, localFinally) && SupportsLoops(source)
-            ? ParallelLoop.ForEach(source, parallelOptions, (item, state, _, local) => body(item, state, local),
-                passesState: true, localInit, localFinally)
+            ? ParallelLoop.ForEach(source, parallelOptions,
+                (item, state, _, local) => LibraryCode.Call(body, item, state, local), passesState: true, localInit, localFinally)
             : Parallel.ForEach(source, parallelOptions, localInit, body, localFinally);
 
     public static ParallelLoopResult ForEach<TSource, TLocal>(OrderablePartitioner<TSource> source,

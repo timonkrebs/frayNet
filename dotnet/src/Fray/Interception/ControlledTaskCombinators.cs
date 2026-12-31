@@ -89,6 +89,7 @@ public static class ControlledTaskCombinators
         }
         // The test can change its array in the meantime.
         tasks = tasks.ToArray();
+        ControlledTask.OnAnyOf(runContext, tasks);
         var hasToWait = ControlledTask.ControlledAll(tasks)!.All(task => !task.IsCompleted);
         foreach (var task in tasks)
         {

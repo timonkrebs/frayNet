@@ -52,7 +52,7 @@ public static class ControlledTaskFactory
             return factory.StartNew(action!, state, cancellationToken, creationOptions, scheduler);
         }
         var code = new TaskCode(scheduler, CarrierScheduler.ForTasks);
-        return code.Of(factory.StartNew(s => code.Run(() => action(s)), state, cancellationToken,
+        return code.Of(factory.StartNew(s => code.Run(() => LibraryCode.Call(action, s)), state, cancellationToken,
             code.Adapt(creationOptions), code.Scheduler));
     }
 
@@ -99,7 +99,7 @@ public static class ControlledTaskFactory
             return factory.StartNew(function!, state, cancellationToken, creationOptions, scheduler);
         }
         var code = new TaskCode(scheduler, CarrierScheduler.ForTasks);
-        return code.Of(factory.StartNew(s => code.Run(() => function(s)), state, cancellationToken,
+        return code.Of(factory.StartNew(s => code.Run(() => LibraryCode.Call(function, s)), state, cancellationToken,
             code.Adapt(creationOptions), code.Scheduler));
     }
 

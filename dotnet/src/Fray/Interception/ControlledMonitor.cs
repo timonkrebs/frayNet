@@ -91,7 +91,7 @@ public static class ControlledMonitor
         {
             return Monitor.Wait(obj);
         }
-        return runContext.ObjectWait(obj, BlockedOperation.NotTimed, canInterrupt: true);
+        return runContext.ObjectWait(obj, Timeout.Infinite, canInterrupt: true);
     }
 
     public static bool Wait(object obj, int millisecondsTimeout)
@@ -101,7 +101,7 @@ public static class ControlledMonitor
         {
             return Monitor.Wait(obj, millisecondsTimeout);
         }
-        return runContext.ObjectWait(obj, runContext.DeadlineFor(millisecondsTimeout), canInterrupt: true);
+        return runContext.ObjectWait(obj, millisecondsTimeout, canInterrupt: true);
     }
 
     public static bool Wait(object obj, TimeSpan timeout) =>

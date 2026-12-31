@@ -43,7 +43,8 @@ public static class ControlledWaitHandle
         {
             return false;
         }
-        Register(eventHandle, runContext => new EventHandleContext(eventHandle, autoReset: false, isSet(runContext)));
+        Register(eventHandle, runContext => new EventHandleContext(eventHandle, autoReset: false, isSet(runContext),
+            isCancellation: owner is CancellationTokenSource));
         return true;
     }
 

@@ -257,10 +257,12 @@ public class RandomTests : IClassFixture<RewrittenAssemblyFixture>
     [Fact]
     public void GuidsWithATimeAreRepeatableAsWell()
     {
-        var before = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var before = Run(CurrentTime);
         Guid[] Create() => Run(() => Target<Func<int, Guid[]>>("CreatesGuidsOfVersion7")(100));
         var first = Create();
         var second = Create();
+        var after = Run(CurrentTime);
+        static long CurrentTime() => ControlledDateTimeOffset.GetUtcNow().ToUnixTimeMilliseconds();
         long TimeOf(Guid guid) => Convert.ToInt64($"{guid:N}"[..12], 16);
 
         Assert.Equal(200, first.Concat(second).Distinct().Count() - 2);
@@ -270,7 +272,8 @@ public class RandomTests : IClassFixture<RewrittenAssemblyFixture>
         Assert.Equal(Order(first), Order(second));
         Assert.NotEqual(Enumerable.Range(0, first.Length), Order(first));
         // The threads need no time for what they do, but sleeping takes some.
-        Assert.InRange(TimeOf(first[0]), before, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        Assert.InRange(TimeOf(first[0]), before, TimeOf(second[0]) - 1_000);
+        Assert.InRange(TimeOf(second[^1]), before, after);
         Assert.All(first[..100], guid => Assert.Equal(TimeOf(first[0]), TimeOf(guid)));
         Assert.Equal(TimeOf(first[0]) + 1_000, TimeOf(first[100]));
 

@@ -33,6 +33,7 @@ public class FrayTestCase : XunitTestCase
     private int _maxScheduledSteps;
     private bool _allowUncontrolledThreads;
     private bool _allowCollectionRaces;
+    private bool _realClocks;
     private string? _reportDirectory;
     private string? _replay;
 
@@ -51,6 +52,7 @@ public class FrayTestCase : XunitTestCase
         _allowUncontrolledThreads =
             factAttribute.GetNamedArgument<bool>(nameof(FrayFactAttribute.AllowUncontrolledThreads));
         _allowCollectionRaces = factAttribute.GetNamedArgument<bool>(nameof(FrayFactAttribute.AllowCollectionRaces));
+        _realClocks = factAttribute.GetNamedArgument<bool>(nameof(FrayFactAttribute.RealClocks));
         _reportDirectory = factAttribute.GetNamedArgument<string?>(nameof(FrayFactAttribute.ReportDirectory));
         _replay = factAttribute.GetNamedArgument<string?>(nameof(FrayFactAttribute.Replay));
     }
@@ -64,6 +66,7 @@ public class FrayTestCase : XunitTestCase
         data.AddValue("FrayMaxScheduledSteps", _maxScheduledSteps);
         data.AddValue("FrayAllowUncontrolledThreads", _allowUncontrolledThreads);
         data.AddValue("FrayAllowCollectionRaces", _allowCollectionRaces);
+        data.AddValue("FrayRealClocks", _realClocks);
         data.AddValue("FrayReportDirectory", _reportDirectory);
         data.AddValue("FrayReplay", _replay);
     }
@@ -77,6 +80,7 @@ public class FrayTestCase : XunitTestCase
         _maxScheduledSteps = data.GetValue<int>("FrayMaxScheduledSteps");
         _allowUncontrolledThreads = data.GetValue<bool>("FrayAllowUncontrolledThreads");
         _allowCollectionRaces = data.GetValue<bool>("FrayAllowCollectionRaces");
+        _realClocks = data.GetValue<bool>("FrayRealClocks");
         _reportDirectory = data.GetValue<string?>("FrayReportDirectory");
         _replay = data.GetValue<string?>("FrayReplay");
     }
@@ -96,6 +100,7 @@ public class FrayTestCase : XunitTestCase
         ReportLivelocks = _scheduler == SchedulerKind.Random,
         AllowUncontrolledThreads = _allowUncontrolledThreads,
         AllowCollectionRaces = _allowCollectionRaces,
+        RealClocks = _realClocks,
         // Tests may share a directory without overwriting each other's reports.
         ReportDirectory = _reportDirectory == null
             ? null
@@ -213,9 +218,9 @@ public class FrayTestInvoker : XunitTestInvoker
             throw new InvalidOperationException(
                 $"None of the {result.Iterations} iterations finished within {_configuration.MaxScheduledSteps} " +
                 "scheduling steps, so the test checked nothing beyond that point. Typical causes are a loop that " +
-                "runs until a timeout or a Sleep of another thread elapses (which only happens once no other " +
-                "thread can run), a spin-wait that never sees the other thread run (use the Random scheduler), " +
-                "or a test that needs a higher MaxScheduledSteps.");
+                "runs until a timeout of another thread elapses (which only happens once no other thread can " +
+                "run), an endless loop (the Random scheduler shows where), or a test that needs a higher " +
+                "MaxScheduledSteps.");
         }
         if (result.AbortedIterations > 0)
         {

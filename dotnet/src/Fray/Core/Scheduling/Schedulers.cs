@@ -19,7 +19,10 @@ namespace Fray.Core.Scheduling;
 [JsonDerivedType(typeof(SurwScheduler), "surw")]
 public interface IScheduler
 {
-    /// <param name="threads">Enabled threads, ordered by thread index.</param>
+    /// <param name="threads">
+    /// Enabled threads, ordered by thread index. Those that only look for something in vain can be
+    /// missing, and so can all others if one has waited for its turn for too long.
+    /// </param>
     /// <param name="allThreads">All threads of the current execution that have not ended yet.</param>
     ThreadContext ScheduleNextOperation(IReadOnlyList<ThreadContext> threads, IReadOnlyCollection<ThreadContext> allThreads);
 

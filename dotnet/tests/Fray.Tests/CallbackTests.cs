@@ -34,6 +34,7 @@ public class CallbackTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("PrintsObjects")]
     [InlineData("PrintsWhilePrinting")]
     [InlineData("WaitsInAComparison")]
+    [InlineData("WaitsForAClockInAComparison")]
     [InlineData("LocksInAComparison")]
     [InlineData("WaitsWithAContext")]
     public void DoesNotHang(string method)
@@ -41,6 +42,7 @@ public class CallbackTests : IClassFixture<RewrittenAssemblyFixture>
         var target = Target<Action>(method);
         var result = Explore(target);
         Assert.True(result.BugFound == null, result.ErrorReport);
+        Assert.Equal(0, result.AbortedIterations);
 
         WithoutFray.Run(target);
     }

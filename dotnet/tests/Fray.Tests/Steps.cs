@@ -20,4 +20,19 @@ internal static class Steps
         Assert.True(result.BugFound == null, result.ErrorReport);
         return steps;
     }
+
+    /// <summary>Counts them for every execution. Each has to come to its end.</summary>
+    public static IReadOnlyList<int> CountEach(Action target, FrayConfiguration configuration)
+    {
+        var steps = new List<int>();
+        var result = FrayTestRunner.Run(() =>
+        {
+            target();
+            steps.Add(FrayRuntime.CurrentThreadContext!.RunContext.Step);
+        }, configuration);
+        Assert.True(result.BugFound == null, $"{configuration.Scheduler}: {result.ErrorReport}");
+        Assert.True(result.AbortedIterations == 0,
+            $"{configuration.Scheduler}: {result.AbortedIterations} executions were cut off.");
+        return steps;
+    }
 }
