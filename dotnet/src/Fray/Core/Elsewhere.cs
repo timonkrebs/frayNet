@@ -32,7 +32,7 @@ internal sealed class Elsewhere
                 }
                 try
                 {
-                    Monitor.Wait(_monitor, (int)Math.Ceiling(remaining));
+                    Monitor.Wait(_monitor, (int)Math.Min(int.MaxValue, Math.Ceiling(remaining)));
                 }
                 catch (ThreadInterruptedException)
                 {

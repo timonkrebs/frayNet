@@ -272,8 +272,8 @@ public sealed class RunContext
             if (Absences.HasAny)
             {
                 report.Append("Libraries can hold locks while they call the test. A thread that needs one of these waits in " +
-                              "code that Fray does not control. If it waits for anything else there, and this only takes " +
-                              $"longer than {Lookout.DeadlockMs / 1000} seconds, it is a false alarm.\n");
+                              "code that Fray does not control. If it waits for anything else there, such as the answer of " +
+                              "a server, and this only takes too long, it is a false alarm.\n");
             }
             if (_clock.IgnoresTicks)
             {
@@ -446,8 +446,7 @@ public sealed class RunContext
         {
             if (target.Presence.IsAway)
             {
-                target.Presence.Interrupt();
-                Absences.ExpectReturn();
+                Absences.Interrupt(target);
                 return;
             }
             target.InterruptSignaled = true;
@@ -1315,6 +1314,10 @@ public sealed class RunContext
         }
     }
 
+    /// <summary>Whether everything is over, except for threads that still wait without Fray.</summary>
+    private bool OnlyAbsentAreLeft => IsWindingDown && Absences.HasAny && _runningThreads.TrueForAll(thread =>
+        Absences.Contains(thread) || thread.State is FrayThreadState.Created or FrayThreadState.MainExiting);
+
     public IReadOnlyList<ThreadContext> GetEnabledOperations()
     {
         // At the end, threads do not have to wait anymore: they are unwound.
@@ -1324,8 +1327,7 @@ public sealed class RunContext
             ForeignTasks.Look(Step);
             _clock.Advance(_runningThreads, _suspended.Count > 0, Step);
         }
-        else if (Absences.HasAny && _runningThreads.TrueForAll(thread =>
-            Absences.Contains(thread) || thread.State is FrayThreadState.Created or FrayThreadState.MainExiting))
+        else if (OnlyAbsentAreLeft)
         {
             Absences.WaitAtEnd(_registeredThreads[_mainThreadIndex]);
         }
@@ -1475,6 +1477,11 @@ public sealed class RunContext
 
         if (enabledOperations.Count == 0)
         {
+            if (OnlyAbsentAreLeft)
+            {
+                // The main thread is one of them, and does not come back. The time limit puts an end to this.
+                return null;
+            }
             if (_runningThreads.All(t => t.State != FrayThreadState.Blocked) &&
                 (_currentThreadIndex != _mainThreadIndex || _suspended.Count == 0))
             {
@@ -1537,8 +1544,8 @@ public sealed class RunContext
     {
         nextThread.IsCalledByLibrary = null;
         _runningThread = nextThread;
-        // Whoever is away goes on by itself.
-        if (nextThread.Presence.BeginTurn(Absences.VisitsUntilAbsence(Decisions)) && isParked)
+        nextThread.Presence.BeginTurn(Absences.VisitsUntilAbsence(Decisions));
+        if (isParked)
         {
             nextThread.Unblock();
         }
@@ -1606,7 +1613,7 @@ public sealed class RunContext
     private LivenessException CutOff()
     {
         var reason = new LivenessException(Config.MaxScheduledSteps);
-        var timeoutPending = _clock.TimerCount > 0 || ForeignTasks.HasPending || _runningThreads.Any(t =>
+        var timeoutPending = _clock.TimerCount > 0 || ForeignTasks.HasPending || Absences.HasAny || _runningThreads.Any(t =>
             t.Limit != null || t.Polls.StepsOfLoop > 0 ||
             (t.State == FrayThreadState.Blocked && t.PendingOperation is BlockedOperation { IsTimed: true }));
         if (Config.ReportLivelocks && !timeoutPending)

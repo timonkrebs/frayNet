@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Fray.TargetLibrary;
 using static Fray.TargetCode.Check;
 
@@ -171,6 +172,149 @@ public static class LibraryLockTargets
         Expect(failures == 1 && attempts == 2, $"{failures} of {attempts} attempts have failed.");
     }
 
+    public static void AnAttemptIsInTime(string kind)
+    {
+        var exclusive = Exclusive.With(kind);
+        var count = 0;
+        Both(() =>
+        {
+            Expect(exclusive.TryEnter(20_000), "It took too long.");
+            count++;
+            exclusive.Exit();
+        });
+        Expect(count == 2, $"The count is {count}.");
+    }
+
+    /// <summary>The thread needs what nobody gives away before it has ended.</summary>
+    public static void OnlyAnInterruptEndsTheWait(string kind)
+    {
+        var exclusive = Exclusive.With(kind);
+        exclusive.Enter();
+        var thread = new Thread(() => Throws<ThreadInterruptedException>(exclusive.Enter));
+        thread.Start();
+        thread.Interrupt();
+        thread.Join();
+        exclusive.Exit();
+    }
+
+    /// <summary>The library does not know that Fray decides when the token is canceled.</summary>
+    public static void OnlyATokenEndsTheWait()
+    {
+        var exclusive = Exclusive.With("SemaphoreSlim");
+        exclusive.Enter();
+        using var timeout = new CancellationTokenSource(50);
+        var thread = new Thread(() => Throws<OperationCanceledException>(() => exclusive.Enter(timeout.Token)));
+        thread.Start();
+        thread.Join();
+        exclusive.Exit();
+    }
+
+    /// <summary>The time passes although the thread waits for something that Fray does not know.</summary>
+    public static void AJoinGivesUp()
+    {
+        var exclusive = Exclusive.With("Monitor");
+        exclusive.Enter();
+        var thread = new Thread(() => exclusive.Run(() => { }));
+        thread.Start();
+        Expect(!thread.Join(100), "It must have had to wait.");
+        exclusive.Exit();
+        thread.Join();
+    }
+
+    public static void AFactoryWaitsForAsyncCode()
+    {
+        var singleton = new Singleton<Account>(() => CreateAsync().GetAwaiter().GetResult());
+        Both(() => singleton.Value.Add());
+        Expect(singleton.Value.Add() == 4, "Somebody else has used the account.");
+
+        static async Task<Account> CreateAsync()
+        {
+            await Task.Delay(100);
+            return new Account();
+        }
+    }
+
+    public static void LoopsAndTasksUseTheLibrary()
+    {
+        var exclusive = Exclusive.With("Monitor");
+        var count = 0;
+        void Add() => exclusive.Run(() => count++);
+        Parallel.For(0, 4, _ => Add());
+        Task.WaitAll(AddLaterAsync(), Task.Run(Add), AddLaterAsync());
+        Expect(count == 7, $"The count is {count}.");
+
+        async Task AddLaterAsync()
+        {
+            await Task.Yield();
+            Add();
+        }
+    }
+
+    // Only once per process does one of the threads create the number. .NET lets the other one wait for that.
+    private static class Number<T>
+    {
+        public static readonly int Value = Create();
+
+        private static int Create()
+        {
+            Thread.Sleep(100);
+            return 1;
+        }
+    }
+
+    public static void AStaticConstructorTakesSomeTime<T>() => Both(() => Expect(Number<T>.Value == 1, "It is not ready."));
+
+    // -----------------------------------------------------------------
+    // Slow
+    // -----------------------------------------------------------------
+
+    /// <param name="call">Takes some time in reality, like a library that waits for the answer of a server.</param>
+    /// <param name="how">What the test does until then.</param>
+    public static void SomebodyWaitsForASlowCall(Action call, string how)
+    {
+        var isDone = false;
+        var isLate = false;
+        var thread = new Thread(() =>
+        {
+            call();
+            Volatile.Write(ref isDone, true);
+        });
+        using var timer = new Timer(_ => isLate = true, null, how == "Timer" ? 5_000 : Timeout.Infinite, Timeout.Infinite);
+        var clock = Stopwatch.StartNew();
+        thread.Start();
+        switch (how)
+        {
+            case "Join":
+                Expect(thread.Join(5_000), "It took too long.");
+                break;
+            case "Loop":
+                while (!Volatile.Read(ref isDone))
+                {
+                }
+                break;
+            case "LoopWithYield":
+                while (!Volatile.Read(ref isDone))
+                {
+                    Thread.Yield();
+                }
+                break;
+            case "LoopWithSleep":
+                while (!Volatile.Read(ref isDone))
+                {
+                    Thread.Sleep(10);
+                }
+                break;
+            case "LoopWithTimeout":
+                while (!Volatile.Read(ref isDone))
+                {
+                    Expect(clock.ElapsedMilliseconds < 5_000, "The loop took too long.");
+                }
+                break;
+        }
+        thread.Join();
+        Expect(!isLate, "The timer was faster.");
+    }
+
     // -----------------------------------------------------------------
     // Bugs
     // -----------------------------------------------------------------
@@ -221,6 +365,38 @@ public static class LibraryLockTargets
         Expect(second == 2, "The first one was faster.");
     }
 
+    /// <summary>Can only happen if somebody else goes on during the call, if this takes long enough.</summary>
+    public static void SomebodyLooksDuringACall(Action call)
+    {
+        var isBusy = false;
+        Run(() =>
+        {
+            Volatile.Write(ref isBusy, true);
+            call();
+            Volatile.Write(ref isBusy, false);
+        }, () => Expect(!Volatile.Read(ref isBusy), "Somebody was busy."));
+    }
+
+    // Is initialized under the lock, but only once per process.
+    private static class Step
+    {
+        public static readonly int Size = Interlocked.Increment(ref _count);
+        private static int _count;
+    }
+
+    public static void SomebodyDoesNotUseTheLibrary()
+    {
+        var exclusive = Exclusive.With("Monitor");
+        var count = 0;
+        void Add() => exclusive.Run(() =>
+        {
+            var before = count;
+            count = before + Step.Size;
+        });
+        Run(Add, Add, () => count++);
+        Expect(count == 3, "An update was lost.");
+    }
+
     public static void DeadlockWithALibrary(string kind)
     {
         var exclusive = Exclusive.With(kind);
@@ -237,5 +413,42 @@ public static class LibraryLockTargets
                 exclusive.Run(() => { });
             }
         });
+    }
+
+    private sealed class Customer
+    {
+        private int _changes;
+
+        public void Change(Exclusive log)
+        {
+            lock (this)
+            {
+                _changes++;
+                log.Run(() => { });
+            }
+        }
+
+        public override string ToString()
+        {
+            lock (this)
+            {
+                return $"{_changes} changes";
+            }
+        }
+    }
+
+    /// <summary>A library for logging writes one line after the other, and calls the test for that.</summary>
+    public static void DeadlockInALog()
+    {
+        var log = Exclusive.With("Monitor");
+        var customer = new Customer();
+        Run(() => log.Run(() => string.Concat("Customer with ", customer)), () => customer.Change(log));
+    }
+
+    public static void DeadlockOfTwoLibraries()
+    {
+        var first = Exclusive.With("Monitor");
+        var second = Exclusive.With("SemaphoreSlim");
+        Run(() => first.Run(() => second.Run(() => { })), () => second.Run(() => first.Run(() => { })));
     }
 }

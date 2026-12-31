@@ -28,6 +28,9 @@ public abstract class Exclusive
     /// <summary>Returns false if it takes longer. This is the real time.</summary>
     public virtual bool TryEnter(int milliseconds) => throw new NotSupportedException();
 
+    /// <summary>Throws if somebody cancels this meanwhile.</summary>
+    public virtual void Enter(CancellationToken token) => throw new NotSupportedException();
+
     public void Run(Action action)
     {
         Enter();
@@ -74,6 +77,8 @@ public abstract class Exclusive
         public override void Exit() => _gate.Release();
 
         public override bool TryEnter(int milliseconds) => _gate.Wait(milliseconds);
+
+        public override void Enter(CancellationToken token) => _gate.Wait(token);
     }
 
     private sealed class WithSemaphore : Exclusive

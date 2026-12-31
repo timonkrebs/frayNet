@@ -21,6 +21,11 @@ internal sealed class Absences
     /// </summary>
     private const int StepsWithQuestion = 50;
 
+    /// <summary>
+    /// After so many, the others may only be waiting for the thread. If they do so in a loop, Fray does not have to know that.
+    /// </summary>
+    private const int StepsInVain = 1000;
+
     /// <summary>How long a thread may take to get to Fray once it no longer waits.</summary>
     private const double MaxTimeToArriveMs = 2;
 
@@ -40,14 +45,11 @@ internal sealed class Absences
     /// <summary>Counts how many there were.</summary>
     private int _count;
 
-    /// <summary>Whether the current thread has done something that ends the wait of another one.</summary>
+    /// <summary>Whether one of them is probably about to come back, because its wait has just been interrupted.</summary>
     private bool _isReturnExpected;
 
     /// <summary>Since when they had some time to come back, if none has done so meanwhile. Otherwise 0.</summary>
     private long _latestTry;
-
-    /// <summary>Nobody else can go on, so one of them has its turn, although it still waits.</summary>
-    private bool _isLastResort;
 
     public Absences(RunContext runContext, Lookout lookout, Elsewhere elsewhere)
     {
@@ -99,8 +101,12 @@ internal sealed class Absences
     /// <summary>Called by a thread that is back.</summary>
     public void OnReturn() => _elsewhere.Notify();
 
-    /// <summary>One of them is probably about to come back, because the current thread has just done something for that.</summary>
-    public void ExpectReturn() => _isReturnExpected = true;
+    /// <summary>Ends whatever the thread waits for.</summary>
+    public void Interrupt(ThreadContext thread)
+    {
+        thread.Presence.Interrupt();
+        _isReturnExpected = true;
+    }
 
     /// <summary>
     /// The current thread goes on. If a library has called it, others that wait for this library can only come back once this
@@ -119,26 +125,32 @@ internal sealed class Absences
     /// <param name="current">The thread that has had its turn until now.</param>
     public void Look(ThreadContext current)
     {
-        if (HasAny)
+        if (_all.Exists(absence => absence.Thread != current))
         {
             FindReturned(() =>
             {
-                if (IsReturnLikely(current))
+                if (IsReturnLikely(current, out var isWanted))
                 {
                     WaitBriefly();
+                }
+                if (isWanted && !AnyIsBack && !IsAnybodyInTheWay())
+                {
+                    WaitInVain(_lookout.WithTime, ref _patienceWithTimeMs);
                 }
             }, isAfterStep: true, except: current);
         }
     }
 
-    private bool IsReturnLikely(ThreadContext current)
+    private bool IsReturnLikely(ThreadContext current, out bool isWanted)
     {
+        isWanted = false;
         var isLikely = _isReturnExpected;
         var mayBeLock = false;
         _isReturnExpected = false;
         foreach (var absence in _all.Where(absence => absence.Thread != current))
         {
             var step = absence.StepsOfOthers++;
+            isWanted |= step % StepsInVain == StepsInVain - 1;
             if (step % (step / StepsWithQuestion + 1) == 0)
             {
                 mayBeLock |= absence.Reason.IsHeldUp;
@@ -166,18 +178,12 @@ internal sealed class Absences
         {
             return;
         }
-        foreach (var absence in _all.ToList())
+        foreach (var absence in _all.Where(absence => absence.Thread != main && absence.Thread.Presence.TryForget()).ToList())
         {
-            if (absence.Thread != main && absence.Thread.Presence.TryForget())
-            {
-                _all.Remove(absence);
-                _runContext.Forget(absence.Thread);
-            }
-            else
-            {
-                End(absence);
-            }
+            _all.Remove(absence);
+            _runContext.Forget(absence.Thread);
         }
+        FindReturned(WaitUntilTimeIsOver);
     }
 
     /// <summary>
@@ -203,16 +209,16 @@ internal sealed class Absences
                     wait();
                     hasWaited = true;
                 }
-                isBack = absence.Thread.Presence.IsBack || _isLastResort;
-                _isLastResort = false;
+                isBack = absence.Thread.Presence.IsBack;
                 Recording?.Observe(isBack);
+            }
+            else if (isBack)
+            {
+                isBack = _elsewhere.Wait(() => absence.Thread.Presence.IsBack, _lookout.RemainingMs);
             }
             if (isBack)
             {
-                if (absence.Thread.Presence.IsBack)
-                {
-                    Learn(absence, isAfterStep);
-                }
+                Learn(absence, isAfterStep);
                 End(absence);
                 found = true;
             }
@@ -293,22 +299,23 @@ internal sealed class Absences
     /// <param name="milliseconds">Null if there is nothing else that the test could wait for.</param>
     private void WaitForAny(long? milliseconds)
     {
+        var areForLocks = _all.TrueForAll(static absence => absence.Reason.IsForLock);
         if (milliseconds == null)
         {
-            var areForLocks = _all.TrueForAll(static absence => absence.Reason.IsForLock);
             var patience = _lookout.WithDeadlocks;
-            // If a library has not called anybody else, they probably wait for something that just takes longer, such as the
-            // answer of a server.
-            _isLastResort = !Wait(patience, areForLocks ? patience.Milliseconds : patience.MaxMilliseconds) &&
-                !IsAnybodyCalledByLibrary();
+            if (!Wait(patience, areForLocks ? patience.Milliseconds : patience.MaxMilliseconds) && !IsAnybodyInTheWay())
+            {
+                // They probably wait for something that just takes longer, such as the answer of a server.
+                WaitUntilTimeIsOver();
+            }
         }
-        else if (_all.Exists(static absence => absence.Reason is { IsHeldUp: false, IsForLock: false }))
+        else if (!IsAnybodyInTheWay())
         {
-            WaitInVain(_lookout.WithTime, ref _patienceWithTimeMs, milliseconds.Value);
+            WaitInVain(_lookout.WithTime, ref _patienceWithTimeMs, MaxSlowness * milliseconds.Value);
         }
-        else if (_all.Exists(static absence => absence.Reason is not { IsHeldUp: true, IsForLock: true }))
+        else if (!areForLocks)
         {
-            WaitInVain(_lookout.WithLocks, ref _patienceWithLocksMs, milliseconds.Value);
+            WaitInVain(_lookout.WithLocks, ref _patienceWithLocksMs, MaxSlowness * milliseconds.Value);
         }
     }
 
@@ -327,14 +334,14 @@ internal sealed class Absences
     }
 
     /// <summary>An execution does this only for a limited time.</summary>
-    private void WaitInVain(LearnedPatience patience, ref double patienceLeftMs, long milliseconds)
+    private void WaitInVain(LearnedPatience patience, ref double patienceLeftMs, long milliseconds = long.MaxValue)
     {
         if (patienceLeftMs <= 0)
         {
             return;
         }
         var start = Stopwatch.GetTimestamp();
-        if (_elsewhere.Wait(() => AnyIsBack, Math.Min(MaxSlowness * (double)milliseconds, patienceLeftMs)))
+        if (_elsewhere.Wait(() => AnyIsBack, Math.Min(milliseconds, patienceLeftMs)))
         {
             patience.Renew();
             return;
@@ -346,6 +353,8 @@ internal sealed class Absences
             patience.Lose();
         }
     }
+
+    private void WaitUntilTimeIsOver() => _elsewhere.Wait(() => AnyIsBack, _lookout.RemainingMs);
 
     private void LetThemEnd()
     {
@@ -363,12 +372,16 @@ internal sealed class Absences
     }
 
     /// <summary>
-    /// Whether a library has called one of the others, so that it may hold a lock. If not, nobody knows what those
-    /// that are away wait for.
+    /// Whether one of the others may hold a lock that Fray does not know: a library has called it, or .NET lets everybody wait
+    /// for the end of its static constructor. If not, nobody knows what those that are away wait for.
     /// </summary>
     /// <param name="except">The one that waits.</param>
-    public bool IsAnybodyCalledByLibrary(ThreadContext? except = null) => LibraryCalls.ExistIn(_runContext.RunningThreads.FindAll(thread =>
-        thread != except && thread.State != FrayThreadState.Created && !thread.Presence.IsAway && !Contains(thread)));
+    public bool IsAnybodyInTheWay(ThreadContext? except = null)
+    {
+        var parked = _runContext.RunningThreads.FindAll(thread =>
+            thread != except && thread.State != FrayThreadState.Created && !thread.Presence.IsAway && !Contains(thread));
+        return parked.Exists(static thread => thread.StaticConstructorDepth > 0) || LibraryCalls.ExistIn(parked);
+    }
 
     /// <param name="Thread">The thread.</param>
     /// <param name="Reason">What it probably waits for.</param>
@@ -384,7 +397,7 @@ internal sealed class Absences
 }
 
 /// <summary>What a thread probably waits for without Fray.</summary>
-/// <param name="IsHeldUp">Whether a library has called one of the others, so that this one may hold a lock.</param>
+/// <param name="IsHeldUp">Whether one of the others may hold a lock that Fray does not know.</param>
 /// <param name="IsForLock">Whether .NET has counted that somebody has to wait for a lock.</param>
 /// <param name="Patience">How long the others have waited if nothing told that they keep the thread from going on.</param>
 internal readonly record struct AbsenceReason(bool IsHeldUp, bool IsForLock, LearnedPatience? Patience);

@@ -20,18 +20,11 @@ internal sealed class Presence
     /// <summary>The code has got to Fray, and waits there until it is its turn again.</summary>
     private const int Back = 3;
 
-    /// <summary>It is its turn again, although its code has not got to Fray yet. It does not have to wait there.</summary>
-    private const int Returning = 4;
-
     /// <summary>Nobody waits for the thread anymore.</summary>
-    private const int Forgotten = 5;
-
-    /// <summary>What <see cref="VisitsBeforeAbsence"/> is if the thread has not come back since the absence before.</summary>
-    private const int NotBack = -1;
+    private const int Forgotten = 4;
 
     private readonly object _monitor = new();
     private int _state;
-    private int _stateBeforeAbsence;
     private int _depthInFray;
     private int _visits;
     private int _visitsOfTurn;
@@ -104,7 +97,7 @@ internal sealed class Presence
         {
             Volatile.Write(ref _visitsOfTurn, _visitsOfTurn + 1);
         }
-        return Volatile.Read(ref _state) == Present || WaitForTurn(canLeave: true);
+        return (Volatile.Read(ref _state) == Present && !_hasInterrupt) || WaitForTurn(canLeave: true);
     }
 
     /// <summary>
@@ -117,7 +110,7 @@ internal sealed class Presence
             return;
         }
         Volatile.Write(ref _visits, _visits + 1);
-        if (Volatile.Read(ref _state) != Present && !WaitForTurn(canLeave: false))
+        if ((Volatile.Read(ref _state) != Present || _hasInterrupt) && !WaitForTurn(canLeave: false))
         {
             throw RunContext.Abort(Thread, new TargetTerminateException());
         }
@@ -137,18 +130,12 @@ internal sealed class Presence
                     {
                         Thread.RunContext.Absences.OnReturn();
                         Thread.Block();
-                        FindInterrupt();
-                    }
-                    break;
-                case Returning:
-                    if (Interlocked.CompareExchange(ref _state, StateInTurn, Returning) == Returning)
-                    {
-                        _visitsOfTurn = 0;
                     }
                     break;
                 case Forgotten:
                     return false;
                 default:
+                    FindInterrupt();
                     return true;
             }
         }
@@ -214,8 +201,8 @@ internal sealed class Presence
     /// <param name="visits">The <see cref="Visits"/> of the thread by the time that the caller thinks of.</param>
     public bool TryTakeTurn(int visits)
     {
-        _stateBeforeAbsence = Interlocked.Exchange(ref _state, Away);
-        VisitsBeforeAbsence = _stateBeforeAbsence == Returning ? NotBack : Volatile.Read(ref _visitsOfTurn);
+        Interlocked.Exchange(ref _state, Away);
+        VisitsBeforeAbsence = Volatile.Read(ref _visitsOfTurn);
         // The thread writes first and then reads, too. So either it knows about this, or the caller knows about its visit.
         Interlocked.MemoryBarrierProcessWide();
         if (Visits == visits && !IsInFray)
@@ -229,27 +216,22 @@ internal sealed class Presence
     /// <summary>The thread goes on as if nothing had happened, as soon as it can.</summary>
     public void GiveTurnBack()
     {
-        if (Interlocked.CompareExchange(ref _state, _stateBeforeAbsence, Away) == Back)
+        if (Interlocked.CompareExchange(ref _state, StateInTurn, Away) == Back)
         {
-            Volatile.Write(ref _state, _stateBeforeAbsence);
+            Volatile.Write(ref _state, StateInTurn);
             Thread.Unblock();
         }
     }
 
-    /// <summary>It is the turn of the thread. Returns whether it is parked. Otherwise, it goes on by itself.</summary>
+    /// <summary>It is the turn of the thread, which is parked or goes on anyway.</summary>
     /// <param name="visitsUntilAbsence">
     /// In a replay: how often its code gets to Fray until others go on without it. Null if they do not.
     /// </param>
-    public bool BeginTurn(int? visitsUntilAbsence)
+    public void BeginTurn(int? visitsUntilAbsence)
     {
         _visitsUntilAbsence = visitsUntilAbsence ?? int.MaxValue;
-        if (Volatile.Read(ref _state) == Away && Interlocked.CompareExchange(ref _state, Returning, Away) == Away)
-        {
-            return false;
-        }
         _visitsOfTurn = 0;
         Volatile.Write(ref _state, StateInTurn);
-        return true;
     }
 
     /// <summary>Nobody waits for the thread anymore, unless it is back.</summary>

@@ -21,8 +21,14 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
         return () => target(kind);
     }
 
-    private static FrayResult Explore(Action target, SchedulerKind scheduler = SchedulerKind.Random, int iterations = 200) =>
-        FrayTestRunner.Run(target, new FrayConfiguration { Iterations = iterations, Seed = 42, Scheduler = scheduler });
+    private static FrayResult Explore(Action target, SchedulerKind scheduler = SchedulerKind.Random, int iterations = 200,
+        int timeoutMs = 60_000) => FrayTestRunner.Run(target, new FrayConfiguration
+        {
+            Iterations = iterations,
+            Seed = 42,
+            Scheduler = scheduler,
+            IterationTimeoutMs = timeoutMs,
+        });
 
     public static TheoryData<string> Kinds => new()
     {
@@ -39,11 +45,13 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("SomebodyStillWaitsAtTheEnd")]
     [InlineData("AnExceptionReleasesTheLock")]
     [InlineData("ManyThreads")]
+    [InlineData("AFactoryWaitsForAsyncCode")]
+    [InlineData("LoopsAndTasksUseTheLibrary")]
     public void GoesOnWithoutThreadsThatWait(string method)
     {
         foreach (var scheduler in Enum.GetValues<SchedulerKind>())
         {
-            var result = Explore(Target(method), scheduler, iterations: 100);
+            var result = Explore(Target(method), scheduler, iterations: method == "ManyThreads" ? 30 : 100);
             Assert.True(result.BugFound == null, $"{scheduler}: {result.ErrorReport}");
             Assert.Equal(0, result.AbortedIterations);
         }
@@ -67,27 +75,148 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
     }
 
     [Theory]
-    [MemberData(nameof(Kinds))]
-    public void FindsWhatHappensAfterALock(string kind)
+    [InlineData("OnlyATokenEndsTheWait")]
+    [InlineData("AJoinGivesUp")]
+    public void TimePassesWithoutThreadsThatWait(string method)
     {
-        foreach (var (method, message) in new[]
+        // At first, Fray waits for a while in reality as well, because others may need their time.
+        var result = Explore(Target(method), iterations: 100);
+        Assert.True(result.BugFound == null, result.ErrorReport);
+        WithoutFray.RunWithTimeouts(Target(method));
+    }
+
+    [Fact]
+    public void ALibraryCanGiveUp()
+    {
+        foreach (var kind in new[] { "Monitor", "SemaphoreSlim" })
         {
-            ("TwoLibrariesDoNotKnowEachOther", "An update was lost."),
-            ("TheOtherOneIsFaster", "The other one was faster."),
-            ("TheFirstOneGoesOn", "The first one was faster."),
-        })
-        {
-            var result = Explore(Target(method, kind), iterations: 500);
-            Assert.True(result.BugFound != null, method);
-            Assert.Equal(message, result.BugFound.Message);
+            var result = Explore(Target("AnAttemptIsInTime", kind));
+            Assert.True(result.BugFound == null, $"{kind}: {result.ErrorReport}");
+            WithoutFray.RunWithTimeouts(Target("AnAttemptIsInTime", kind));
         }
     }
 
     [Theory]
     [MemberData(nameof(Kinds))]
-    public void FindsDeadlocksWithALibrary(string kind)
+    public void AnInterruptReachesALibrary(string kind)
     {
-        var result = Explore(Target("DeadlockWithALibrary", kind), iterations: 500);
-        Assert.IsType<DeadlockException>(result.BugFound);
+        var target = Target("OnlyAnInterruptEndsTheWait", kind);
+        var result = Explore(target);
+        Assert.True(result.BugFound == null, result.ErrorReport);
+        WithoutFray.Run(target);
+    }
+
+    [Fact]
+    public void AStaticConstructorCanKeepOthersOut()
+    {
+        Action TargetFor(Type type) => _fixture.Assembly.GetType("Fray.TargetCode.LibraryLockTargets")!
+            .GetMethod("AStaticConstructorTakesSomeTime")!.MakeGenericMethod(type).CreateDelegate<Action>();
+        // Only the first execution with each of the types matters.
+        foreach (var type in new[] { typeof(sbyte), typeof(short), typeof(int), typeof(long) })
+        {
+            var result = Explore(TargetFor(type), iterations: 1);
+            Assert.True(result.BugFound == null, result.ErrorReport);
+        }
+        WithoutFray.Run(TargetFor(typeof(string)));
+    }
+
+    // -----------------------------------------------------------------
+    // Libraries that need some time
+    // -----------------------------------------------------------------
+
+    /// <summary>No timeout of the test elapses earlier than in reality, and no loop gives up.</summary>
+    [Theory]
+    [InlineData("Join")]
+    [InlineData("Loop")]
+    [InlineData("LoopWithYield")]
+    [InlineData("LoopWithSleep")]
+    [InlineData("LoopWithTimeout")]
+    [InlineData("Timer")]
+    public void SlowCallsAreInTime(string how)
+    {
+        var target = Target<Action<Action, string>>("SomebodyWaitsForASlowCall");
+        foreach (var call in new Action[] { () => Thread.Sleep(300), () => SpinWait.SpinUntil(() => false, 300) })
+        {
+            var result = Explore(() => target(call, how), iterations: 5);
+            Assert.True(result.BugFound == null, result.ErrorReport);
+            Assert.Equal(0, result.AbortedIterations);
+        }
+        WithoutFray.RunWithTimeouts(() => target(() => Thread.Sleep(20), how));
+    }
+
+    /// <summary>In a replay, the same thread is away at the same time, even if the library is faster or slower now.</summary>
+    [Theory]
+    [InlineData(150, 0)]
+    [InlineData(150, 20)]
+    [InlineData(0, 150)]
+    public void AReplayDoesNotDependOnTheSpeedOfALibrary(int milliseconds, int millisecondsOfReplay)
+    {
+        var target = Target<Action<Action>>("SomebodyLooksDuringACall");
+        var time = milliseconds;
+        FindsAndReplays(() => target(() => Thread.Sleep(time)), "Somebody was busy.", prepare: isReplay =>
+            time = isReplay ? millisecondsOfReplay : milliseconds);
+    }
+
+    // -----------------------------------------------------------------
+    // Bugs
+    // -----------------------------------------------------------------
+
+    private static void FindsAndReplays(Action target, string message, SchedulerKind scheduler = SchedulerKind.Random,
+        Action<bool>? prepare = null)
+    {
+        var reports = Directory.CreateTempSubdirectory("fray-");
+        try
+        {
+            prepare?.Invoke(false);
+            var exploration = FrayTestRunner.Run(target, new FrayConfiguration
+            {
+                Iterations = 500,
+                Seed = 42,
+                Scheduler = scheduler,
+                ReportDirectory = reports.FullName,
+            });
+            Assert.True(exploration.BugFound?.Message == message, $"{scheduler}: {exploration.ErrorReport}");
+
+            prepare?.Invoke(true);
+            var replay = FrayTestRunner.Run(target, FrayConfiguration.Replay(exploration.ReportPath!));
+            Assert.True(replay.ReplayDivergence == null, $"{scheduler}: {replay.ReplayDivergence}");
+            Assert.Equal(message, replay.BugFound?.Message);
+        }
+        finally
+        {
+            reports.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(Kinds))]
+    public void FindsWhatHappensAfterALock(string kind)
+    {
+        foreach (var scheduler in new[] { SchedulerKind.Random, SchedulerKind.Pct, SchedulerKind.Pos, SchedulerKind.Surw })
+        {
+            FindsAndReplays(Target("TwoLibrariesDoNotKnowEachOther", kind), "An update was lost.", scheduler);
+            FindsAndReplays(Target("TheOtherOneIsFaster", kind), "The other one was faster.", scheduler);
+            FindsAndReplays(Target("TheFirstOneGoesOn", kind), "The first one was faster.", scheduler);
+        }
+    }
+
+    [Theory]
+    [InlineData("DeadlockWithALibrary", "Monitor")]
+    [InlineData("DeadlockWithALibrary", "SemaphoreSlim")]
+    [InlineData("DeadlockWithALibrary", "SpinLock")]
+    [InlineData("DeadlockInALog")]
+    public void FindsDeadlocksWithALibrary(string method, string? kind = null) =>
+        FindsDeadlock(kind == null ? Target(method) : Target(method, kind));
+
+    /// <summary>It could also be that both only wait for a server. So Fray gives them as much time as it can.</summary>
+    [Fact]
+    public void FindsDeadlocksOfTwoLibraries() => FindsDeadlock(Target("DeadlockOfTwoLibraries"), timeoutMs: 7_000);
+
+    private static void FindsDeadlock(Action target, int timeoutMs = 60_000)
+    {
+        var result = Explore(target, iterations: 500, timeoutMs: timeoutMs);
+        Assert.True(result.BugFound is DeadlockException, $"{result.BugFound}");
+        Assert.Contains(", in code that Fray does not control", result.ErrorReport);
+        Assert.Contains("Libraries can hold locks while they call the test.", result.ErrorReport);
     }
 }

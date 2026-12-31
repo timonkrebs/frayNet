@@ -22,19 +22,27 @@ internal sealed class Lookout
     /// </summary>
     private const double MinWaitMs = 0.05;
 
+    /// <summary>The same for somebody who does not seem to wait, but may still do so in a way that .NET does not notice.</summary>
+    private const double MinWorkMs = 20;
+
     /// <summary>
     /// The same in a replay. There, others go on without a thread where they have done so before. Anywhere else, it
     /// probably goes on by itself, as it has done before.
     /// </summary>
     private const double MinWaitOfReplayMs = 100;
 
-    /// <summary>After so long, nobody goes on anymore who waits without Fray.</summary>
-    public const int DeadlockMs = 5000;
+    /// <summary>
+    /// How much of the time for an execution it can use for itself. After that, there is some time left to report what has
+    /// happened.
+    /// </summary>
+    private const double PartOfTime = 0.9;
 
     /// <summary>A debugger may have stopped the process between two looks. This does not count.</summary>
     private const double MaxStepMs = 50;
 
     private readonly bool _isSingleProcessor = Environment.ProcessorCount == 1;
+    private int _timeoutMs;
+    private long _start;
 
     /// <summary>For how long it may keep a processor busy, so that it takes less time to notice something.</summary>
     private double _closeLookMs;
@@ -54,6 +62,7 @@ internal sealed class Lookout
     private double _waitedMs;
     private double _workedMs;
     private double _nextTryMs;
+    private double _nextTryOfWorkMs;
     private long _latestLook;
 
     /// <summary>
@@ -78,7 +87,7 @@ internal sealed class Lookout
     public LearnedPatience WithLocks { get; } = new(maxMs: 50, minMs: 1);
 
     /// <summary>If they do not come back within that time, this is a deadlock.</summary>
-    public LearnedPatience WithDeadlocks { get; } = new(maxMs: DeadlockMs, minMs: 500);
+    public LearnedPatience WithDeadlocks { get; } = new(maxMs: 5000, minMs: 500);
 
     /// <summary>After everybody else has come to an end.</summary>
     public LearnedPatience WithEnd { get; } = new(maxMs: 100, minMs: 5);
@@ -89,23 +98,28 @@ internal sealed class Lookout
     /// <summary>For somebody who has waited for a lock, or for a signal, and is probably about to go on.</summary>
     public LearnedPatience WithReturn { get; } = new(maxMs: 5, minMs: 0.2);
 
+    /// <summary>How long the current execution may still take.</summary>
+    public double RemainingMs => _timeoutMs == Timeout.Infinite || Debugger.IsAttached
+        ? double.PositiveInfinity
+        : PartOfTime * _timeoutMs - Stopwatch.GetElapsedTime(_start).TotalMilliseconds;
+
     /// <summary>Waits for the thread that executes the test. Returns whether it has ended in time.</summary>
     public bool WaitForEnd(Thread thread, RunContext execution, int timeoutMs)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(timeoutMs, Timeout.Infinite);
-        var start = Stopwatch.GetTimestamp();
-        _latestLook = start;
+        _timeoutMs = timeoutMs;
+        _latestLook = _start = Stopwatch.GetTimestamp();
         _thread = null;
         while (!HasEnded(thread, timeoutMs))
         {
-            if (timeoutMs != Timeout.Infinite && Stopwatch.GetElapsedTime(start).TotalMilliseconds >= timeoutMs)
+            if (timeoutMs != Timeout.Infinite && Stopwatch.GetElapsedTime(_start).TotalMilliseconds >= timeoutMs)
             {
                 if (!Debugger.IsAttached)
                 {
                     return false;
                 }
                 // A debugger may stop the test for as long as somebody wants to look at it.
-                start = Stopwatch.GetTimestamp();
+                _start = Stopwatch.GetTimestamp();
             }
             Look(execution);
         }
@@ -143,7 +157,7 @@ internal sealed class Lookout
         if (thread != _thread || visits != _visits || thread.IsInFray)
         {
             (_thread, _visits, _isWaiting, _isForLock, _isHeldUp) = (thread, visits, waits, null, null);
-            (_waitedMs, _workedMs, _nextTryMs) = (0, 0, MinWaitMs);
+            (_waitedMs, _workedMs, _nextTryMs, _nextTryOfWorkMs) = (0, 0, MinWaitMs, MinWorkMs);
             return;
         }
         stepMs = Math.Min(MaxStepMs, stepMs);
@@ -158,7 +172,7 @@ internal sealed class Lookout
             _waitedMs += stepMs;
         }
         _isWaiting = waits;
-        if ((waits && _waitedMs >= _nextTryMs) || (_workedMs >= WithWork.Milliseconds && !Debugger.IsAttached))
+        if (waits ? _waitedMs >= _nextTryMs : _workedMs >= _nextTryOfWorkMs && !Debugger.IsAttached)
         {
             LetOthersGoOn(execution, thread);
         }
@@ -173,20 +187,29 @@ internal sealed class Lookout
             return;
         }
         // From here on, nobody else changes anything about the execution.
+        if (thread.Thread.InterruptSignaled)
+        {
+            // In reality, this ends the wait at once.
+            thread.Thread.InterruptSignaled = false;
+            thread.Interrupt();
+            thread.GiveTurnBack();
+            _thread = null;
+            return;
+        }
         _isForLock ??= HasAnybodyWaitedForLock();
         LearnedPatience? patience = null;
         if (!thread.HasLeftLikeBefore)
         {
-            _isHeldUp ??= execution.Absences.IsAnybodyCalledByLibrary(except: thread.Thread);
-            patience = _isHeldUp.Value || _isForLock.Value ? null : _workedMs >= WithWork.Milliseconds ? WithWork : WithWaiting;
+            _isHeldUp ??= execution.Absences.IsAnybodyInTheWay(except: thread.Thread);
+            var time = _isWaiting ? _waitedMs : _workedMs;
+            patience = _isHeldUp.Value || (_isWaiting && _isForLock.Value) ? null : _isWaiting ? WithWaiting : WithWork;
             var limitMs = execution.IsRecorded
                 ? patience == null ? MinWaitOfReplayMs : WithWork.MaxMilliseconds
-                : patience?.Milliseconds ?? MinWaitMs;
-            var hasWaited = Math.Max(_waitedMs, _workedMs) >= limitMs;
-            if (!hasWaited || !(_isHeldUp.Value || execution.CanGoOnWithout(thread.Thread)))
+                : patience?.Milliseconds ?? 0;
+            if (time < limitMs || !(_isHeldUp.Value || execution.CanGoOnWithout(thread.Thread)))
             {
-                _nextTryMs = hasWaited ? 2 * Math.Max(_waitedMs, MinWaitOfReplayMs) : limitMs;
-                _workedMs = 0;
+                var next = time < limitMs ? limitMs : 2 * Math.Max(time, MinWaitOfReplayMs);
+                (_nextTryMs, _nextTryOfWorkMs) = _isWaiting ? (next, _nextTryOfWorkMs) : (_nextTryMs, next);
                 thread.GiveTurnBack();
                 return;
             }
