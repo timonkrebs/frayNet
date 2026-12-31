@@ -110,11 +110,15 @@ public sealed class Guarded : IDisposable, IAsyncDisposable, IThreadPoolWorkItem
         }
     }
 
-    /// <summary>Here, nobody but .NET knows what it calls.</summary>
+    // Here, .NET calls the library. If that vanishes in the stack trace, it looks as if .NET had called the test.
+
     public void RunOnCancellation(CancellationToken token) => token.Register(Run);
 
-    /// <inheritdoc cref="RunOnCancellation"/>
-    public Task RunAfter(Task task) => task.ContinueWith(RunWith, CancellationToken.None,
+    public Task RunAfter(Task task) => After(task, RunWith);
+
+    public static void OnCancellation(CancellationToken token, Action action) => token.Register(action);
+
+    public static Task After(Task task, Action<Task> action) => task.ContinueWith(action, CancellationToken.None,
         TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
 }
 

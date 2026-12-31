@@ -324,9 +324,8 @@ public static class TimeTargets
         Run(Start, Start);
     }
 
-    /// <summary>In many ways, a library calls the test under its lock, and in some others, .NET calls the test itself.</summary>
-    /// <param name="onSwitch">Gets to know the way if another thread has run while the test has looked at the clock.</param>
-    public static void LooksAtTheClockInManyWays(Action<string> onSwitch)
+    /// <summary>Tells the test whether another thread has run while it has looked at the clock.</summary>
+    private static void NextToAnotherThread(Action<Func<bool>> test)
     {
         var isOver = false;
         var worker = new Thread(() =>
@@ -338,15 +337,64 @@ public static class TimeTargets
         });
         worker.Start();
 
-        void Look(string way)
+        test(() =>
         {
             var before = Counter.Value;
             _ = DateTime.UtcNow;
-            if (Counter.Value != before)
+            return Counter.Value != before;
+        });
+
+        isOver = true;
+        worker.Join();
+    }
+
+    /// <summary>Fray cannot search for the library every time.</summary>
+    /// <param name="onLook">Gets whether another thread has run meanwhile.</param>
+    public static void LooksAtTheClockVeryOften(bool isUnderALock, Action<bool> onLook) => NextToAnotherThread(hasSwitched =>
+    {
+        void LookOften()
+        {
+            for (var i = 0; i < 500; i++)
             {
-                onSwitch(way);
+                onLook(hasSwitched());
             }
         }
+
+        if (isUnderALock)
+        {
+            new Guarded(LookOften).Run();
+        }
+        else
+        {
+            LookOften();
+        }
+    });
+
+    /// <summary>.NET can call it, as if it had optimized its own code.</summary>
+    private sealed class StateMachine : IAsyncStateMachine
+    {
+        private readonly Action _run;
+
+        public StateMachine(Action run) => _run = run;
+
+        public void MoveNext() => _run();
+
+        public void MoveNext(object? state) => MoveNext();
+
+        public void SetStateMachine(IAsyncStateMachine stateMachine)
+        {
+        }
+    }
+
+    /// <summary>In many ways, a library calls the test under its lock, and in some others, nobody does.</summary>
+    /// <param name="onLook">
+    /// Gets the way, whether another thread has run while the test has looked at the clock, and who has called the library.
+    /// </param>
+    public static void LooksAtTheClockInManyWays(Action<string, bool, Type?> onLook) => NextToAnotherThread(hasSwitched =>
+    {
+        void Look(string way) => onLook(way, hasSwitched(), new StackTrace(fNeedFileInfo: false).GetFrames()
+            .Select(frame => frame.GetMethod()?.DeclaringType).OfType<Type>()
+            .SkipWhile(type => type != typeof(Guarded)).FirstOrDefault(type => type != typeof(Guarded)));
 
         void Try(string way, Action<Guarded> call)
         {
@@ -377,12 +425,6 @@ public static class TimeTargets
         Try("Task.Run with a task", library => Task.Run(library.RunAsync).Wait());
         Try("StartNew", library => Task.Factory.StartNew(library.RunWith, null).Wait());
         Try("ContinueWith", library => Task.CompletedTask.ContinueWith(library.RunWith).Wait());
-        Try("ContinueWith of the library", library =>
-        {
-            var source = new TaskCompletionSource();
-            _ = library.RunAfter(source.Task);
-            source.SetResult();
-        });
 
         Timer? timer = null;
         Try("Timer", library => timer = new Timer(library.RunWith, null, 0, Timeout.Infinite));
@@ -391,7 +433,22 @@ public static class TimeTargets
         TryToken("Register", (library, token) => token.Register(library.Run));
         TryToken("Register with a state", (library, token) => token.Register(library.RunWith, null));
         TryToken("Register with the token", (library, token) => token.Register(library.RunWithToken, null));
-        TryToken("Register of the library", (library, token) => library.RunOnCancellation(token));
+        TryToken("Register of .NET", (library, token) => library.RunOnCancellation(token));
+        using (var source = new CancellationTokenSource())
+        {
+            Guarded.OnCancellation(source.Token, () => Look("Register of .NET, although the library is missing"));
+            source.Cancel();
+        }
+
+        Try("ContinueWith of .NET", library =>
+        {
+            var source = new TaskCompletionSource();
+            _ = library.RunAfter(source.Task);
+            source.SetResult();
+        });
+        var first = new TaskCompletionSource();
+        _ = Guarded.After(first.Task, _ => Look("ContinueWith of .NET, although the library is missing"));
+        first.SetResult();
 
         Try("Parallel.For", library => Parallel.For(0, 1, library.RunFor));
         Try("Parallel.ForEach", library => Parallel.ForEach(new[] { 1 }, library.RunFor));
@@ -412,7 +469,7 @@ public static class TimeTargets
             }
         });
         Try("DisposeAsync", library => Dispose(library).Wait());
-        async Task Dispose(Guarded library)
+        async Task Dispose(IAsyncDisposable library)
         {
             await using (library)
             {
@@ -443,9 +500,8 @@ public static class TimeTargets
             Look(way);
         }
 
-        isOver = true;
-        worker.Join();
-    }
+        ExecutionContext.Run(ExecutionContext.Capture()!, new StateMachine(() => Look("own state machine")).MoveNext, null);
+    });
 
     /// <summary>It waits until others have done something, and would give up earlier if they did not do anything.</summary>
     public static void ALibraryCallsCodeThatWaits()

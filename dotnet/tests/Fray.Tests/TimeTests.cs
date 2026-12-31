@@ -196,16 +196,34 @@ public class TimeTests : IClassFixture<RewrittenAssemblyFixture>
 #if DEBUG
         const int iterations = 40; // Nothing gets optimized.
 #else
-        const int iterations = 1_000;
+        const int iterations = 400;
 #endif
-        var target = Target<Action<Action<string>>>("LooksAtTheClockInManyWays");
-        var switches = new SortedDictionary<string, int>();
-        var result = Explore(() => target(way => switches[way] = switches.GetValueOrDefault(way) + 1), iterations: iterations);
+        var target = Target<Action<Action<string, bool, Type?>>>("LooksAtTheClockInManyWays");
+        var looks = new List<(string Way, bool HasSwitched, string? Caller)>();
+        var result = Explore(() => target((way, hasSwitched, caller) => looks.Add((way, hasSwitched, caller?.Name))),
+            iterations: iterations);
         AssertPasses(result, SchedulerKind.Random);
 
-        var unexpected = switches.Where(way => !way.Key.StartsWith("own ") || way.Value < iterations / 4);
-        Assert.Equal("", string.Join(", ", unexpected.Select(way => $"{way.Key}: {way.Value}")));
-        Assert.Equal(7, switches.Count);
+        var ways = looks.GroupBy(look => look.Way).ToList();
+        Assert.Equal(37, ways.Count);
+        Assert.All(ways, way => Assert.Equal(iterations, way.Count()));
+        Assert.All(ways, way => Assert.InRange(way.Count(look => look.HasSwitched),
+            way.Key.StartsWith("own ") ? iterations / 4 : 0, way.Key.StartsWith("own ") ? iterations : 0));
+        // Whatever Fray calls itself cannot vanish.
+        Assert.All(looks.Where(look => !look.Way.StartsWith("own ") && !look.Way.Contains(".NET")),
+            look => Assert.Equal((look.Way, "LibraryCode"), (look.Way, look.Caller)));
+    }
+
+    [Theory]
+    [InlineData(false, 200)]
+    [InlineData(true, 0)]
+    public void ManyLooksAreTreatedLikeAFew(bool isUnderALock, int minSwitches)
+    {
+        var target = Target<Action<bool, Action<bool>>>("LooksAtTheClockVeryOften");
+        var switches = 0;
+        var result = Explore(() => target(isUnderALock, hasSwitched => switches += hasSwitched ? 1 : 0), iterations: 1);
+        AssertPasses(result, SchedulerKind.Random);
+        Assert.InRange(switches, minSwitches, isUnderALock ? 0 : 500);
     }
 
     /// <summary>A test must not depend on the speed of the machine.</summary>

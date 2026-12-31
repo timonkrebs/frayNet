@@ -1561,6 +1561,28 @@ public static class TimedLoopTargets
         }
     }
 
+    /// <summary>The first value never decides.</summary>
+    [EndsWith(Time)]
+    public static void VariableWithinAFinallyBlock()
+    {
+        var end = DateTime.UtcNow + Duration;
+        try
+        {
+            Work();
+        }
+        finally
+        {
+            DateTime now;
+            do
+            {
+                now = DateTime.MinValue;
+                Work();
+                now = DateTime.UtcNow;
+            }
+            while (now < end);
+        }
+    }
+
     [EndsWith(TimeOrMore)]
     public static void UntilCanceled(CancellationToken token)
     {
@@ -1575,6 +1597,21 @@ public static class TimedLoopTargets
     // -----------------------------------------------------------------
     // Loops that something else can prolong
     // -----------------------------------------------------------------
+
+    /// <summary>But not if it has done so before.</summary>
+    [EndsWith(Time)]
+    public static void DeadlineFromAnotherLoop()
+    {
+        var end = DateTime.UtcNow;
+        for (var i = 0; i < 3; i++)
+        {
+            end += Duration;
+        }
+        while (DateTime.UtcNow < end)
+        {
+            Work();
+        }
+    }
 
     [EndsWith(TimeOrMore)]
     public static void StopwatchThatStartsAgain()
