@@ -89,8 +89,7 @@ public static class ControlledThread
             {
                 thread.Start();
             }
-            // Rendezvous: the child registered itself and parked.
-            RealWait.Uninterrupted(entry.Started.Wait);
+            ControlledThreadLifecycle.WaitForStart(entry.Started);
             return;
         }
         if (hasParameter)

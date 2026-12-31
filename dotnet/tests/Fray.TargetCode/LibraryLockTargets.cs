@@ -334,10 +334,12 @@ public static class LibraryLockTargets
     /// <param name="call">Does not let an interrupt disturb it. The next wait fails instead.</param>
     public static void ALibraryPutsOffAnInterrupt(Action call)
     {
+        // On Windows, Thread.Sleep of .NET 11.0.1 can miss an interrupt.
+        using var never = new ManualResetEvent(false);
         var thread = new Thread(() =>
         {
             call();
-            Throws<ThreadInterruptedException>(() => Thread.Sleep(Timeout.Infinite));
+            Throws<ThreadInterruptedException>(() => never.WaitOne());
             Thread.Sleep(1);
         });
         thread.Start();
@@ -549,6 +551,12 @@ public static class LibraryLockTargets
                     Expect(clock.ElapsedMilliseconds < 5_000, "The loop took too long.");
                 }
                 break;
+            case "LoopUntilLater":
+                while (clock.ElapsedMilliseconds < 1_000)
+                {
+                }
+                Expect(Volatile.Read(ref isDone), "The call took too long.");
+                break;
             case "SpinUntil":
                 Expect(SpinWait.SpinUntil(() => Volatile.Read(ref isDone), 5_000), "The loop took too long.");
                 break;
@@ -622,6 +630,53 @@ public static class LibraryLockTargets
         }, () => Expect(!Volatile.Read(ref isBusy), "Somebody was busy."));
     }
 
+    /// <summary>
+    /// The same. It is no step to release a lock, but others notice that. So they have to go on after the first one is
+    /// released, and before the second one is.
+    /// </summary>
+    public static void SomebodyTriesTheLocksDuringACall(Action call) => SomebodyTriesTheLocksDuringACall(() => { }, call);
+
+    /// <param name="prepare">Is called right before, but nobody can go on in there.</param>
+    private static void SomebodyTriesTheLocksDuringACall(Action prepare, Action call)
+    {
+        var first = new object();
+        var second = new object();
+        Run(() =>
+        {
+            var (firstLock, secondLock, start, slowCall) = (first, second, prepare, call);
+            Monitor.Enter(firstLock);
+            Monitor.Enter(secondLock);
+            Monitor.Exit(firstLock);
+            start();
+            slowCall();
+            Monitor.Exit(secondLock);
+        }, () =>
+        {
+            if (Monitor.TryEnter(first))
+            {
+                Expect(Monitor.TryEnter(second), "Somebody was busy.");
+                Monitor.Exit(second);
+                Monitor.Exit(first);
+            }
+        });
+    }
+
+    /// <summary>The first thing that a thread does after its wait is none of the business of the others.</summary>
+    /// <param name="wait">Really waits.</param>
+    /// <param name="signal">Ends this, but still does something afterwards.</param>
+    /// <param name="goOn">What it does then.</param>
+    public static void OneThreadWaitsForAnother(Action wait, Action signal, Action goOn)
+    {
+        var value = new Lazy<int>(1);
+        Run(() =>
+        {
+            var (ownValue, waitForIt, next) = (value, wait, goOn);
+            waitForIt();
+            _ = ownValue.IsValueCreated;
+            next();
+        }, signal.Invoke);
+    }
+
     /// <summary>Can only happen if nobody else goes on during the call, and not right after it, either.</summary>
     public static void SomebodyLooksSoonAfterACall(Action call)
     {
@@ -677,11 +732,8 @@ public static class LibraryLockTargets
     /// <summary>This is no step, and does not change anything.</summary>
     public static bool AsksFray() => Monitor.IsEntered(new object());
 
-    public static void AStaticConstructorComesFirst<T>(Action call) => SomebodyLooksDuringACall(() =>
-    {
-        Expect(!Preparation<T>.IsLocked, "Nobody has locked it.");
-        call();
-    });
+    public static void AStaticConstructorComesFirst<T>(Action call) =>
+        SomebodyTriesTheLocksDuringACall(() => Expect(!Preparation<T>.IsLocked, "Nobody has locked it."), call);
 
     // Is initialized under the lock, but only once per process.
     private static class Step

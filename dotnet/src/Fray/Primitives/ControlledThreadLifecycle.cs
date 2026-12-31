@@ -32,6 +32,14 @@ internal static class ControlledThreadLifecycle
         : OperatingSystem.IsWindows() ? Interrupts.DuringTheWait
         : Interrupts.None;
 
+    /// <summary>To be called right after a thread was started. It registers itself, and waits for its turn.</summary>
+    internal static void WaitForStart(ManualResetEventSlim started)
+    {
+        RealWait.Uninterrupted(started.Wait);
+        // .NET uses locks to start a thread, for which one of the two sometimes has to wait.
+        FrayRuntime.CurrentThreadContext!.Presence.CountContentions();
+    }
+
     /// <param name="body">
     /// Must call its argument first, which waits until it is the turn of the thread.
     /// </param>

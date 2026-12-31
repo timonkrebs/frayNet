@@ -102,6 +102,15 @@ internal sealed class AsyncParallelLoop<TItem>
         return _cancellation.IsCancellationRequested;
     }
 
+    /// <summary>In one step: nobody else gets one before it is clear which one this is.</summary>
+    private bool TryGetItem(out TItem item)
+    {
+        using var call = RunContext.BeginCall();
+        var hasItem = _items.MoveNextAsync().Result;
+        item = _items.Current;
+        return hasItem;
+    }
+
     /// <summary>
     /// This is not rewritten, so it must not wait for anything but the result
     /// of <see cref="PendingValueTask"/>.
@@ -114,21 +123,25 @@ internal sealed class AsyncParallelLoop<TItem>
             while (!HasToEnd())
             {
                 TItem item;
-                if (_lock != null)
+                if (_lock == null)
                 {
-                    await PendingValueTask.Await(ControlledSemaphoreSlim.WaitAsync(_lock));
-                }
-                try
-                {
-                    if ((_lock != null && HasToEnd()) || !await PendingValueTask.Await(LibraryCode.Call(_items.MoveNextAsync)))
+                    if (!TryGetItem(out item))
                     {
                         break;
                     }
-                    item = _items.Current;
                 }
-                finally
+                else
                 {
-                    if (_lock != null)
+                    await PendingValueTask.Await(ControlledSemaphoreSlim.WaitAsync(_lock));
+                    try
+                    {
+                        if (HasToEnd() || !await PendingValueTask.Await(LibraryCode.Call(_items.MoveNextAsync)))
+                        {
+                            break;
+                        }
+                        item = _items.Current;
+                    }
+                    finally
                     {
                         ControlledSemaphoreSlim.Release(_lock);
                     }

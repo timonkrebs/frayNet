@@ -191,7 +191,9 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
     public void AnInterruptWaitsUntilTheLibraryDoes()
     {
         var target = Target<Action<Action>>("AnInterruptComesTooEarly");
-        static void Wait() => Thread.Sleep(Timeout.Infinite);
+        // On Windows, Thread.Sleep of .NET 11.0.1 can miss an interrupt.
+        using var never = new ManualResetEvent(false);
+        void Wait() => never.WaitOne();
         var result = Explore(() => target(() =>
         {
             Work(milliseconds: 700);
@@ -210,6 +212,38 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
         {
             Thread.SpinWait(100);
         }
+    }
+
+    /// <summary>Even if the thread does not do anything yet that others notice.</summary>
+    [Fact]
+    public void WhoeverHasWaitedWaitsForItsTurn()
+    {
+        var target = Target<Action<Action, Action, Action>>("OneThreadWaitsForAnother");
+        var log = new List<string>();
+        void Log(string message)
+        {
+            lock (log)
+            {
+                log.Add(message);
+            }
+        }
+        var result = Explore(() =>
+        {
+            log.Clear();
+            using var signal = new ManualResetEventSlim();
+            target(() =>
+            {
+                Log("wait");
+                signal.Wait();
+            }, () =>
+            {
+                signal.Set();
+                Work(milliseconds: 5);
+                Log("signal");
+            }, () => Log("go on"));
+            Assert.Equal("go on", log[^1]);
+        }, iterations: 100);
+        Assert.True(result.BugFound == null, result.ErrorReport);
     }
 
     /// <summary>Whoever has waited is awake a moment later. Until then, the others could always be faster.</summary>
@@ -288,6 +322,7 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("LoopWithYield")]
     [InlineData("LoopWithSleep")]
     [InlineData("LoopWithTimeout")]
+    [InlineData("LoopUntilLater")]
     [InlineData("SpinUntil")]
     [InlineData("Timer")]
     public void SlowCallsAreInTime(string how)
@@ -331,6 +366,19 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
         var time = milliseconds;
         FindsAndReplays(() => target(() => Thread.Sleep(time)), "Somebody was busy.", prepare: isReplay =>
             time = isReplay ? millisecondsOfReplay : milliseconds);
+    }
+
+    /// <summary>The others have to go on at exactly the same place.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(150)]
+    [InlineData(300)]
+    public void AReplayAlsoRepeatsWhoHasALock(int millisecondsOfReplay)
+    {
+        var target = Target<Action<Action>>("SomebodyTriesTheLocksDuringACall");
+        var time = 0;
+        FindsAndReplays(() => target(() => Thread.Sleep(time)), "Somebody was busy.", prepare: isReplay =>
+            time = isReplay ? millisecondsOfReplay : 150);
     }
 
     /// <summary>The others must not go on earlier, either. It does not matter what the library waits for.</summary>
@@ -406,11 +454,11 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
     {
         var target = _fixture.Assembly.GetType("Fray.TargetCode.LibraryLockTargets")!
             .GetMethod("AStaticConstructorComesFirst")!;
-        // Only the first execution with each of the types runs the constructor.
+        // Only the first execution with each of the types runs the constructor. With this scheduler, it finds the bug.
         foreach (var type in new[] { typeof(sbyte), typeof(short), typeof(int), typeof(long) })
         {
             var targetFor = target.MakeGenericMethod(type).CreateDelegate<Action<Action>>();
-            FindsAndReplays(() => targetFor(() => Thread.Sleep(150)), "Somebody was busy.");
+            FindsAndReplays(() => targetFor(() => Thread.Sleep(150)), "Somebody was busy.", SchedulerKind.Fifo);
         }
     }
 
@@ -499,8 +547,8 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
     {
         FindsDeadlock(Target("DeadlockInALog"), timeoutMs: 2_000);
         // .NET notices that somebody waits for a lock. So this does not take until the end of the time limit.
-        var result = FindsDeadlock(Target("DeadlockWithALibrary", "Monitor"), timeoutMs: 60_000);
-        Assert.InRange(result.ElapsedMilliseconds, 0, 40_000);
+        var result = FindsDeadlock(Target("DeadlockWithALibrary", "Monitor"), timeoutMs: 20_000);
+        Assert.InRange(result.ElapsedMilliseconds, 0, 12_000);
     }
 
     /// <summary>The threads could also just wait for a server. So Fray gives them as much time as it can.</summary>
@@ -520,6 +568,47 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
         var target = Target<Action<Action, string>>("SomebodyWaitsForASlowCall");
         var result = Explore(() => target(() => Thread.Sleep(7_000), "Callback"), iterations: 1);
         Assert.True(result.BugFound == null, result.ErrorReport);
+    }
+
+    /// <summary>
+    /// .NET counts how often threads wait for locks, but does not tell which ones. Others can do so as well, for example those
+    /// of a test that runs at the same time.
+    /// </summary>
+    [Fact]
+    public void SomebodyElseCanWaitForALock()
+    {
+        var target = Target<Action<Action, string>>("SomebodyWaitsForASlowCall");
+        var result = FrayTestRunner.Run(() => target(() =>
+        {
+            LetSomebodyWaitForALock();
+            Work(milliseconds: 50);
+            Thread.Sleep(3_000);
+        }, "Callback"), new FrayConfiguration
+        {
+            Iterations = 1,
+            IterationTimeoutMs = 8_000,
+            AllowUncontrolledThreads = true,
+        });
+        Assert.True(result.BugFound == null, result.ErrorReport);
+    }
+
+    private static void LetSomebodyWaitForALock()
+    {
+        var gate = new object();
+        var before = Monitor.LockContentionCount;
+        lock (gate)
+        {
+            new Thread(() =>
+            {
+                lock (gate)
+                {
+                }
+            }).Start();
+            while (Monitor.LockContentionCount == before)
+            {
+                Thread.SpinWait(100);
+            }
+        }
     }
 
     private static FrayResult FindsDeadlock(Action target, int timeoutMs)

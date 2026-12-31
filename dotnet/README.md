@@ -210,7 +210,7 @@ in your own code.
   <Exec Command="dotnet fray-rewrite --in-place . Microsoft.Extensions.DependencyInjection.dll" WorkingDirectory="$(OutDir)" />
   ```
 
-- If nobody gets on anymore, the test fails with a deadlock. That takes up to 5 seconds if it
+- If nobody gets on anymore, the test fails with a deadlock. That takes up to 15 seconds if it
   looks like a lock. Otherwise, the library may only be slow, so Fray waits until the time
   for the iteration is almost over (`IterationTimeoutMs`, a minute by default).
 - Timeouts in the library take as long as in reality. Before one of the test elapses, Fray

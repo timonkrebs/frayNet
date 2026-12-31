@@ -43,6 +43,9 @@ internal sealed class Lookout
     /// <summary>The same if there is not much time at all.</summary>
     private const double MinTimeForReportMs = 500;
 
+    /// <summary>How often it asks .NET for the number of <see cref="_contentions"/>.</summary>
+    private const double MinMsBetweenCounts = 1;
+
     /// <summary>A debugger may have stopped the process between two looks. This does not count.</summary>
     private const double MaxStepMs = 50;
 
@@ -51,6 +54,9 @@ internal sealed class Lookout
     /// Then the execution itself still gets on.
     /// </summary>
     private const double PartForPatience = 0.1;
+
+    /// <summary>The same if the execution is probably over, because of a deadlock.</summary>
+    private const double PartForDeadlock = 0.25;
 
     private readonly bool _isSingleProcessor = Environment.ProcessorCount == 1;
     private readonly int _timeoutMs;
@@ -63,12 +69,15 @@ internal sealed class Lookout
     private double _pauseMs = PauseMs;
 
     /// <summary>How often anybody had to wait for a lock in this process. .NET only counts those of <see cref="Monitor"/>.</summary>
-    private long _contentions = Monitor.LockContentionCount;
+    private long _contentions;
+
+    private long _latestCount;
 
     // What the running thread has done since it got to Fray for the last time, as far as one can tell from outside.
     private Presence? _thread;
     private int _visits;
     private bool _isWaiting;
+    private long _formerContentions;
     private bool? _isForLock;
     private bool? _isHeldUp;
     private double _waitedMs;
@@ -83,10 +92,13 @@ internal sealed class Lookout
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(timeoutMs, Timeout.Infinite);
         _timeoutMs = timeoutMs;
-        var maxMs = timeoutMs == Timeout.Infinite ? double.PositiveInfinity : PartForPatience * timeoutMs;
-        WithWork = new(maxMs: Math.Min(5000, maxMs), minMs: Math.Min(500, maxMs));
-        WithSpinning = new(maxMs: Math.Min(500, maxMs), minMs: Math.Min(100, maxMs));
-        WithTime = new(maxMs: Math.Min(5000, maxMs), minMs: 1);
+        double LimitTo(double milliseconds, double part = PartForPatience) =>
+            timeoutMs == Timeout.Infinite ? milliseconds : Math.Min(milliseconds, part * timeoutMs);
+
+        WithWork = new(maxMs: LimitTo(5000), minMs: LimitTo(500));
+        WithSpinning = new(maxMs: LimitTo(500), minMs: LimitTo(100));
+        WithTime = new(maxMs: LimitTo(5000), minMs: 1);
+        WithDeadlocks = new(maxMs: LimitTo(15_000, PartForDeadlock), minMs: LimitTo(500, PartForDeadlock));
     }
 
     /// <summary>
@@ -117,7 +129,7 @@ internal sealed class Lookout
     public LearnedPatience WithLocks { get; } = new(maxMs: 50, minMs: 1);
 
     /// <summary>If they do not come back within that time, this is a deadlock.</summary>
-    public LearnedPatience WithDeadlocks { get; } = new(maxMs: 5000, minMs: 500);
+    public LearnedPatience WithDeadlocks { get; }
 
     /// <summary>After everybody else has come to an end.</summary>
     public LearnedPatience WithEnd { get; } = new(maxMs: 100, minMs: 5);
@@ -185,6 +197,13 @@ internal sealed class Lookout
         var stepMs = Stopwatch.GetElapsedTime(_latestLook, now).TotalMilliseconds;
         _latestLook = now;
         _closeLookMs = Math.Max(0, _closeLookMs - stepMs);
+        var formerContentions = _contentions;
+        if (Stopwatch.GetElapsedTime(_latestCount, now).TotalMilliseconds >= MinMsBetweenCounts)
+        {
+            // In this order: if the thread does not wait yet when it is looked at, this does not contain its next wait.
+            _contentions = Monitor.LockContentionCount;
+            _latestCount = now;
+        }
         if (execution.RunningThread?.Presence is not { } thread)
         {
             return;
@@ -195,6 +214,7 @@ internal sealed class Lookout
         {
             (_thread, _visits, _isWaiting, _isForLock, _isHeldUp) = (thread, visits, waits, null, null);
             (_waitedMs, _workedMs, _nextTryMs, _nextTryOfWorkMs) = (0, 0, MinWaitMs, MinWorkMs);
+            _formerContentions = formerContentions;
             _firstTryOfWork = null;
             return;
         }
@@ -208,6 +228,10 @@ internal sealed class Lookout
         else if (_isWaiting)
         {
             _waitedMs += stepMs;
+        }
+        else
+        {
+            (_formerContentions, _isForLock) = (formerContentions, null);
         }
         _isWaiting = waits;
         if (waits ? _waitedMs >= _nextTryMs : _workedMs >= _nextTryOfWorkMs && !Debugger.IsAttached)
@@ -232,7 +256,7 @@ internal sealed class Lookout
             _thread = null;
             return;
         }
-        _isForLock ??= HasAnybodyWaitedForLock();
+        _isForLock ??= _isWaiting && HasAnybodyWaitedForLock(thread);
         LearnedPatience? patience = null;
         if (!thread.HasLeftLikeBefore)
         {
@@ -301,13 +325,9 @@ internal sealed class Lookout
     }
 
     /// <summary>
-    /// Whether .NET has counted since the last time that a thread waits for a lock. Most likely, it was the one that has
-    /// its turn.
+    /// Whether .NET has counted since the wait of the thread has begun that anybody waits for a lock. Most likely, that is
+    /// this thread. But at the same moment, another test could also have to wait for one.
     /// </summary>
-    private bool HasAnybodyWaitedForLock()
-    {
-        var former = _contentions;
-        _contentions = Monitor.LockContentionCount;
-        return _contentions != former;
-    }
+    private bool HasAnybodyWaitedForLock(Presence thread) =>
+        Monitor.LockContentionCount > Math.Max(thread.FormerContentions, _formerContentions);
 }

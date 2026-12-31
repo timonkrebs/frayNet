@@ -29,6 +29,7 @@ internal sealed class Presence
     private int _visits;
     private int _visitsOfTurn;
     private int _visitsUntilAbsence = int.MaxValue;
+    private long _formerContentions;
     private volatile bool _hasInterrupt;
 
     public Presence(ThreadContext thread) => Thread = thread;
@@ -50,6 +51,12 @@ internal sealed class Presence
     /// How often the thread has had to wait here because others had gone on without it. Only the thread itself may look at this.
     /// </summary>
     public int Returns { get; private set; }
+
+    /// <summary>
+    /// How often anybody had to wait for a lock in this process before the code of the thread went on. If .NET has counted
+    /// one more since, it was most likely the thread itself.
+    /// </summary>
+    public long FormerContentions => Volatile.Read(ref _formerContentions);
 
     /// <summary>Whether .NET lets the thread wait for something at the moment.</summary>
     public bool ReallyWaits => (Thread.Thread.ThreadState & ThreadState.WaitSleepJoin) != 0;
@@ -213,6 +220,9 @@ internal sealed class Presence
     // -----------------------------------------------------------------
 
     private int StateInTurn => _visitsUntilAbsence == int.MaxValue ? Present : Leaving;
+
+    /// <summary>To be called before the code of the thread goes on. See <see cref="FormerContentions"/>.</summary>
+    public void CountContentions() => Volatile.Write(ref _formerContentions, Monitor.LockContentionCount);
 
     /// <summary>
     /// Takes the turn from the thread if its code has not got anywhere since. From then on, nobody but the caller has it.

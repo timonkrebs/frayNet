@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFrameworks>net8.0;net10.0;net11.0</TargetFrameworks><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings>
+    <FrayDir Condition="'$(FrayDir)' == ''">$(MSBuildThisFileDirectory)../../../dotnet</FrayDir><TieredPGO>false</TieredPGO><CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies><NoWarn>$(NoWarn);NU1902;NU1903;NU1901</NoWarn></PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(FrayDir)/src/Fray/Fray.csproj" /><ProjectReference Include="$(FrayDir)/src/Fray.Rewriter/Fray.Rewriter.csproj" />
+    <ProjectReference Include="../Code/RealLibs.Code.csproj" />
+  </ItemGroup>
+</Project>

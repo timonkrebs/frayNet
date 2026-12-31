@@ -336,6 +336,7 @@ public sealed class RunContext
         BugFound = null;
         StepLimitReached = false;
         var context = RegisterThread(Thread.CurrentThread, "fray-main", parentIndex: -1);
+        context.Presence.CountContentions();
         _mainThreadIndex = context.Index;
         _currentThreadIndex = context.Index;
         FrayRuntime.CurrentThreadContext = context;
@@ -1595,6 +1596,7 @@ public sealed class RunContext
         nextThread.Presence.BeginTurn(Absences.VisitsUntilAbsence(Decisions));
         if (isParked)
         {
+            nextThread.Presence.CountContentions();
             nextThread.Unblock();
         }
     }
