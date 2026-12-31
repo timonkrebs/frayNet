@@ -4,7 +4,7 @@ namespace Fray.Core;
 /// Where the code of a thread is, as far as others can tell: is it still doing something, or does it really wait
 /// somewhere without Fray? In the second case, others can take its turn (see <see cref="Absences"/>). They
 /// have nothing to rely on but this: before the code does anything that matters to them, it gets to Fray. If it no
-/// longer is its turn then, it has to wait there.
+/// longer is its turn then, it has to wait there. As long as it is in Fray, nobody takes its turn.
 /// </summary>
 internal sealed class Presence
 {
@@ -62,14 +62,29 @@ internal sealed class Presence
     /// <summary>Whether others have just taken its turn at the same place as in the original execution.</summary>
     public bool HasLeftLikeBefore => VisitsBeforeAbsence == _visitsUntilAbsence;
 
-    /// <summary>From now on, the thread does something for Fray, until <see cref="LeaveFray"/>. It may really wait meanwhile.</summary>
-    public void EnterFray() => Interlocked.Increment(ref _depthInFray);
-
-    public void LeaveFray() => Interlocked.Decrement(ref _depthInFray);
-
     // -----------------------------------------------------------------
     // For the thread itself
     // -----------------------------------------------------------------
+
+    /// <summary>Otherwise, somebody does something on behalf of the thread.</summary>
+    private bool IsCurrent => System.Threading.Thread.CurrentThread == Thread.Thread;
+
+    /// <summary>From now on, the thread does something for Fray, until <see cref="LeaveFray"/>. It may really wait meanwhile.</summary>
+    public void EnterFray()
+    {
+        if (IsCurrent)
+        {
+            Volatile.Write(ref _depthInFray, _depthInFray + 1);
+        }
+    }
+
+    public void LeaveFray()
+    {
+        if (IsCurrent)
+        {
+            Volatile.Write(ref _depthInFray, _depthInFray - 1);
+        }
+    }
 
     /// <summary>
     /// Has to be called when its code may come from anywhere, before it touches anything of the execution. If it is
@@ -77,59 +92,55 @@ internal sealed class Presence
     /// </summary>
     public void Arrive()
     {
-        if (!TryArrive())
+        if (IsCurrent && _depthInFray == 0 && !WaitForTurn(out _))
         {
             throw RunContext.Abort(Thread, new TargetTerminateException());
         }
     }
 
-    /// <summary>The same. Returns whether the thread still belongs to the execution.</summary>
-    public bool TryArrive()
+    /// <summary>The same as <see cref="Arrive"/> and <see cref="EnterFray"/> together. There is nothing in between.</summary>
+    /// <returns>Whether others have gone on without the thread since it was here for the last time.</returns>
+    public bool ArriveInFray()
     {
-        if (System.Threading.Thread.CurrentThread != Thread.Thread)
+        if (!TryArriveInFray(out var hadToWait))
         {
-            // Somebody does something on behalf of it.
-            return true;
+            throw RunContext.Abort(Thread, new TargetTerminateException());
         }
+        return hadToWait;
+    }
+
+    /// <summary>The same. Returns whether the thread still belongs to the execution.</summary>
+    public bool TryArriveInFray(out bool hadToWait)
+    {
+        hadToWait = false;
+        // In this order: from now on, nobody takes the turn from the thread. Before, somebody may have done so.
+        EnterFray();
+        return !IsCurrent || _depthInFray > 1 || WaitForTurn(out hadToWait);
+    }
+
+    private bool WaitForTurn(out bool hadToWait)
+    {
+        hadToWait = false;
         // In this order: see TryTakeTurn.
         Volatile.Write(ref _visits, _visits + 1);
         if (Thread.StaticConstructorDepth == 0)
         {
             Volatile.Write(ref _visitsOfTurn, _visitsOfTurn + 1);
         }
-        return (Volatile.Read(ref _state) == Present && !_hasInterrupt) || WaitForTurn(canLeave: true);
-    }
-
-    /// <summary>
-    /// The same for a place where the engine is in the middle of something. In a replay, the thread does not leave here.
-    /// </summary>
-    public void ArriveInEngine()
-    {
-        if (System.Threading.Thread.CurrentThread != Thread.Thread)
-        {
-            return;
-        }
-        Volatile.Write(ref _visits, _visits + 1);
-        if ((Volatile.Read(ref _state) != Present || _hasInterrupt) && !WaitForTurn(canLeave: false))
-        {
-            throw RunContext.Abort(Thread, new TargetTerminateException());
-        }
-    }
-
-    private bool WaitForTurn(bool canLeave)
-    {
-        while (true)
+        while (Volatile.Read(ref _state) != Present || _hasInterrupt)
         {
             switch (Volatile.Read(ref _state))
             {
-                case Leaving when canLeave && _visitsOfTurn > _visitsUntilAbsence:
+                case Leaving when _visitsOfTurn > _visitsUntilAbsence:
                     Leave();
+                    hadToWait = true;
                     break;
                 case Away:
                     if (Interlocked.CompareExchange(ref _state, Back, Away) == Away)
                     {
                         Thread.RunContext.Absences.OnReturn();
                         Thread.Block();
+                        hadToWait = true;
                     }
                     break;
                 case Forgotten:
@@ -139,6 +150,7 @@ internal sealed class Presence
                     return true;
             }
         }
+        return true;
     }
 
     /// <summary>

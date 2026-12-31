@@ -22,7 +22,7 @@ internal sealed class Lookout
     /// </summary>
     private const double MinWaitMs = 0.05;
 
-    /// <summary>The same for somebody who does not seem to wait, but may still do so in a way that .NET does not notice.</summary>
+    /// <summary>The same in a replay for somebody who does not seem to wait, at the place where this has happened before.</summary>
     private const double MinWorkMs = 20;
 
     /// <summary>
@@ -78,6 +78,7 @@ internal sealed class Lookout
         _timeoutMs = timeoutMs;
         var maxMs = timeoutMs == Timeout.Infinite ? double.PositiveInfinity : PartForPatience * timeoutMs;
         WithWork = new(maxMs: Math.Min(5000, maxMs), minMs: Math.Min(500, maxMs));
+        WithSpinning = new(maxMs: Math.Min(500, maxMs), minMs: Math.Min(100, maxMs));
         WithTime = new(maxMs: Math.Min(5000, maxMs), minMs: 1);
     }
 
@@ -92,6 +93,12 @@ internal sealed class Lookout
     /// example. Most likely, it still does something.
     /// </summary>
     public LearnedPatience WithWork { get; }
+
+    /// <summary>
+    /// The same if one of the others may hold a lock that Fray does not know. There are locks for which one waits without a
+    /// pause. But it could also be that the machine is busy with something else, and that the thread does not even run.
+    /// </summary>
+    public LearnedPatience WithSpinning { get; }
 
     /// <summary>
     /// For all threads together that others have gone on without while there is nothing left to do but wait for them, or for
@@ -225,7 +232,8 @@ internal sealed class Lookout
         {
             _isHeldUp ??= execution.Absences.IsAnybodyInTheWay(except: thread.Thread);
             var time = _isWaiting ? _waitedMs : _workedMs;
-            patience = _isHeldUp.Value || (_isWaiting && _isForLock.Value) ? null : _isWaiting ? WithWaiting : WithWork;
+            patience = _isWaiting ? _isHeldUp.Value || _isForLock.Value ? null : WithWaiting
+                : _isHeldUp.Value ? WithSpinning : WithWork;
             var limitMs = execution.IsRecorded
                 ? patience == null ? MinWaitOfReplayMs : WithWork.MaxMilliseconds
                 : patience?.Milliseconds ?? 0;

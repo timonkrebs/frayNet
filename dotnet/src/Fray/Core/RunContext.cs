@@ -144,8 +144,11 @@ public sealed class RunContext
 
     /// <summary>The current thread begins to wait for something. Dispose the result as soon as it no longer does.</summary>
     /// <param name="millisecondsTimeout">See <see cref="DeadlineFor"/>.</param>
-    internal TimeLimit LimitWait(long millisecondsTimeout) =>
-        TimeLimit.Begin(CurrentThread(), DeadlineFor(millisecondsTimeout));
+    internal TimeLimit LimitWait(long millisecondsTimeout)
+    {
+        using var call = BeginCall(out var context);
+        return TimeLimit.Begin(context, DeadlineFor(millisecondsTimeout));
+    }
 
     public RunContext(FrayConfiguration config, IScheduler scheduler, IRandomness randomness, IReadOnlyList<IScheduleObserver> observers)
         : this(config, scheduler, randomness, observers, new Patience(config), new Lookout(config.IterationTimeoutMs))
@@ -171,12 +174,34 @@ public sealed class RunContext
         _shownTime = new ShownTime(randomness);
     }
 
-    private static ThreadContext CurrentThread()
+    /// <summary>
+    /// The current thread does something in here until the result is disposed. Others do not go on in the middle of that,
+    /// even if the machine is busy with something else for a while.
+    /// </summary>
+    private static Call BeginCall(out ThreadContext thread)
     {
-        var thread = FrayRuntime.CurrentThreadContext
+        thread = FrayRuntime.CurrentThreadContext
             ?? throw new FrayInternalException("Controlled operation invoked from an unregistered thread.");
-        thread.Presence.ArriveInEngine();
-        return thread;
+        return new Call(thread.Presence);
+    }
+
+    /// <summary>The same for something that can also happen on a thread that Fray does not control.</summary>
+    private static Call BeginCall() => FrayRuntime.CurrentThreadContext is { } thread ? new Call(thread.Presence) : default;
+
+    private readonly struct Call : IDisposable
+    {
+        private readonly Presence? _presence;
+
+        public Call(Presence presence)
+        {
+            _presence = presence;
+            HadToWait = presence.ArriveInFray();
+        }
+
+        /// <summary>Whether others have gone on since the current thread did something in here for the last time.</summary>
+        public bool HadToWait { get; }
+
+        public void Dispose() => _presence?.LeaveFray();
     }
 
     internal void VerifyOrReport(bool condition, string message)
@@ -197,7 +222,8 @@ public sealed class RunContext
     /// </summary>
     internal void ReportUnhandled(Exception e)
     {
-        if (!CurrentThread().IsAborted)
+        using var call = BeginCall(out var context);
+        if (!context.IsAborted)
         {
             ReportError(e);
         }
@@ -310,6 +336,7 @@ public sealed class RunContext
         _mainThreadIndex = context.Index;
         _currentThreadIndex = context.Index;
         FrayRuntime.CurrentThreadContext = context;
+        using var call = BeginCall();
         context.State = FrayThreadState.Runnable;
         foreach (var observer in Observers)
         {
@@ -327,7 +354,7 @@ public sealed class RunContext
     /// </summary>
     public void WaitForAllThreadsToFinish()
     {
-        var context = CurrentThread();
+        using var call = BeginCall(out var context);
         while (_runningThreads.Any(t => t.State != FrayThreadState.Created && t != context) ||
             (_suspended.Count > 0 && !Config.AbortThreadsAfterMainExit && !IsWindingDown))
         {
@@ -351,7 +378,8 @@ public sealed class RunContext
 
     public void MainExit()
     {
-        End(CurrentThread());
+        using var call = BeginCall(out var context);
+        End(context);
         _runningThread = null;
         Done();
     }
@@ -397,7 +425,8 @@ public sealed class RunContext
     /// <summary>Registers a child thread, created by the currently running thread unless stated otherwise.</summary>
     public ThreadContext ThreadCreate(Thread thread, string name, ThreadContext? parent = null)
     {
-        parent ??= CurrentThread();
+        using var call = BeginCall();
+        parent ??= FrayRuntime.CurrentThreadContext!;
         var context = RegisterThread(thread, name, parent.Index);
         context.IsTimerWork = parent.IsTimerWork;
         return context;
@@ -441,6 +470,7 @@ public sealed class RunContext
     /// </summary>
     internal void Interrupt(Thread thread)
     {
+        using var call = BeginCall();
         // The thread may still get further before.
         BeforeObjectOperation(thread, MemoryOpType.MemoryWrite);
         if (FindThread(thread) is { } target)
@@ -469,12 +499,17 @@ public sealed class RunContext
     /// <param name="milliseconds">What passes if the others have nothing to do either.</param>
     internal void Yield(int milliseconds)
     {
-        _clock.Poll(CurrentThread(), milliseconds);
-        BeforeObjectOperation(CurrentThread(), MemoryOpType.MemoryRead);
+        using var call = BeginCall(out var context);
+        _clock.Poll(context, milliseconds);
+        BeforeObjectOperation(context, MemoryOpType.MemoryRead);
     }
 
     /// <summary>The current thread has looked for something in a loop, but does not do that any more.</summary>
-    internal void StopPolling() => _clock.StopPolling(CurrentThread());
+    internal void StopPolling()
+    {
+        using var call = BeginCall(out var context);
+        _clock.StopPolling(context);
+    }
 
     /// <summary>What code does that the current thread wakes, or the clock.</summary>
     private Reaction CurrentReaction => _clock.CurrentReaction ?? _registeredThreads[_currentThreadIndex].Reaction;
@@ -503,7 +538,7 @@ public sealed class RunContext
 
     public void ThreadSleep(long milliseconds)
     {
-        var context = CurrentThread();
+        using var call = BeginCall(out var context);
         // Even the shortest sleep lets the others go first.
         var deadline = DeadlineFor(milliseconds == 0 ? 1 : milliseconds);
         context.CheckInterrupt();
@@ -562,7 +597,7 @@ public sealed class RunContext
     /// </summary>
     internal void BeforeObjectOperation(object obj, MemoryOpType type, params object[] others)
     {
-        var context = CurrentThread();
+        using var call = BeginCall(out var context);
         context.PendingOperation = new ObjectOperation(obj, type, others);
         context.State = FrayThreadState.Runnable;
         ScheduleNextOperation(true);
@@ -576,7 +611,8 @@ public sealed class RunContext
     {
         if (!answer)
         {
-            _clock.Poll(CurrentThread());
+            using var call = BeginCall(out var context);
+            _clock.Poll(context);
         }
         return answer;
     }
@@ -591,7 +627,7 @@ public sealed class RunContext
     /// </summary>
     internal Moment? LookAtClock()
     {
-        var thread = CurrentThread();
+        using var call = BeginCall(out var thread);
         var loop = thread.Loop;
         thread.Loop = default;
         if (ShowsRealTime)
@@ -617,7 +653,7 @@ public sealed class RunContext
     /// <summary>The same for a call of code that was not rewritten. It may hold a lock that Fray does not know.</summary>
     internal Moment? LookAtClockForLibrary()
     {
-        var thread = CurrentThread();
+        using var call = BeginCall(out var thread);
         return ShowsRealTime ? null : thread.WithUnknownLock<Moment?>(() =>
         {
             BeforeObjectOperation(_shownTime, MemoryOpType.MemoryWrite);
@@ -644,7 +680,14 @@ public sealed class RunContext
     }
 
     /// <summary>Whether the current thread can wait for others, so that time passes if they have nothing to do.</summary>
-    internal bool CanTimePass => _clock.IsReal || (!IsWindingDown && !CurrentThread().MustNotBeInterrupted);
+    internal bool CanTimePass
+    {
+        get
+        {
+            using var call = BeginCall(out var context);
+            return _clock.IsReal || (!IsWindingDown && !context.MustNotBeInterrupted);
+        }
+    }
 
     /// <summary>What the clocks show without a look at them. Null if they are the real ones.</summary>
     internal Moment? PeekAtClock() => ShowsRealTime ? null : _shownTime.Peek(_clock.Now);
@@ -662,25 +705,31 @@ public sealed class RunContext
         long blockedUntil = BlockedOperation.NotTimed, CancellationToken cancellationToken = default,
         Interrupts interrupts = Interrupts.All)
     {
-        if (attempt())
-        {
-            return true;
-        }
-        var start = Now;
-        var context = CurrentThread();
-        var registration = CancellationCallbacks.React(this, cancellationToken, () => Wake(context));
+        long? start = null;
+        var registration = default(CancellationTokenRegistration);
         try
         {
-            do
+            // This may call the test, for example if it brings its own collection.
+            while (!attempt())
             {
+                using var call = BeginCall(out var context);
+                if (call.HadToWait)
+                {
+                    // Others may have changed the resource. They could not wake a thread that was not waiting yet.
+                    continue;
+                }
+                if (start == null)
+                {
+                    start = Now;
+                    registration = CancellationCallbacks.React(this, cancellationToken, () => Wake(context));
+                }
                 cancellationToken.ThrowIfCancellationRequested();
                 if (_clock.HasPassed(blockedUntil))
                 {
-                    return GaveUp(start);
+                    return GaveUp(start.Value);
                 }
                 Block(context, new WaitBlocked(resource, type, blockedUntil, interrupts), interrupts);
             }
-            while (!attempt());
             return true;
         }
         finally
@@ -714,7 +763,7 @@ public sealed class RunContext
     /// <summary>Lets the threads that wait for the resource try again.</summary>
     internal void Wake(object resource)
     {
-        FrayRuntime.CurrentThreadContext?.Presence.ArriveInEngine();
+        using var call = BeginCall();
         foreach (var thread in _runningThreads)
         {
             if (thread.PendingOperation is WaitBlocked wait && wait.Resource == resource)
@@ -727,6 +776,7 @@ public sealed class RunContext
     /// <summary>Lets the thread try again if it waits.</summary>
     internal void Wake(ThreadContext thread)
     {
+        using var call = BeginCall();
         if (thread is { State: FrayThreadState.Blocked, PendingOperation: WaitBlocked wait })
         {
             thread.WakesAt = _clock.Now;
@@ -805,7 +855,7 @@ public sealed class RunContext
 
     public void MonitorExit(object lockObject)
     {
-        var context = CurrentThread();
+        using var call = BeginCall(out var context);
         var lockContext = GetLockContext(lockObject);
         if (!lockContext.IsLockHolder(context))
         {
@@ -821,7 +871,7 @@ public sealed class RunContext
 
     private void ObjectPulseImpl(object lockObject, bool all, bool checkHolder)
     {
-        var context = CurrentThread();
+        using var call = BeginCall(out var context);
         var lockContext = GetLockContext(lockObject);
         if (checkHolder && !lockContext.IsLockHolder(context))
         {
@@ -844,7 +894,7 @@ public sealed class RunContext
 
     public void LockUnlock(object lockObject)
     {
-        var context = CurrentThread();
+        using var call = BeginCall(out var context);
         var lockContext = GetLockContext(lockObject);
         if (!lockContext.IsLockHolder(context))
         {
@@ -854,7 +904,11 @@ public sealed class RunContext
     }
 
     /// <summary>Whether the current thread holds the lock, which no other thread can change.</summary>
-    public bool LockIsHeld(object lockObject) => GetLockContext(lockObject).IsLockHolder(CurrentThread());
+    public bool LockIsHeld(object lockObject)
+    {
+        using var call = BeginCall(out var context);
+        return GetLockContext(lockObject).IsLockHolder(context);
+    }
 
     public void RegisterCondition(object condition, object lockObject)
     {
@@ -879,7 +933,7 @@ public sealed class RunContext
 
     public void ConditionSignal(object condition, object lockObject, bool all)
     {
-        var context = CurrentThread();
+        using var call = BeginCall(out var context);
         var signalContext = GetConditionContext(condition, lockObject);
         if (!signalContext.LockContext.IsLockHolder(context))
         {
@@ -895,8 +949,8 @@ public sealed class RunContext
     /// </summary>
     private bool WaitImpl(SignalContext signalContext, int resourceId, int millisecondsTimeout, bool canInterrupt)
     {
+        using var call = BeginCall(out var context);
         using var limit = LimitWait(millisecondsTimeout);
-        var context = CurrentThread();
         var lockContext = signalContext.LockContext;
 
         context.PendingOperation = new ObjectWaitOperation(resourceId);
@@ -975,7 +1029,7 @@ public sealed class RunContext
 
     private bool LockImpl(LockContext lockContext, object lockObject, bool canInterrupt, long blockedUntil)
     {
-        var context = CurrentThread();
+        using var call = BeginCall(out var context);
         context.PendingOperation = new LockLockOperation(lockObject);
         context.State = FrayThreadState.Runnable;
         ScheduleNextOperation(true);
@@ -1020,7 +1074,7 @@ public sealed class RunContext
 
     public void RwLockLock(object rwLock, bool isWrite)
     {
-        var context = CurrentThread();
+        using var call = BeginCall(out var context);
         var (read, write) = GetRwLockContexts(rwLock);
         if (isWrite && read.IsHeldBy(context) && !write.IsHeldBy(context))
         {
@@ -1035,7 +1089,7 @@ public sealed class RunContext
 
     public void RwLockUnlock(object rwLock, bool isWrite)
     {
-        var context = CurrentThread();
+        using var call = BeginCall(out var context);
         var lockContext = GetRwLockContext(rwLock, isWrite);
         if (!lockContext.IsLockHolder(context))
         {
@@ -1064,7 +1118,7 @@ public sealed class RunContext
     /// <summary>A scheduling point: the current thread is about to use the handles.</summary>
     internal void BeforeHandleOperation(params WaitHandleContext[] handles)
     {
-        var context = CurrentThread();
+        using var call = BeginCall(out var context);
         context.PendingOperation = new HandleOperation(handles);
         context.State = FrayThreadState.Runnable;
         ScheduleNextOperation(true);
@@ -1077,7 +1131,7 @@ public sealed class RunContext
     internal HandleWait? WaitForHandles(IReadOnlyList<WaitHandleContext> handles, bool all, int millisecondsTimeout,
         bool ignoresInterrupts = false)
     {
-        var context = CurrentThread();
+        using var call = BeginCall(out var context);
         var start = Now;
         using var limit = LimitWait(millisecondsTimeout);
         context.CheckInterrupt();
@@ -1164,7 +1218,7 @@ public sealed class RunContext
 
     public void MemoryOperation(int resourceId, MemoryOpType type)
     {
-        var context = CurrentThread();
+        using var call = BeginCall(out var context);
         if (FindUnknownLock(context))
         {
             return;
@@ -1202,7 +1256,8 @@ public sealed class RunContext
         finally
         {
             // Only from now on, it depends on .NET how long the thread has them.
-            CurrentThread().LocksOfNet.AddRange(taken);
+            using var call = BeginCall(out var context);
+            context.LocksOfNet.AddRange(taken);
         }
     }
 
@@ -1231,7 +1286,7 @@ public sealed class RunContext
     /// </summary>
     internal void UnsafeOperation<TOperation>(TOperation operation) where TOperation : Operation, IUnsafeOperation
     {
-        var context = CurrentThread();
+        using var call = BeginCall(out var context);
         // A static constructor only runs once, so a replay might not find anything in there.
         if (!Config.AllowCollectionRaces && !IsWindingDown && context.StaticConstructorDepth == 0 &&
             _runningThreads.Find(thread => thread is { State: FrayThreadState.Runnable, PendingOperation: IUnsafeOperation other } &&
@@ -1420,15 +1475,20 @@ public sealed class RunContext
     /// </summary>
     internal void GoOnWithout(ThreadContext thread, AbsenceReason reason)
     {
-        Absences.Begin(thread, reason);
+        thread.Presence.EnterFray();
         try
         {
+            Absences.Begin(thread, reason);
             ChooseNextThread(thread, isAway: true);
         }
         catch (DeadlockException)
         {
             ForceUnblockAllBlockedThreads();
             ChooseNextThread(thread, isAway: true);
+        }
+        finally
+        {
+            thread.Presence.LeaveFray();
         }
     }
 
@@ -1460,19 +1520,6 @@ public sealed class RunContext
     /// <param name="currentThread">The one that has had its turn until now.</param>
     /// <param name="isAway">Whether its turn is over although it has not got to its next step.</param>
     private ThreadContext? ChooseNextThread(ThreadContext currentThread, bool isAway)
-    {
-        currentThread.Presence.EnterFray();
-        try
-        {
-            return ChooseNextThreadInFray(currentThread, isAway);
-        }
-        finally
-        {
-            currentThread.Presence.LeaveFray();
-        }
-    }
-
-    private ThreadContext? ChooseNextThreadInFray(ThreadContext currentThread, bool isAway)
     {
         var enabledOperations = GetEnabledOperations();
 
@@ -1599,7 +1646,11 @@ public sealed class RunContext
     /// Throws again what has ended code that ran while the current thread was completing a task: .NET does
     /// not pass on the exception.
     /// </summary>
-    internal void GoOnUnwinding() => GoOnUnwinding(CurrentThread());
+    internal void GoOnUnwinding()
+    {
+        using var call = BeginCall(out var context);
+        GoOnUnwinding(context);
+    }
 
     private static void GoOnUnwinding(ThreadContext thread)
     {

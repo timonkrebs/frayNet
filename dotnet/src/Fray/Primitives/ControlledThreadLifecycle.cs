@@ -43,6 +43,7 @@ internal static class ControlledThreadLifecycle
     {
         byte local = 0;
         OwnStack.StartsBelow(ref local);
+        Exception? unhandled = null;
         try
         {
             body(() => runContext.ThreadRun(context, started));
@@ -53,18 +54,24 @@ internal static class ControlledThreadLifecycle
         }
         catch (Exception e)
         {
-            if (context.Presence.TryArrive())
+            unhandled = e;
+        }
+        // The rest is up to Fray. However long this takes, others do not go on before.
+        if (!context.Presence.TryArriveInFray(out _))
+        {
+            // Nobody waits for the thread anymore. The execution may already be over.
+            return;
+        }
+        try
+        {
+            if (unhandled != null)
             {
-                ReportUnhandled(runContext, e);
+                ReportUnhandled(runContext, unhandled);
             }
         }
         finally
         {
-            // If nobody waits for the thread anymore, the execution may already be over.
-            if (context.Presence.TryArrive())
-            {
-                Complete(runContext, context, completed);
-            }
+            Complete(runContext, context, completed);
         }
     }
 
