@@ -43,7 +43,7 @@ internal sealed class Clock
     /// <summary>
     /// So many rounds of a loop that only ends after some time are free, so that it does enough of whatever
     /// it does, no matter how short that time is. The time that then passes with a round grows by 5% each: a
-    /// loop ends after a hundred rounds if it runs for a second, and after two hundred if it runs for a minute.
+    /// loop ends after 100 rounds if it runs for a second, and after 250 if it runs for a minute.
     /// </summary>
     private const int FreeRounds = 20;
     private const double QuickGrowth = 1.05;
