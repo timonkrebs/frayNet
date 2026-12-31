@@ -76,7 +76,7 @@ public static class UncontrolledTargets
         token.ThrowIfCancellationRequested(); // Controlled, unlike a delegate that calls it.
         Action check = token.ThrowIfCancellationRequested;
         check();
-        Thread.SpinWait(1);
+        Thread.SpinWait(1); // Controlled, too.
         Interlocked.Increment(ref _number); // Controlled.
         return Volatile.Read(ref _number); // Controlled.
     }

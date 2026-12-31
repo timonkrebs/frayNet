@@ -177,4 +177,17 @@ public static class ControlledThread
         runContext.Yield();
         return true;
     }
+
+    /// <summary>The thread lets some time pass, but by far not a millisecond.</summary>
+    public static void SpinWait(int iterations)
+    {
+        if (FrayRuntime.ControlledContext() is { } runContext)
+        {
+            runContext.Yield(milliseconds: 0);
+        }
+        else
+        {
+            Thread.SpinWait(iterations);
+        }
+    }
 }

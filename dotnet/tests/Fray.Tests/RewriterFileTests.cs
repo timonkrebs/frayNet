@@ -398,7 +398,7 @@ public sealed class RewriterFileTests : IDisposable
         // The format in which MSBuild recognizes a warning.
         Assert.Matches(@"(?m)^\S+UncontrolledTargets\.cs\(\d+\): warning FRAY001: " +
             @"System\.IAsyncResult is not controlled by Fray \(AsyncWaitHandle; 1 place\)\.", output);
-        Assert.Matches(@"(?m)^\S+UncontrolledTargets\.cs\(\d+\): warning FRAY002: System\.Threading\.Thread ", output);
+        Assert.Matches(@"(?m)^\S+UncontrolledTargets\.cs\(\d+\): warning FRAY002: System\.Threading\.CancellationToken ", output);
 
         File.Delete(Path.ChangeExtension(path, ".pdb"));
         Assert.Contains($"{path}: warning FRAY001: System.IAsyncResult is not controlled by " +
