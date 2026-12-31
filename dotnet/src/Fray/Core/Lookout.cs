@@ -31,17 +31,23 @@ internal sealed class Lookout
     /// </summary>
     private const double MinWaitOfReplayMs = 100;
 
-    /// <summary>
-    /// How much of the time for an execution it can use for itself. After that, there is some time left to report what has
-    /// happened.
-    /// </summary>
-    private const double PartOfTime = 0.9;
+    /// <summary>How much of the time for an execution is left to report what has happened, and to unwind the threads.</summary>
+    private const double PartForReport = 0.1;
+
+    /// <summary>The same if there is not much time at all.</summary>
+    private const double MinTimeForReportMs = 500;
 
     /// <summary>A debugger may have stopped the process between two looks. This does not count.</summary>
     private const double MaxStepMs = 50;
 
+    /// <summary>
+    /// How much of the time for an execution it may take to find out that somebody waits, or that this does not lead anywhere.
+    /// Then the execution itself still gets on.
+    /// </summary>
+    private const double PartForPatience = 0.1;
+
     private readonly bool _isSingleProcessor = Environment.ProcessorCount == 1;
-    private int _timeoutMs;
+    private readonly int _timeoutMs;
     private long _start;
 
     /// <summary>For how long it may keep a processor busy, so that it takes less time to notice something.</summary>
@@ -65,6 +71,16 @@ internal sealed class Lookout
     private double _nextTryOfWorkMs;
     private long _latestLook;
 
+    /// <param name="timeoutMs">How long an execution may take.</param>
+    public Lookout(int timeoutMs)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(timeoutMs, Timeout.Infinite);
+        _timeoutMs = timeoutMs;
+        var maxMs = timeoutMs == Timeout.Infinite ? double.PositiveInfinity : PartForPatience * timeoutMs;
+        WithWork = new(maxMs: Math.Min(5000, maxMs), minMs: Math.Min(500, maxMs));
+        WithTime = new(maxMs: Math.Min(5000, maxMs), minMs: 1);
+    }
+
     /// <summary>
     /// How long a thread may wait if nothing else tells that others keep it from going on. Usually, it waits for
     /// something that does not take long, such as a file.
@@ -75,13 +91,13 @@ internal sealed class Lookout
     /// The same if .NET does not know that a thread waits, because it does so in a library of the operating system, for
     /// example. Most likely, it still does something.
     /// </summary>
-    public LearnedPatience WithWork { get; } = new(maxMs: 5000, minMs: 500);
+    public LearnedPatience WithWork { get; }
 
     /// <summary>
     /// For all threads together that others have gone on without while there is nothing left to do but wait for them, or for
     /// time to pass.
     /// </summary>
-    public LearnedPatience WithTime { get; } = new(maxMs: 5000, minMs: 1);
+    public LearnedPatience WithTime { get; }
 
     /// <summary>The same if they probably wait for a lock that one of the others has.</summary>
     public LearnedPatience WithLocks { get; } = new(maxMs: 50, minMs: 1);
@@ -98,21 +114,28 @@ internal sealed class Lookout
     /// <summary>For somebody who has waited for a lock, or for a signal, and is probably about to go on.</summary>
     public LearnedPatience WithReturn { get; } = new(maxMs: 5, minMs: 0.2);
 
-    /// <summary>How long the current execution may still take.</summary>
-    public double RemainingMs => _timeoutMs == Timeout.Infinite || Debugger.IsAttached
-        ? double.PositiveInfinity
-        : PartOfTime * _timeoutMs - Stopwatch.GetElapsedTime(_start).TotalMilliseconds;
+    /// <summary>How long the current execution may still wait for something.</summary>
+    public double RemainingMs
+    {
+        get
+        {
+            if (_timeoutMs == Timeout.Infinite || Debugger.IsAttached)
+            {
+                return double.PositiveInfinity;
+            }
+            var reportMs = Math.Max(PartForReport * _timeoutMs, Math.Min(MinTimeForReportMs, _timeoutMs / 2.0));
+            return _timeoutMs - reportMs - Stopwatch.GetElapsedTime(_start).TotalMilliseconds;
+        }
+    }
 
     /// <summary>Waits for the thread that executes the test. Returns whether it has ended in time.</summary>
-    public bool WaitForEnd(Thread thread, RunContext execution, int timeoutMs)
+    public bool WaitForEnd(Thread thread, RunContext execution)
     {
-        ArgumentOutOfRangeException.ThrowIfLessThan(timeoutMs, Timeout.Infinite);
-        _timeoutMs = timeoutMs;
         _latestLook = _start = Stopwatch.GetTimestamp();
         _thread = null;
-        while (!HasEnded(thread, timeoutMs))
+        while (!HasEnded(thread))
         {
-            if (timeoutMs != Timeout.Infinite && Stopwatch.GetElapsedTime(_start).TotalMilliseconds >= timeoutMs)
+            if (_timeoutMs != Timeout.Infinite && Stopwatch.GetElapsedTime(_start).TotalMilliseconds >= _timeoutMs)
             {
                 if (!Debugger.IsAttached)
                 {
@@ -126,7 +149,7 @@ internal sealed class Lookout
         return true;
     }
 
-    private bool HasEnded(Thread thread, int timeoutMs)
+    private bool HasEnded(Thread thread)
     {
         if (_closeLookMs > 0 && !_isSingleProcessor)
         {
@@ -134,7 +157,7 @@ internal sealed class Lookout
             return !thread.IsAlive && thread.Join(Timeout.Infinite);
         }
         var start = Stopwatch.GetTimestamp();
-        if (thread.Join(timeoutMs == Timeout.Infinite ? PauseMs : Math.Min(PauseMs, timeoutMs)))
+        if (thread.Join(_timeoutMs == Timeout.Infinite ? PauseMs : Math.Min(PauseMs, _timeoutMs)))
         {
             return true;
         }

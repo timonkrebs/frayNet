@@ -18,6 +18,9 @@ internal sealed class LearnedPatience
 
     public double Milliseconds { get; private set; }
 
+    /// <summary>Whether the latest time was in vain.</summary>
+    public bool HasLost => Milliseconds < MaxMilliseconds;
+
     public void Lose() => Milliseconds = Math.Max(_minMs, Milliseconds / 4);
 
     public void Renew() => Milliseconds = MaxMilliseconds;

@@ -168,7 +168,7 @@ public static class FrayTestRunner
         // Shared by all iterations, because a thread may take a while to start.
         var uncontrolled = new UncontrolledCode(config.AllowUncontrolledThreads);
         var patience = new Patience(config);
-        var lookout = new Lookout();
+        var lookout = new Lookout(config.IterationTimeoutMs);
 
         for (var iteration = 0; iteration < iterations; iteration++)
         {
@@ -250,7 +250,7 @@ public static class FrayTestRunner
             bool hasEnded;
             try
             {
-                hasEnded = lookout.WaitForEnd(iterationThread, context, config.IterationTimeoutMs);
+                hasEnded = lookout.WaitForEnd(iterationThread, context);
             }
             catch
             {

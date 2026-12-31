@@ -1,4 +1,5 @@
 using Fray.Core;
+using Fray.TargetLibrary;
 using Xunit;
 
 namespace Fray.Tests;
@@ -200,17 +201,32 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
         }
     }
 
-    [Theory]
-    [InlineData("DeadlockWithALibrary", "Monitor")]
-    [InlineData("DeadlockWithALibrary", "SemaphoreSlim")]
-    [InlineData("DeadlockWithALibrary", "SpinLock")]
-    [InlineData("DeadlockInALog")]
-    public void FindsDeadlocksWithALibrary(string method, string? kind = null) =>
-        FindsDeadlock(kind == null ? Target(method) : Target(method, kind));
-
-    /// <summary>It could also be that both only wait for a server. So Fray gives them as much time as it can.</summary>
     [Fact]
-    public void FindsDeadlocksOfTwoLibraries() => FindsDeadlock(Target("DeadlockOfTwoLibraries"), timeoutMs: 7_000);
+    public void FindsDeadlocksWithALibrary()
+    {
+        // .NET notices that somebody waits for a lock. So this does not take until the end of the time limit.
+        FindsDeadlock(Target("DeadlockWithALibrary", "Monitor"));
+        FindsDeadlock(Target("DeadlockInALog"), timeoutMs: 2_000);
+    }
+
+    /// <summary>The threads could also just wait for a server. So Fray gives them as much time as it can.</summary>
+    [Fact]
+    public void FindsDeadlocksThatDoNotLookLikeOne()
+    {
+        FindsDeadlock(Target("DeadlockWithALibrary", "SemaphoreSlim"), timeoutMs: 2_000);
+        FindsDeadlock(Target("DeadlockWithALibrary", "SpinLock"), timeoutMs: 2_000);
+        FindsDeadlock(Target("DeadlockOfTwoLibraries"), timeoutMs: 2_000);
+    }
+
+    /// <summary>As the first request of all, for example.</summary>
+    [Fact]
+    public void AVerySlowCallIsNoDeadlock()
+    {
+        var target = Target<Action<Action, string>>("SomebodyWaitsForASlowCall");
+        var exclusive = Exclusive.With("SemaphoreSlim");
+        var result = Explore(() => exclusive.Run(() => target(() => Thread.Sleep(7_000), "")), iterations: 1);
+        Assert.True(result.BugFound == null, result.ErrorReport);
+    }
 
     private static void FindsDeadlock(Action target, int timeoutMs = 60_000)
     {

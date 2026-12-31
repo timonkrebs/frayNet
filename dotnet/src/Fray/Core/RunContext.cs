@@ -148,7 +148,7 @@ public sealed class RunContext
         TimeLimit.Begin(CurrentThread(), DeadlineFor(millisecondsTimeout));
 
     public RunContext(FrayConfiguration config, IScheduler scheduler, IRandomness randomness, IReadOnlyList<IScheduleObserver> observers)
-        : this(config, scheduler, randomness, observers, new Patience(config), new Lookout())
+        : this(config, scheduler, randomness, observers, new Patience(config), new Lookout(config.IterationTimeoutMs))
     {
     }
 
@@ -274,6 +274,7 @@ public sealed class RunContext
                 report.Append("Libraries can hold locks while they call the test. A thread that needs one of these waits in " +
                               "code that Fray does not control. If it waits for anything else there, such as the answer of " +
                               "a server, and this only takes too long, it is a false alarm.\n");
+                report.Append(UncontrolledCode.RewritingHint());
             }
             if (_clock.IgnoresTicks)
             {

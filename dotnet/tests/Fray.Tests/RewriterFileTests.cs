@@ -40,9 +40,9 @@ public sealed class RewriterFileTests : IDisposable
         AssemblyRewriter.Rewrite(new RewriterOptions { InputPath = input, OutputPath = output });
 
     /// <summary>Loads the file in its own context: the test process knows the original by the same name.</summary>
-    private static Action LoadTarget(string path, string methodName) =>
-        (Action)new AssemblyLoadContext(methodName).LoadFromAssemblyPath(path)
-            .GetType("Fray.TargetCode.PlainTargets")!.GetMethod(methodName)!.CreateDelegate(typeof(Action));
+    private static Action LoadTarget(string path, string methodName, string typeName = "PlainTargets") =>
+        new AssemblyLoadContext(methodName).LoadFromAssemblyPath(path)
+            .GetType($"Fray.TargetCode.{typeName}")!.GetMethod(methodName)!.CreateDelegate<Action>();
 
     [Fact]
     public void RewritesAnAssemblyInPlace()
@@ -69,22 +69,28 @@ public sealed class RewriterFileTests : IDisposable
     {
         var path = CopyTarget();
         Rewrite(path, path);
+        FindsAndReplaysInNewCopies(path, "PlainTargets", "LostUpdateInStaticCode", scheduler);
+        // A thread that waits in a library, too: the first time, it has done more until then.
+        FindsAndReplaysInNewCopies(path, "LibraryLockTargets", "SomebodyDoesNotUseTheLibrary", scheduler);
+    }
+
+    private void FindsAndReplaysInNewCopies(string path, string type, string method, SchedulerKind scheduler)
+    {
         var laterFailures = 0;
         for (var seed = 0; seed < 10; seed++)
         {
             // Static fields are new in every copy, as they are in a new process.
-            var failure = FrayTestRunner.Run(LoadTarget(path, "LostUpdateInStaticCode"), new FrayConfiguration
+            var failure = FrayTestRunner.Run(LoadTarget(path, method, type), new FrayConfiguration
             {
                 Scheduler = scheduler,
                 Iterations = 500,
                 Seed = seed,
-                ReportDirectory = Path.Combine(_directory, $"report-{seed}"),
+                ReportDirectory = Path.Combine(_directory, method, $"{seed}"),
             });
             Assert.True(failure.ReportPath != null, $"seed {seed}: no failure found");
             laterFailures += failure.Iterations > 1 ? 1 : 0;
 
-            var replay = FrayTestRunner.Run(LoadTarget(path, "LostUpdateInStaticCode"),
-                FrayConfiguration.Replay(failure.ReportPath!));
+            var replay = FrayTestRunner.Run(LoadTarget(path, method, type), FrayConfiguration.Replay(failure.ReportPath!));
 
             Assert.True(replay.ReplayDivergence == null, $"seed {seed}: {replay.ReplayDivergence}");
             Assert.Equal(failure.BugFound!.Message, replay.BugFound?.Message);

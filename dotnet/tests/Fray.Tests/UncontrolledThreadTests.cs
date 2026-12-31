@@ -164,11 +164,11 @@ public class UncontrolledThreadTests : IClassFixture<RewrittenAssemblyFixture>
     {
         using var release = new ManualResetEventSlim();
         Thread? leftBehind = null;
-        var lends = Target<Action<Action<Thread>>>("LendsAThread");
-        var result = FrayTestRunner.Run(() => lends(thread =>
+        var target = Target<Action<Func<Thread, bool>>>("DoesNotGetToAnEnd");
+        var result = FrayTestRunner.Run(() => target(thread =>
         {
             leftBehind = thread;
-            release.Wait();
+            return release.Wait(1);
         }), new FrayConfiguration { Iterations = 1, IterationTimeoutMs = 500 });
         Assert.IsType<FrayInternalException>(result.BugFound);
         Assert.True(leftBehind!.IsBackground, "It would keep the process from ending.");
@@ -204,9 +204,9 @@ public class UncontrolledThreadTests : IClassFixture<RewrittenAssemblyFixture>
         WithoutFray.Run(() => waits(Interrupt));
     }
 
-    /// <summary>It blocks in the lock, but one in an assembly that was not rewritten would look the same.</summary>
+    /// <summary>One of them waits for the lock, but one in an assembly that was not rewritten would look the same.</summary>
     [Fact]
-    public void ReportOfAHangNamesAllPossibleReasons()
+    public void ReportOfADeadlockNamesAllPossibleReasons()
     {
         var share = Target<Action<Action>>("SharesALock");
         using var release = new ManualResetEventSlim();
@@ -214,7 +214,7 @@ public class UncontrolledThreadTests : IClassFixture<RewrittenAssemblyFixture>
             new FrayConfiguration { Seed = 42, IterationTimeoutMs = 1_000 });
         release.Set();
 
-        Assert.IsType<FrayInternalException>(result.BugFound);
+        Assert.IsType<DeadlockException>(result.BugFound);
         Assert.Contains("The test has used System.Threading.ReaderWriterLock (AcquireWriterLock), " +
             "which Fray does not control.", result.ErrorReport);
         Assert.Contains("Not rewritten: ", result.ErrorReport);

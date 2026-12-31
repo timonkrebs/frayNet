@@ -302,12 +302,11 @@ internal sealed class Absences
         var areForLocks = _all.TrueForAll(static absence => absence.Reason.IsForLock);
         if (milliseconds == null)
         {
+            // If it does not look like a lock, they may wait for something that just takes longer, such as the answer of a
+            // server. In doubt, this gets all the time that there is, at least once.
             var patience = _lookout.WithDeadlocks;
-            if (!Wait(patience, areForLocks ? patience.Milliseconds : patience.MaxMilliseconds) && !IsAnybodyInTheWay())
-            {
-                // They probably wait for something that just takes longer, such as the answer of a server.
-                WaitUntilTimeIsOver();
-            }
+            var isLimited = patience.HasLost || (areForLocks && IsAnybodyInTheWay());
+            Wait(patience, Math.Min(isLimited ? patience.Milliseconds : double.PositiveInfinity, _lookout.RemainingMs));
         }
         else if (!IsAnybodyInTheWay())
         {
