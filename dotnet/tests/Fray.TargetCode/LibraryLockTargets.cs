@@ -155,6 +155,28 @@ public static class LibraryLockTargets
         Expect(count == 8, $"The count is {count}.");
     }
 
+    /// <summary>A timer ticks while somebody has the lock.</summary>
+    public static void ATimerUsesTheLibrary()
+    {
+        var exclusive = Exclusive.With("Monitor");
+        var count = 0;
+        using var hasTicked = new ManualResetEventSlim();
+        using var timer = new System.Timers.Timer(10) { AutoReset = false };
+        timer.Elapsed += (_, _) =>
+        {
+            exclusive.Run(() => count++);
+            hasTicked.Set();
+        };
+        timer.Start();
+        exclusive.Run(() =>
+        {
+            Thread.Sleep(100);
+            count++;
+        });
+        hasTicked.Wait();
+        Expect(count == 2, $"The count is {count}.");
+    }
+
     /// <summary>There is nobody else who could go on.</summary>
     public static void OneThreadAlone()
     {
@@ -321,6 +343,18 @@ public static class LibraryLockTargets
         thread.Start();
         thread.Interrupt();
         thread.Join();
+    }
+
+    /// <param name="call">Does something first, and then waits forever.</param>
+    public static void AnInterruptComesTooEarly(Action call)
+    {
+        var thread = new Thread(() => Throws<ThreadInterruptedException>(call));
+        var other = new Thread(() => { });
+        thread.Start();
+        thread.Interrupt();
+        other.Start();
+        thread.Join();
+        other.Join();
     }
 
     /// <summary>The library does not know that Fray decides when the token is canceled.</summary>

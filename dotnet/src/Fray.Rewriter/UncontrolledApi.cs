@@ -5,13 +5,13 @@ public enum UncontrolledApiKind
 {
     /// <summary>
     /// The call can block the thread for real or run code on a thread Fray does
-    /// not know: the test can hang, fail for no reason or miss bugs.
+    /// not know: the test can take long, fail for no reason or miss bugs.
     /// </summary>
     Unsupported,
 
     /// <summary>
     /// The call works, but Fray never switches threads there: bugs around it
-    /// can be missed, and a loop that waits for another thread may never end.
+    /// can be missed, and it takes long to notice that a loop waits for another thread.
     /// </summary>
     NoSchedulingPoint,
 }

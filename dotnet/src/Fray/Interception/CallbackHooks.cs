@@ -9,8 +9,9 @@ namespace Fray.Interception;
 /// Surrounds methods of rewritten assemblies that .NET calls to compare, hash or
 /// print objects. It may hold a lock Fray does not know meanwhile: that of a
 /// <c>ConcurrentDictionary</c> or of the console, for example. If Fray switched
-/// threads in there, any other thread that needs the lock would block for real and
-/// hang the test. A thread is then only interrupted if it has to wait itself.
+/// threads in there, any other thread that needs the lock would block for real. That
+/// takes time to notice, and would happen in many tests for no reason. So a thread is
+/// then only interrupted if it has to wait itself.
 /// </summary>
 public static class CallbackHooks
 {

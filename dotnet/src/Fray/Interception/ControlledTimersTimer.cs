@@ -233,6 +233,7 @@ public static class ControlledTimersTimer
         ref var handler = ref HandlerOf(timer);
         if (ModelClock.Peek() is not { } moment || handler is not { } original)
         {
+            beforeEvent.Dispose();
             CallbackOf(timer)(state);
             return;
         }

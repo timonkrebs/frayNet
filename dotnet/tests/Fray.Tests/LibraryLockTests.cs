@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Fray.Core;
 using Fray.TargetLibrary;
 using Xunit;
@@ -62,6 +63,24 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
         {
             WithoutFray.Run(Target(method));
         }
+    }
+
+    /// <summary>What Fray does before that is another matter.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void HandlersOfTimersCanAlsoWait(bool realClocks)
+    {
+        var result = FrayTestRunner.Run(Target("ATimerUsesTheLibrary"), new FrayConfiguration
+        {
+            Iterations = 100,
+            Seed = 42,
+            RealClocks = realClocks,
+            IterationTimeoutMs = 20_000,
+        });
+
+        Assert.True(result.BugFound == null, result.ErrorReport);
+        WithoutFray.Run(Target("ATimerUsesTheLibrary"));
     }
 
     /// <summary>Nobody waits for such a thread at the end, and it does not go on with the test later.</summary>
@@ -164,6 +183,32 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
             var result = Explore(() => target(Call), iterations: 50, timeoutMs: 5_000);
             Assert.True(result.BugFound == null, result.ErrorReport);
             WithoutFray.Run(() => target(Call));
+        }
+    }
+
+    /// <summary>In the meantime, others go on without the thread.</summary>
+    [Fact]
+    public void AnInterruptWaitsUntilTheLibraryDoes()
+    {
+        var target = Target<Action<Action>>("AnInterruptComesTooEarly");
+        static void Wait() => Thread.Sleep(Timeout.Infinite);
+        var result = Explore(() => target(() =>
+        {
+            Work(milliseconds: 700);
+            Wait();
+        }), SchedulerKind.Fifo, iterations: 1, timeoutMs: 5_000);
+
+        Assert.True(result.BugFound == null, result.ErrorReport);
+        WithoutFray.Run(() => target(Wait));
+    }
+
+    /// <summary>Does not wait in between.</summary>
+    private static void Work(int milliseconds)
+    {
+        var start = Stopwatch.GetTimestamp();
+        while (Stopwatch.GetElapsedTime(start).TotalMilliseconds < milliseconds)
+        {
+            Thread.SpinWait(100);
         }
     }
 

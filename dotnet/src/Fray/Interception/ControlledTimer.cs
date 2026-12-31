@@ -237,6 +237,7 @@ public static class ControlledTimer
 
     public static void Dispose(Timer timer)
     {
+        using var call = RunContext.BeginCall();
         if (IsControlled(timer, out var runContext))
         {
             BeforeDispose(runContext, timer);

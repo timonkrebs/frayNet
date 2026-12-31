@@ -225,11 +225,9 @@ internal sealed class Lookout
             return;
         }
         // From here on, nobody else changes anything about the execution.
-        if (_isWaiting && thread.Thread.InterruptSignaled)
+        if (_isWaiting && PassInterruptOn(thread))
         {
             // In reality, this ends the wait at once.
-            thread.Thread.InterruptSignaled = false;
-            thread.Interrupt();
             thread.GiveTurnBack();
             _thread = null;
             return;
@@ -256,7 +254,23 @@ internal sealed class Lookout
         // As long as this happens again and again, it does not cost more time than without.
         _closeLookMs = Math.Min(MaxCloseLookMs, _closeLookMs + 2 * _pauseMs);
         _thread = null;
+        // Even if it still does something, it may wait later.
+        PassInterruptOn(thread);
         execution.GoOnWithoutOther(thread.Thread, new AbsenceReason(_isHeldUp == true, _isForLock.Value, patience));
+    }
+
+    /// <summary>
+    /// Code that Fray does not know only notices a real interrupt. Returns whether somebody has interrupted the thread.
+    /// </summary>
+    private static bool PassInterruptOn(Presence thread)
+    {
+        if (!thread.Thread.InterruptSignaled)
+        {
+            return false;
+        }
+        thread.Thread.InterruptSignaled = false;
+        thread.Interrupt();
+        return true;
     }
 
     /// <summary>Whether the thread has probably been running all the time, as far as it did not seem to wait.</summary>
