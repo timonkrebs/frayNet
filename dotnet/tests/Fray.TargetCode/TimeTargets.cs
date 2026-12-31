@@ -300,6 +300,43 @@ public static class TimeTargets
         Run(Read, Read);
     }
 
+    public static void ALibraryCallsTheTestUnderItsLock()
+    {
+        using var alarm = new Alarm(TimeProvider.System, () => Expect(DateTime.UtcNow.Year > 2_000, "It is too early."));
+        void Start()
+        {
+            for (var i = 0; i < 5; i++)
+            {
+                alarm.Start(TimeSpan.Zero);
+            }
+        }
+
+        Run(Start, Start);
+    }
+
+    /// <summary>It waits until others have done something, and would give up earlier if they did not do anything.</summary>
+    public static void ALibraryCallsCodeThatWaits()
+    {
+        var step = 0;
+        var worker = Task.Run(() =>
+        {
+            for (var i = 0; i < 3_000; i++)
+            {
+                Interlocked.Increment(ref step);
+            }
+        });
+        var result = new Singleton<string>(() =>
+        {
+            var stopwatch = Stopwatch.StartNew();
+            while (Volatile.Read(ref step) < 3_000 && stopwatch.Elapsed < Second)
+            {
+            }
+            return Volatile.Read(ref step) < 3_000 ? "Gave up" : "Done";
+        });
+        Expect(result.Value == "Done", "It has given up.");
+        worker.Wait();
+    }
+
     public static void ALibraryWaitsInALoop() => ALibraryWaits(sleeps: false);
 
     public static void ALibrarySleepsInALoop() => ALibraryWaits(sleeps: true);
@@ -778,6 +815,54 @@ public static class TimeTargets
         Thread.Sleep(3_600_000);
         RuntimeHelpers.RunClassConstructor(typeof(LateStartup).TypeHandle);
         Volatile.Write(ref _hasStartedLate, true);
+    }
+
+    // -----------------------------------------------------------------
+    // Loops that take too many steps
+    // -----------------------------------------------------------------
+
+    public static void SpinsForDays() => SpinWait.SpinUntil(() => false, 1_000_000 * Second);
+
+    public static void WorksForDays()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.Elapsed < 1_000_000 * Second)
+        {
+        }
+    }
+
+    private static bool _isDone;
+
+    public static void WaitsForDays()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (!Volatile.Read(ref _isDone) && stopwatch.Elapsed < 1_000_000 * Second)
+        {
+            Thread.Yield();
+        }
+        Volatile.Write(ref _isDone, true);
+    }
+
+    /// <summary>A bug: another thread can look at the clock between the two steps.</summary>
+    public static void LooksAtTheClockTooLate()
+    {
+        var isDone = false;
+        var other = Task.Run(() => Volatile.Read(ref isDone) ? DateTime.UtcNow : DateTime.MaxValue);
+        Volatile.Write(ref isDone, true);
+        var end = DateTime.UtcNow;
+        Expect(other.Result > end, "It was already done.");
+    }
+
+    /// <summary>A bug: the first loop ends after some time, but the second one never does.</summary>
+    public static void WaitsForever()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (!Volatile.Read(ref _isDone) && stopwatch.Elapsed < Second / 100)
+        {
+        }
+        while (!Volatile.Read(ref _isDone))
+        {
+        }
     }
 
     // -----------------------------------------------------------------

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using static Fray.TargetCode.Check;
 
 namespace Fray.TargetCode;
@@ -179,6 +180,87 @@ public static class SpinWaitTargets
         wait(() => Volatile.Read(ref isDone));
         Expect(number == 200, "It was not done.");
         other.Join();
+    }
+
+    // -----------------------------------------------------------------
+    // Giving up
+    // -----------------------------------------------------------------
+
+    /// <summary>An interrupt only ends it when .NET sleeps. In the first rounds, and in some of those after that, it does not.</summary>
+    public static void InterruptsEndIt()
+    {
+        Expect(IsInterrupted(() => SpinWait.SpinUntil(() => false)), "It goes on.");
+        Expect(IsInterrupted(() => SpinWait.SpinUntil(() => false, 10_000)), "It goes on until the timeout has elapsed.");
+        Expect(!IsInterrupted(() => SpinWait.SpinUntil(() => true)), "It did not have to wait.");
+        Expect(!IsInterrupted(() => SpinWait.SpinUntil(() => false, 0)), "It did not want to wait.");
+        if (Environment.ProcessorCount == 1)
+        {
+            // .NET sleeps earlier there.
+            return;
+        }
+        foreach (var (roundsBefore, rounds, sleepThreshold, isInterrupted) in new[]
+                 {
+                     (0, 18, 20, false), (0, 19, 20, true), (19, 1, 20, false), (20, 1, 20, true),
+                     (0, 18, -1, false), (0, 19, -1, true), (19, 9, -1, false), (19, 10, -1, true),
+                     (0, 10, 0, false), (0, 11, 0, true), (0, 10, 5, false), (0, 11, 5, true),
+                     (0, 15, 15, false), (0, 16, 15, true),
+                 })
+        {
+            var spinner = new SpinWait();
+            void Spin(int times)
+            {
+                for (var i = 0; i < times; i++)
+                {
+                    spinner.SpinOnce(sleepThreshold);
+                }
+            }
+
+            Spin(roundsBefore);
+            Expect(IsInterrupted(() => Spin(rounds)) == isInterrupted,
+                $"{rounds} rounds after {roundsBefore} with a threshold of {sleepThreshold}: wrong.");
+        }
+    }
+
+    private static bool IsInterrupted(Action wait)
+    {
+        Thread.CurrentThread.Interrupt();
+        try
+        {
+            wait();
+        }
+        catch (ThreadInterruptedException)
+        {
+            return true;
+        }
+        // It ends the next one instead.
+        Throws<ThreadInterruptedException>(() => Thread.Sleep(0));
+        return false;
+    }
+
+    public static void AnotherThreadInterruptsIt()
+    {
+        var waiting = new Thread(() => Throws<ThreadInterruptedException>(() => SpinWait.SpinUntil(() => false)));
+        waiting.Start();
+        waiting.Interrupt();
+        waiting.Join();
+    }
+
+    private sealed class SlowKey
+    {
+        public override int GetHashCode() => 1;
+
+        public override bool Equals(object? obj)
+        {
+            Expect(!SpinWait.SpinUntil(() => false, 20), "It was false.");
+            return ReferenceEquals(this, obj);
+        }
+    }
+
+    /// <summary>The dictionary holds a lock in the meantime, so no other thread can go on. The time passes nevertheless.</summary>
+    public static void GivesUpUnderALockOfNet()
+    {
+        var numbers = new ConcurrentDictionary<SlowKey, int>();
+        Expect(numbers.TryAdd(new SlowKey(), 1) && numbers.TryAdd(new SlowKey(), 2), "They are the same.");
     }
 
     // -----------------------------------------------------------------

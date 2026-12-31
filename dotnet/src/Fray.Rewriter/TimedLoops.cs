@@ -15,6 +15,7 @@ namespace Fray.Rewriter;
 internal sealed class TimedLoops
 {
     private readonly ModuleDefinition _module;
+    private readonly ChangingFields _changingFields;
     private readonly Dictionary<MethodDefinition, List<TimedLook>> _looks = new();
 
     /// <summary>
@@ -33,6 +34,7 @@ internal sealed class TimedLoops
     public TimedLoops(ModuleDefinition module)
     {
         _module = module;
+        _changingFields = new ChangingFields(module);
         foreach (var method in module.GetTypes().SelectMany(type => type.Methods).Where(CanContainTimedLoop))
         {
             if (Find(method) is { Count: > 0 } looks)
@@ -94,6 +96,12 @@ internal sealed class TimedLoops
         var name = $"<>fray__round{stateMachine.Fields.Count}";
         var field = new FieldDefinition(name, FieldAttributes.Public, _module.TypeSystem.Int32);
         stateMachine.Fields.Add(field);
+        foreach (var method in stateMachine.DeclaringType.Methods.Where(method => method.HasCode() &&
+            method.Body.Variables.Any(variable => variable.VariableType.GetElementType() == stateMachine)))
+        {
+            // The method that starts the other one may have [SkipLocalsInit]. It sets all other fields.
+            method.Body.InitLocals = true;
+        }
         if (!stateMachine.HasGenericParameters)
         {
             return field;
@@ -199,7 +207,7 @@ internal sealed class TimedLoops
             return null;
         }
         method.Body.SimplifyMacros();
-        return new ClockFlow(method.Body, ResultOf);
+        return new ClockFlow(method.Body, ResultOf, _changingFields);
     }
 
     // -----------------------------------------------------------------
@@ -229,13 +237,21 @@ internal sealed class TimedLoops
                 continue;
             }
             // Two clocks can end the same loop.
-            var timeDecisions = flow.Looks.Where(look => look.Call == call || look.Result.IsCertain)
+            var timeDecisions = flow.Looks
+                .Where(look => look.Call == call || look.Result.IsCertain && loop.Code.Contains(look.Call))
                 .SelectMany(look => flow.DecisionsOf(look.Call)).Where(decision => !decision.DependsOnMore).ToList();
-            var endsOtherwise = lateExits.TrueForAll(exit => exit.IsFailure) ||
+            var endsOtherwise = lateExits.TrueForAll(exit => exit.IsFailure) || loop.Code.Any(EndsIfCanceled) ||
                 exits.Exists(exit => !exit.IsFailure && !timeDecisions.Exists(decision => IsLate(exit, decision)));
             var ends = exits.Select(exit => exit.To).Concat(flow.Control.HandlersOf(loop)).Distinct().ToList();
             found.Add(new TimedLook(call, IsClock((MethodReference)call.Operand), endsOtherwise, ends));
         }
         return found;
     }
+
+    /// <summary>Other exceptions are failures. But this one is just another way to tell a loop to end.</summary>
+    private static bool EndsIfCanceled(Instruction instruction) => instruction.Operand is MethodReference
+    {
+        Name: nameof(CancellationToken.ThrowIfCancellationRequested),
+        DeclaringType.FullName: "System.Threading.CancellationToken",
+    };
 }

@@ -40,6 +40,7 @@ public class PunctualityTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("AsksAnotherThreadForMuch")]
     [InlineData("AsksAnotherThreadInALoop")]
     [InlineData("AsksAThreadThatNeverWaits")]
+    [InlineData("AsksAnotherThreadAfterASignalOfATimer")]
     [InlineData("AsksWithATimeout")]
     [InlineData("DoesMuchWithTheAnswer")]
     [InlineData("LetsAThreadAskAnotherOne")]

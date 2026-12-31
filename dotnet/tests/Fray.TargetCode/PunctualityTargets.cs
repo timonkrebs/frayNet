@@ -195,6 +195,30 @@ public static class PunctualityTargets
         });
     }
 
+    /// <summary>A timer tells it to ask.</summary>
+    public static int AsksAnotherThreadAfterASignalOfATimer(TimeSpan duration)
+    {
+        var signal = new SemaphoreSlim(0);
+        var questions = new ConcurrentQueue<TaskCompletionSource>();
+        return Count(duration, Freely, WithATimer(() => signal.Release(), async (act, _, isOver) =>
+        {
+            while (!isOver.WaitOne(0))
+            {
+                await signal.WaitAsync();
+                var question = new TaskCompletionSource();
+                questions.Enqueue(question);
+                await question.Task;
+                act();
+            }
+        }), steps: 140, work: () =>
+        {
+            if (questions.TryDequeue(out var question))
+            {
+                question.SetResult();
+            }
+        });
+    }
+
     /// <summary>It would not wait for the answer forever, and already has done something else before.</summary>
     public static int AsksWithATimeout(TimeSpan duration)
     {

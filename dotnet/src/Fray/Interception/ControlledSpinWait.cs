@@ -38,8 +38,7 @@ public static class ControlledSpinWait
     {
         if (sleep1Threshold >= Timeout.Infinite && FrayRuntime.ControlledContext() is { } runContext)
         {
-            // Without the sleep, .NET does not get any faster.
-            SpinOnce(runContext, ref spinner, sleep1Threshold == Timeout.Infinite ? DefaultSleepThreshold : sleep1Threshold);
+            SpinOnce(runContext, ref spinner, sleep1Threshold);
         }
         else
         {
@@ -50,10 +49,12 @@ public static class ControlledSpinWait
     private static void SpinOnce(RunContext runContext, ref SpinWait spinner, int sleepThreshold)
     {
         ref var count = ref CountOf(ref spinner);
-        var sleeps = count >= Math.Max(sleepThreshold, YieldThreshold);
-        // It is too fast for a millisecond at first. Lock-free code does not get any further than that.
-        runContext.Yield(sleeps ? 1 : 0);
-        CheckInterrupt(count, sleeps);
+        var neverSleeps = sleepThreshold == Timeout.Infinite;
+        var isSlow = count >= Math.Max(neverSleeps ? DefaultSleepThreshold : sleepThreshold, YieldThreshold);
+        // It is too fast for a millisecond at first. Lock-free code does not get any further than that. Without the sleep,
+        // .NET does not get any faster.
+        runContext.Yield(isSlow ? 1 : 0);
+        CheckInterrupt(count, sleeps: isSlow && !neverSleeps);
         count = count == int.MaxValue ? YieldThreshold : count + 1;
     }
 

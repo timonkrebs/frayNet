@@ -48,6 +48,10 @@ public static class TimedLoopTargets
     private static int _number;
     private static double _tokens;
     private static DateTime _latest;
+    private static DateTime _deadline;
+    private static DateTime _latestProgress = DateTime.UtcNow;
+    private static long _latestTicks = Environment.TickCount64;
+    private static Stopwatch _idle = Stopwatch.StartNew();
 
     private static void Work() => _number++;
 
@@ -58,6 +62,21 @@ public static class TimedLoopTargets
 
     /// <summary>For the loops that something else can also end.</summary>
     public static void Stop() => _isDone = true;
+
+    /// <summary>For the loops that wait until others have done nothing for some time.</summary>
+    public static void ReportProgress()
+    {
+        _latestProgress = DateTime.UtcNow;
+        Interlocked.Exchange(ref _latestTicks, Environment.TickCount64);
+        _idle.Restart();
+    }
+
+    private static DateTime LatestProgress => _latestProgress;
+
+    /// <summary>This is the only place where it changes.</summary>
+    public static void Begin() => _deadline = DateTime.UtcNow + Duration;
+
+    private static void Poll(ref bool isDone) => isDone |= _isDone;
 
     // -----------------------------------------------------------------
     // Every clock, and what one can calculate with it
@@ -399,7 +418,8 @@ public static class TimedLoopTargets
         }
     }
 
-    [EndsWith(Time, Time)]
+    /// <summary>One of them may be no clock at all.</summary>
+    [EndsWith(TimeOrMore, TimeOrMore)]
     public static void OneOfTwoClocks(IOwnClock one, IOwnClock other)
     {
         while ((_isDone ? one.UtcNow : other.UtcNow) < End)
@@ -648,6 +668,38 @@ public static class TimedLoopTargets
         }
     }
 
+    /// <summary>In an optimized build, both go back to the condition of the inner loop.</summary>
+    [EndsWith(Time)]
+    public static void BeginsWithAnotherLoop()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.Elapsed < Duration)
+        {
+            while (TryWork())
+            {
+                Work();
+            }
+            Work();
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void BeginsWithTwoLoops()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.Elapsed < Duration)
+        {
+            while (TryWork())
+            {
+                while (TryWork())
+                {
+                    Work();
+                }
+            }
+            Work();
+        }
+    }
+
     [EndsWith(Time)]
     public static void AnotherLoopAround()
     {
@@ -704,6 +756,47 @@ public static class TimedLoopTargets
             {
                 break;
             }
+        }
+    }
+
+    /// <summary>The other one starts again and again, but this has nothing to do with the end.</summary>
+    [EndsWith(Time)]
+    public static void AnotherStopwatchThatStartsAgain()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        var another = Stopwatch.StartNew();
+        while (stopwatch.Elapsed < Duration)
+        {
+            if (another.ElapsedMilliseconds > 10)
+            {
+                Work();
+                another.Restart();
+            }
+        }
+    }
+
+    [EndsWith(Time)]
+    public static void FieldThatIsSetOnce()
+    {
+        while (DateTime.UtcNow < _deadline)
+        {
+            Work();
+        }
+    }
+
+    /// <summary>It is the same time in every round.</summary>
+    [EndsWith(Time)]
+    public static void LimitThatIsCalculatedAgain()
+    {
+        var start = DateTime.UtcNow;
+        while (true)
+        {
+            var end = start + Duration;
+            if (DateTime.UtcNow > end)
+            {
+                break;
+            }
+            Work();
         }
     }
 
@@ -844,6 +937,31 @@ public static class TimedLoopTargets
                 isOver = true;
             }
         }
+    }
+
+    [EndsWith(Time)]
+    public static async Task AsyncWithAnotherAwait()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.Elapsed < Duration)
+        {
+            Work();
+        }
+        await Task.Yield();
+    }
+
+    [EndsWith(Time)]
+    public static async Task AsyncWithSeveralAwaits()
+    {
+        await Task.Yield();
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.Elapsed < Duration)
+        {
+            await Task.Delay(1);
+            Work();
+            await Task.Yield();
+        }
+        await Task.Yield();
     }
 
     [EndsWith(Time)]
@@ -1119,19 +1237,318 @@ public static class TimedLoopTargets
         }
     }
 
-    [EndsWith(TimeOrMore)]
-    public static void LastRound()
+    [EndsWith(TimeOrMore, TimeOrMore)]
+    public static void OneAfterTheOther()
     {
         var stopwatch = Stopwatch.StartNew();
-        for (var i = 0; i < 1_000; i++)
+        while (!_isDone && stopwatch.Elapsed < Duration)
+        {
+            Thread.Yield();
+        }
+        while (_number < 10 && stopwatch.Elapsed < Duration)
+        {
+            Thread.Yield();
+        }
+    }
+
+    [EndsWith(Time, TimeOrMore)]
+    public static void AfterATimedLoop()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.Elapsed < Duration)
         {
             Work();
-            if (stopwatch.Elapsed > Duration)
+        }
+        stopwatch.Restart();
+        while (!_isDone && stopwatch.Elapsed < Duration)
+        {
+            Thread.Yield();
+        }
+    }
+
+    [EndsWith(Time, TimeOrMore)]
+    public static void FlagAfterATimedLoop()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.Elapsed < Duration)
+        {
+            Work();
+        }
+        var isOver = false;
+        while (!isOver)
+        {
+            if (_isDone)
             {
-                i = 1_000;
+                isOver = true;
+            }
+            else if (DateTime.UtcNow > End)
+            {
+                isOver = true;
             }
         }
     }
+
+    [EndsWith(TimeOrMore)]
+    public static void AfterACheck()
+    {
+        if (DateTime.UtcNow < End)
+        {
+            return;
+        }
+        var stopwatch = Stopwatch.StartNew();
+        while (!_isDone && stopwatch.Elapsed < Duration)
+        {
+            Thread.Yield();
+        }
+    }
+
+    [EndsWith(TimeOrMore)]
+    public static void UntilSomethingIsNewer()
+    {
+        var start = DateTime.UtcNow;
+        var end = start + Duration;
+        while (DateTime.UtcNow < end && _latestProgress <= start)
+        {
+            Thread.Yield();
+        }
+    }
+
+    [EndsWith(TimeOrMore)]
+    public static void FlagWithTwoLimits()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        var isOver = false;
+        while (!isOver)
+        {
+            var elapsed = stopwatch.Elapsed;
+            if (elapsed > Duration)
+            {
+                isOver = true;
+            }
+            else if (elapsed > Duration / 2 && _isDone)
+            {
+                isOver = true;
+            }
+        }
+    }
+
+    [EndsWith(TimeOrMore)]
+    public static void FlagByReference()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        var isOver = false;
+        while (!isOver)
+        {
+            if (stopwatch.Elapsed > Duration)
+            {
+                isOver = true;
+            }
+            else
+            {
+                Poll(ref isOver);
+            }
+        }
+    }
+
+    [EndsWith(TimeOrMore)]
+    public static void FlagInAFinallyBlock()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        var isOver = false;
+        while (!isOver)
+        {
+            if (stopwatch.Elapsed > Duration)
+            {
+                isOver = true;
+            }
+            try
+            {
+                Work();
+            }
+            finally
+            {
+                if (_isDone)
+                {
+                    isOver = true;
+                }
+            }
+        }
+    }
+
+    [EndsWith(TimeOrMore)]
+    public static void WithinAFinallyBlock()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        try
+        {
+            Work();
+        }
+        finally
+        {
+            while (!_isDone && stopwatch.Elapsed < Duration)
+            {
+                Thread.Yield();
+            }
+        }
+    }
+
+    [EndsWith(TimeOrMore)]
+    public static void UntilCanceled(CancellationToken token)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.Elapsed < Duration)
+        {
+            token.ThrowIfCancellationRequested();
+            Work();
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // Loops that something else can prolong
+    // -----------------------------------------------------------------
+
+    [EndsWith(TimeOrMore)]
+    public static void StopwatchThatStartsAgain()
+    {
+        var idle = Stopwatch.StartNew();
+        while (idle.Elapsed < Duration)
+        {
+            if (TryWork())
+            {
+                idle.Restart();
+            }
+        }
+    }
+
+    [EndsWith(TimeOrMore)]
+    public static void NewStopwatch()
+    {
+        var idle = Stopwatch.StartNew();
+        while (idle.Elapsed < Duration)
+        {
+            if (TryWork())
+            {
+                idle = Stopwatch.StartNew();
+            }
+        }
+    }
+
+    [EndsWith(TimeOrMore)]
+    public static void SinceTheLatestTime()
+    {
+        var latest = DateTime.UtcNow;
+        while (DateTime.UtcNow - latest < Duration)
+        {
+            if (TryWork())
+            {
+                latest = DateTime.UtcNow;
+            }
+        }
+    }
+
+    [EndsWith(TimeOrMore)]
+    public static void LaterDeadline()
+    {
+        var end = DateTime.UtcNow + Duration;
+        while (DateTime.UtcNow < end)
+        {
+            if (TryWork())
+            {
+                end += Duration;
+            }
+        }
+    }
+
+    [EndsWith(TimeOrMore)]
+    public static void FieldThatOthersChange()
+    {
+        while (DateTime.UtcNow - _latestProgress < Duration)
+        {
+            Thread.Yield();
+        }
+    }
+
+    [EndsWith(TimeOrMore)]
+    public static void PropertyThatOthersChange()
+    {
+        while (DateTime.UtcNow - LatestProgress < Duration)
+        {
+            Thread.Yield();
+        }
+    }
+
+    [EndsWith(TimeOrMore)]
+    public static void CopyOfAFieldThatOthersChange()
+    {
+        while (true)
+        {
+            var latest = _latestProgress;
+            if (DateTime.UtcNow - latest > Duration)
+            {
+                return;
+            }
+        }
+    }
+
+    [EndsWith(TimeOrMore)]
+    public static void NumberThatOthersChange()
+    {
+        while (Environment.TickCount64 - Interlocked.Read(ref _latestTicks) < 1_000)
+        {
+            Thread.Yield();
+        }
+    }
+
+    [EndsWith(TimeOrMore)]
+    public static void StopwatchThatOthersStart()
+    {
+        while (_idle.Elapsed < Duration)
+        {
+            Thread.Yield();
+        }
+    }
+
+    [EndsWith(TimeOrMore)]
+    public static void OwnMethodWithAFieldThatOthersChange()
+    {
+        static bool IsIdle() => DateTime.UtcNow - _latestProgress > Duration;
+        while (!IsIdle())
+        {
+            Thread.Yield();
+        }
+    }
+
+    [EndsWith(TimeOrMore)]
+    public static async Task AsyncSinceTheLatestTime()
+    {
+        var latest = DateTime.UtcNow;
+        while (DateTime.UtcNow - latest < Duration)
+        {
+            await Task.Delay(1);
+            if (TryWork())
+            {
+                latest = DateTime.UtcNow;
+            }
+        }
+    }
+
+    [EndsWith(TimeOrMore)]
+    public static async Task AsyncStopwatchThatStartsAgain()
+    {
+        var idle = Stopwatch.StartNew();
+        while (idle.Elapsed < Duration)
+        {
+            await Task.Delay(1);
+            if (TryWork())
+            {
+                idle.Restart();
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // More loops that something else can also end
+    // -----------------------------------------------------------------
 
     [EndsWith(TimeOrMore)]
     public static bool UntilDoneOrTooLate()
@@ -1259,6 +1676,48 @@ public static class TimedLoopTargets
         return true;
     }
 
+    /// <summary>The way out of the loop leads to the last one, which has nothing to do with that.</summary>
+    [EndsWith(TimeOrMore)]
+    public static async Task AsyncUntilDoneWithAnotherAwait()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (!_isDone && stopwatch.Elapsed < Duration)
+        {
+            await Task.Yield();
+        }
+        await Task.Yield();
+    }
+
+    [EndsWith(TimeOrMore)]
+    public static async Task<bool> AsyncReturnWithAnAwait()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.Elapsed < Duration)
+        {
+            if (_isDone)
+            {
+                await Task.Yield();
+                return true;
+            }
+            await Task.Yield();
+        }
+        return false;
+    }
+
+    [EndsWith(TimeOrMore, TimeOrMore)]
+    public static async Task AsyncOneAfterTheOther()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (!_isDone && stopwatch.Elapsed < Duration)
+        {
+            await Task.Yield();
+        }
+        while (_number < 10 && stopwatch.Elapsed < Duration)
+        {
+            await Task.Yield();
+        }
+    }
+
     [EndsWith(TimeOrMore)]
     public static async Task AsyncUntilCanceled(CancellationToken token)
     {
@@ -1289,6 +1748,16 @@ public static class TimedLoopTargets
     {
         static bool IsOverOrDone() => _isDone || DateTime.UtcNow > End;
         while (!IsOverOrDone())
+        {
+            Work();
+        }
+    }
+
+    /// <summary>It goes on until nothing has happened for some time.</summary>
+    [EndsWith(TimeOrMore)]
+    public static void OwnMethodThatWaits()
+    {
+        while (UntilDoneOrTooLate())
         {
             Work();
         }
@@ -1503,6 +1972,42 @@ public static class TimedLoopTargets
         while (TryTake())
         {
             Work();
+        }
+    }
+
+    /// <summary>Time is not enough, whatever it is that has to come after that.</summary>
+    [EndsWith]
+    public static void AtLeastForSomeTime()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.Elapsed < Duration || _number > 1)
+        {
+            Work();
+        }
+    }
+
+    [EndsWith]
+    public static void AtLeastForSomeTimeAndUntilDone()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.Elapsed < Duration || !_isDone)
+        {
+            Work();
+        }
+    }
+
+    /// <summary>The rewriter does not look that closely at numbers.</summary>
+    [EndsWith]
+    public static void LastRound()
+    {
+        var stopwatch = Stopwatch.StartNew();
+        for (var i = 0; i < 1_000; i++)
+        {
+            Work();
+            if (stopwatch.Elapsed > Duration)
+            {
+                i = 1_000;
+            }
         }
     }
 

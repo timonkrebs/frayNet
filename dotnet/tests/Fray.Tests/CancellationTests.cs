@@ -32,6 +32,7 @@ public class CancellationTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("LinkedSources")]
     [InlineData("SourcesCancelThemselves")]
     [InlineData("SourcesKeepGoing")]
+    [InlineData("DisposedSourcesHaveNoTimer")]
     [InlineData("AResetSourceIsNotCanceled")]
     [InlineData("CallbacksRunElsewhere")]
     [InlineData("RejectsWhatDotNetRejects")]

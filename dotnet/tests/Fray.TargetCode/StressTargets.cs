@@ -91,6 +91,33 @@ public static class StressTargets
         });
     }
 
+    /// <summary>One of them has waited with a timeout before, but now it does not give up anymore.</summary>
+    public static int UntilASleepIsOverNextToALoopAfterAWait(TimeSpan duration)
+    {
+        var isReady = false;
+        var isOver = false;
+        var other = Task.Run(() =>
+        {
+            var stopwatch = Stopwatch.StartNew();
+            while (!Volatile.Read(ref isReady) && stopwatch.Elapsed < TimeSpan.FromMinutes(1))
+            {
+            }
+            var rounds = 0;
+            for (; !Volatile.Read(ref isOver); rounds++)
+            {
+                Thread.Yield();
+            }
+            return rounds;
+        });
+        return Stress(() => Volatile.Read(ref isOver), () =>
+        {
+            Thread.Sleep(duration / 10);
+            Volatile.Write(ref isReady, true);
+            Thread.Sleep(duration);
+            Volatile.Write(ref isOver, true);
+        }) + other.Result;
+    }
+
     /// <summary>
     /// One of them only takes what the others give it, and would give up earlier if they did not give it anything.
     /// </summary>
@@ -294,6 +321,20 @@ public static class StressTargets
         });
     }
 
+    /// <summary>Another thread is ready to tell it. Returns how often it has looked until that one has got its turn.</summary>
+    public static int UntilItIsTheTurnOfAnotherThread()
+    {
+        var isOver = false;
+        var other = Task.Run(() => Volatile.Write(ref isOver, true));
+        var rounds = 0;
+        while (!Volatile.Read(ref isOver))
+        {
+            rounds++;
+        }
+        other.Wait();
+        return rounds;
+    }
+
     // -----------------------------------------------------------------
     // Something would happen earlier if they did not put it off again and again
     // -----------------------------------------------------------------
@@ -415,6 +456,28 @@ public static class StressTargets
     {
         var stopwatch = Stopwatch.StartNew();
         return Stress(() => stopwatch.Elapsed >= duration, () => { });
+    }
+
+    private static class Setup
+    {
+        private static int _steps;
+
+        static Setup()
+        {
+            for (var i = 0; i < 200; i++)
+            {
+                Interlocked.Increment(ref _steps);
+            }
+        }
+
+        public static int Steps => _steps;
+    }
+
+    /// <summary>Only the first execution of the process has to do this as well.</summary>
+    public static int UntilASleepIsOverAfterASetup(TimeSpan duration)
+    {
+        Expect(Setup.Steps == 200, "The setup is not complete.");
+        return UntilASleepIsOver(duration);
     }
 
     private static int Stress(Func<bool> isOver, Action wait, Action? prepare = null)

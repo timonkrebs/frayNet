@@ -33,9 +33,15 @@ public class StressTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("UntilManySleepsAreOver")]
     [InlineData("UntilASleepIsOverAfterAWait")]
     [InlineData("UntilASleepIsOverAfterAWaitInALoop")]
+    [InlineData("UntilASleepIsOverNextToALoopAfterAWait", 60_000)]
     [InlineData("UntilASleepIsOverNextToAConsumer")]
     [InlineData("UntilASleepIsOverNextToASlowConsumer")]
     [InlineData("UntilASleepIsOverNextToAWaitInVain")]
+    [InlineData("UntilASleepIsOverNextToAnIdleTimer", 60_000)]
+    [InlineData("UntilASleepIsOverNextToATimerThatIsRestarted", 60_000)]
+    [InlineData("UntilASleepIsOverNextToADebouncedTask", 60_000)]
+    [InlineData("UntilASleepIsOverNextToAWatchdog", 60_000)]
+    [InlineData("UntilASleepIsOverNextToTimeouts", 60_000)]
     [InlineData("UntilASleepIsOverUnderALock")]
     [InlineData("UntilACancelableSleepIsOver")]
     [InlineData("UntilATimerTicks")]
@@ -190,6 +196,44 @@ public class StressTests : IClassFixture<RewrittenAssemblyFixture>
             var result = FrayTestRunner.Run(Target<Action>("IncrementsWithoutALock"),
                 new FrayConfiguration { Iterations = 50, Seed = 42, Scheduler = scheduler });
             Assert.Equal("An increment is missing.", result.BugFound?.Message);
+        }
+    }
+
+    /// <summary>It runs again in the same process, where the static constructor does not.</summary>
+    [Fact]
+    public void AReplayDoesNotNeedTheStaticConstructor()
+    {
+        var target = Target<Func<TimeSpan, int>>("UntilASleepIsOverAfterASetup");
+        AssertRepeatable(() => target(TimeSpan.FromHours(1)), SchedulerKind.Random);
+    }
+
+    /// <summary>The scheduler always prefers the thread that waits.</summary>
+    [Fact]
+    public void AReplayWithAnotherLimitWaitsForTheSameTurn() =>
+        AssertRepeatable(Target<Func<int>>("UntilItIsTheTurnOfAnotherThread"), SchedulerKind.Fifo, maxSteps: 20_000);
+
+    private static void AssertRepeatable(Func<int> target, SchedulerKind scheduler, int maxSteps = 100_000)
+    {
+        void Test() => throw new InvalidOperationException($"They have done {target()}.");
+        var directory = Directory.CreateTempSubdirectory("fray-stress-");
+        try
+        {
+            var failure = FrayTestRunner.Run(Test, new FrayConfiguration
+            {
+                Iterations = 1,
+                Seed = 42,
+                Scheduler = scheduler,
+                ReportDirectory = directory.FullName,
+            });
+            var configuration = FrayConfiguration.Replay(failure.ReportPath!);
+            configuration.MaxScheduledSteps = maxSteps;
+            var replay = FrayTestRunner.Run(Test, configuration);
+            Assert.Null(replay.ReplayDivergence);
+            Assert.Equal(failure.BugFound!.Message, replay.BugFound?.Message);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
         }
     }
 

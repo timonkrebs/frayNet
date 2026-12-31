@@ -89,6 +89,7 @@ public class TimeTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("ALibraryHasTheSameTime")]
     [InlineData("ALibraryLooksAtTheClockUnderItsLock")]
     [InlineData("ALibraryCreatesObjectsUnderItsLock")]
+    [InlineData("ALibraryCallsTheTestUnderItsLock")]
     [InlineData("ALibraryChangesItsTimers")]
     [InlineData("TimersKnowWhenTheyHaveElapsed")]
 #if NET9_0_OR_GREATER
@@ -117,6 +118,7 @@ public class TimeTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("WorksUntilAMethodSaysThatItIsOver")]
     [InlineData("WaitsForShortMoments")]
     [InlineData("DoesNotGiveUpTooEarly")]
+    [InlineData("ALibraryCallsCodeThatWaits")]
     [InlineData("GivesUpInTheEnd")]
     public void LoopsEndAfterSomeTime(string method)
     {
@@ -160,6 +162,44 @@ public class TimeTests : IClassFixture<RewrittenAssemblyFixture>
         }
     }
 
+    /// <summary>They would end some time, so that this is no bug.</summary>
+    [Theory]
+    [InlineData("SpinsForDays")]
+    [InlineData("WorksForDays")]
+    [InlineData("WaitsForDays")]
+    public void LongLoopsAreNoLivelocks(string method)
+    {
+        var result = FrayTestRunner.Run(Target<Action>(method),
+            new FrayConfiguration { Iterations = 1, MaxScheduledSteps = 2_000, ReportLivelocks = true });
+        Assert.Null(result.ErrorReport);
+        Assert.Equal(1, result.AbortedIterations);
+    }
+
+    [Fact]
+    public void FindsLivelocksAfterATimedLoop()
+    {
+        var result = FrayTestRunner.Run(Target<Action>("WaitsForever"),
+            new FrayConfiguration { Iterations = 1, MaxScheduledSteps = 2_000, ReportLivelocks = true });
+        Assert.IsType<LivenessException>(result.BugFound);
+    }
+
+    /// <summary>A loop looks at them a lot more often than there are steps.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void LoopsEndWithRealClocks(bool sleepsForReal)
+    {
+        var result = FrayTestRunner.Run(Target<Action>("WaitsForShortMoments"), new FrayConfiguration
+        {
+            Iterations = 2,
+            MaxScheduledSteps = 100,
+            ReportLivelocks = true,
+            RealClocks = !sleepsForReal,
+            IgnoreTimedBlock = !sleepsForReal,
+        });
+        AssertPasses(result, SchedulerKind.Random);
+    }
+
     [Fact]
     public void LoopsBeginAnew() =>
         AssertPasses(Explore(Target<Action>("LoopsBeginAnew"), SchedulerKind.Random, iterations: 5), SchedulerKind.Random);
@@ -167,11 +207,14 @@ public class TimeTests : IClassFixture<RewrittenAssemblyFixture>
     [Theory]
     [InlineData("UsesTheTimeAsAUniqueNumber", "Both have the same number.")]
     [InlineData("LogsWithoutOrder", "The second entry is older.")]
+    [InlineData("LooksAtTheClockTooLate", "It was already done.")]
     public void FindsRaces(string method, string message)
     {
+        var target = Target<Action>(method);
         foreach (var scheduler in new[] { SchedulerKind.Random, SchedulerKind.Pct, SchedulerKind.Pos })
         {
-            Assert.Contains(message, Explore(Target<Action>(method), scheduler, iterations: 1_000).BugFound?.Message);
+            // It does not matter that this assembly is not rewritten.
+            Assert.Contains(message, Explore(() => target(), scheduler, iterations: 1_000).BugFound?.Message);
         }
     }
 
