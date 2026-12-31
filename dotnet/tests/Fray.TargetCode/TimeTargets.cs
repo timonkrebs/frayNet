@@ -269,6 +269,69 @@ public static class TimeTargets
         Expect(!cache.IsFull, "The cache has not forgotten anything.");
     }
 
+    /// <summary>The library looks at the clock while it holds a lock that Fray does not know.</summary>
+    public static void ALibraryLooksAtTheClockUnderItsLock()
+    {
+        var cache = new Cache(TimeProvider.System, Second);
+        void Use()
+        {
+            for (var i = 0; i < 10; i++)
+            {
+                cache.Fill();
+                Expect(cache.IsFull, "The cache has already forgotten everything.");
+            }
+        }
+
+        Run(Use, Use);
+    }
+
+    private sealed class Report
+    {
+        public DateTime Created { get; } = DateTime.UtcNow;
+    }
+
+    /// <summary>The library holds such a lock while it creates an object of the test.</summary>
+    public static void ALibraryCreatesObjectsUnderItsLock()
+    {
+        var start = DateTime.UtcNow;
+        var report = new Singleton<Report>(() => new Report());
+        void Read() => Expect(report.Value.Created >= start, "It is too old.");
+
+        Run(Read, Read);
+    }
+
+    public static void ALibraryWaitsInALoop() => ALibraryWaits(sleeps: false);
+
+    public static void ALibrarySleepsInALoop() => ALibraryWaits(sleeps: true);
+
+    private static void ALibraryWaits(bool sleeps)
+    {
+        var cache = new Cache(TimeProvider.System, Second / 2);
+        var stopwatch = Stopwatch.StartNew();
+        cache.Fill();
+        cache.WaitUntilItIsEmpty(sleeps);
+        Expect(stopwatch.Elapsed >= Second / 2, "It was too short.");
+    }
+
+    public static void ALibraryChangesItsTimers()
+    {
+        var soon = TimeSpan.FromMilliseconds(20);
+        using var isOver = new ManualResetEventSlim();
+        using var alarm = new Alarm(TimeProvider.System, isOver.Set);
+        alarm.Start(soon);
+        isOver.Wait();
+        isOver.Reset();
+
+        using var timeout = Alarm.StartTimeout(TimeProvider.System, Second);
+        using var stopped = Alarm.StartTimeout(TimeProvider.System, Second);
+        alarm.Start(Second);
+        alarm.Stop();
+        Alarm.StopTimeout(stopped);
+        timeout.Token.WaitHandle.WaitOne();
+        Thread.Sleep(Second);
+        Expect(!isOver.IsSet && !stopped.IsCancellationRequested, "It was not stopped.");
+    }
+
     public static void TimersKnowWhenTheyHaveElapsed()
     {
         var start = DateTime.Now;

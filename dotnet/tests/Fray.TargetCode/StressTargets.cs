@@ -143,6 +143,67 @@ public static class StressTargets
         }) + service.Result;
     }
 
+    /// <summary>
+    /// The others wake it all the time, but often take away what they have given it. It goes on waiting until the same
+    /// timeout has elapsed.
+    /// </summary>
+    public static int UntilASleepIsOverNextToASlowConsumer(TimeSpan duration)
+    {
+        var isOver = false;
+        using var permits = new SemaphoreSlim(0);
+        var consumer = Task.Run(() =>
+        {
+            var count = 0;
+            while (!Volatile.Read(ref isOver))
+            {
+                count += permits.Wait(duration / 10) ? 1 : 0;
+            }
+            return count;
+        });
+        return Stress(() =>
+        {
+            permits.Release();
+            permits.Wait(0);
+            return Volatile.Read(ref isOver);
+        }, () =>
+        {
+            Thread.Sleep(duration);
+            Volatile.Write(ref isOver, true);
+        }) + consumer.Result;
+    }
+
+    /// <summary>One of them does not give away its lock until then. Somebody else needs it earlier, but has to wait.</summary>
+    public static int UntilASleepIsOverUnderALock(TimeSpan duration)
+    {
+        var isOver = false;
+        var steps = 0;
+        var gate = new object();
+        var holder = Task.Run(() =>
+        {
+            lock (gate)
+            {
+                while (!Volatile.Read(ref isOver))
+                {
+                    Interlocked.Increment(ref steps);
+                }
+            }
+        });
+        var other = Task.Run(() =>
+        {
+            Thread.Sleep(duration / 2);
+            lock (gate)
+            {
+            }
+        });
+        var total = Stress(() => Volatile.Read(ref isOver), () =>
+        {
+            Thread.Sleep(duration);
+            Volatile.Write(ref isOver, true);
+        });
+        Task.WaitAll(holder, other);
+        return total + steps;
+    }
+
     /// <summary>The usual way to sleep if somebody can cancel that.</summary>
     public static int UntilACancelableSleepIsOver(TimeSpan duration)
     {
@@ -165,8 +226,8 @@ public static class StressTargets
     public static int UntilATimerHasTickedOften(TimeSpan duration)
     {
         var ticks = 0;
-        using var timer = new Timer(_ => Interlocked.Increment(ref ticks), null, 10, 10);
-        return Stress(() => Volatile.Read(ref ticks) >= duration.TotalMilliseconds / 10, () => { });
+        using var timer = new Timer(_ => Interlocked.Increment(ref ticks), null, 20, 20);
+        return Stress(() => Volatile.Read(ref ticks) >= duration.TotalMilliseconds / 20, () => { });
     }
 
     public static int UntilATimersTimerElapses(TimeSpan duration)
@@ -229,6 +290,100 @@ public static class StressTargets
             while (stopwatch.Elapsed < duration)
             {
             }
+            Volatile.Write(ref isOver, true);
+        });
+    }
+
+    // -----------------------------------------------------------------
+    // Something would happen earlier if they did not put it off again and again
+    // -----------------------------------------------------------------
+
+    /// <summary>A timer tells when nobody has done anything for some time.</summary>
+    public static int UntilASleepIsOverNextToAnIdleTimer(TimeSpan duration)
+    {
+        var ticks = 0;
+        using var idle = new Timer(_ => Interlocked.Increment(ref ticks));
+        return StressWithoutAPause(duration,
+            time => idle.Change(time, Timeout.InfiniteTimeSpan), () => Volatile.Read(ref ticks) > 0);
+    }
+
+    /// <summary>The same with another kind of timer.</summary>
+    public static int UntilASleepIsOverNextToATimerThatIsRestarted(TimeSpan duration)
+    {
+        var ticks = 0;
+        using var idle = new System.Timers.Timer { AutoReset = false };
+        idle.Elapsed += (_, _) => Interlocked.Increment(ref ticks);
+        return StressWithoutAPause(duration, time =>
+        {
+            idle.Stop();
+            idle.Interval = time.TotalMilliseconds;
+            idle.Start();
+        }, () => Volatile.Read(ref ticks) > 0);
+    }
+
+    /// <summary>Whatever they have done is stored as soon as they do not do anything for some time.</summary>
+    public static int UntilASleepIsOverNextToADebouncedTask(TimeSpan duration)
+    {
+        var gate = new object();
+        var isStored = false;
+        var latest = new CancellationTokenSource();
+
+        async Task StoreAfter(TimeSpan time, CancellationToken cancellationToken)
+        {
+            await Task.Delay(time, cancellationToken);
+            Volatile.Write(ref isStored, true);
+        }
+
+        return StressWithoutAPause(duration, time =>
+        {
+            lock (gate)
+            {
+                latest.Cancel();
+                latest = new CancellationTokenSource();
+                _ = StoreAfter(time, latest.Token);
+            }
+        }, () => Volatile.Read(ref isStored));
+    }
+
+    /// <summary>A token is canceled as soon as they do not do anything for some time.</summary>
+    public static int UntilASleepIsOverNextToAWatchdog(TimeSpan duration)
+    {
+        using var watchdog = new CancellationTokenSource();
+        return StressWithoutAPause(duration, watchdog.CancelAfter, () => watchdog.IsCancellationRequested);
+    }
+
+    /// <summary>Whatever each of them does must not take long.</summary>
+    public static int UntilASleepIsOverNextToTimeouts(TimeSpan duration)
+    {
+        using var timeout = new ThreadLocal<CancellationTokenSource>(() => new CancellationTokenSource());
+        return StressWithoutAPause(duration, time =>
+        {
+            timeout.Value!.Dispose();
+            timeout.Value = new CancellationTokenSource(time);
+        }, () => timeout.Value!.IsCancellationRequested);
+    }
+
+    /// <param name="duration">How long they work.</param>
+    /// <param name="putOff">
+    /// Lets something happen after the given time, but not anymore what would have happened because of the previous call.
+    /// </param>
+    /// <param name="hasHappened">In reality, they are a lot faster.</param>
+    private static int StressWithoutAPause(TimeSpan duration, Action<TimeSpan> putOff, Func<bool> hasHappened)
+    {
+        var isOver = false;
+        var step = 0;
+        return Stress(() =>
+        {
+            putOff(duration / 5);
+            for (var i = 0; i < 200; i++)
+            {
+                Volatile.Write(ref step, i);
+            }
+            Expect(!hasHappened(), "They were too slow.");
+            return Volatile.Read(ref isOver);
+        }, () =>
+        {
+            Thread.Sleep(duration);
             Volatile.Write(ref isOver, true);
         });
     }

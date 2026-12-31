@@ -1,3 +1,5 @@
+using Fray.Core.Randomness;
+
 namespace Fray.Core;
 
 /// <summary>Why somebody waits for a time to come, or why time itself waits.</summary>
@@ -9,8 +11,11 @@ internal enum WaitKind
     /// <summary>Somebody wants to wait until then.</summary>
     Pause,
 
-    /// <summary>Loops run until then.</summary>
-    EndOfLoops,
+    /// <summary>
+    /// Fray cannot tell which of both it is. Loops look at the token that is canceled then, for example, or the
+    /// timer was put off before.
+    /// </summary>
+    Unclear,
 
     /// <summary>Code still does something because time has passed before.</summary>
     Reaction,
@@ -18,18 +23,19 @@ internal enum WaitKind
 
 /// <summary>How many steps others can do until time passes, although they still work.</summary>
 /// <param name="Pause">For a thread that sleeps, or for a timer.</param>
-/// <param name="EndOfLoops">For a cancellation token or a clock that loops look at again and again.</param>
+/// <param name="Unclear">For anything that may be a pause or a timeout, and for clocks that are looked at again and again.</param>
 /// <param name="Timeout">
 /// For a timeout, but only if it keeps one of the others from coming to its end. They may still be working on
 /// what the timeout is for.
 /// </param>
 /// <param name="Reaction">For all together who do something because time has passed.</param>
-public sealed record StepLimits(int Pause, int EndOfLoops, int Timeout, int Reaction)
+/// <param name="Turn">For a thread that could run, but does not get its turn. After that, it does.</param>
+public sealed record StepLimits(int Pause, int Unclear, int Timeout, int Reaction, int Turn)
 {
     internal int For(WaitKind kind) => kind switch
     {
         WaitKind.Pause => Pause,
-        WaitKind.EndOfLoops => EndOfLoops,
+        WaitKind.Unclear => Unclear,
         WaitKind.Reaction => Reaction,
         _ => Timeout,
     };
@@ -44,7 +50,7 @@ public sealed record StepLimits(int Pause, int EndOfLoops, int Timeout, int Reac
         return kind switch
         {
             WaitKind.Pause => this with { Pause = limit },
-            WaitKind.EndOfLoops => this with { EndOfLoops = limit },
+            WaitKind.Unclear => this with { Unclear = limit },
             WaitKind.Reaction => this with { Reaction = limit },
             _ => this with { Timeout = limit },
         };
@@ -71,7 +77,7 @@ internal sealed class Patience
     {
         // An execution that has too many steps does not get to its end.
         var steps = config.MaxScheduledSteps >= 1 ? Math.Min(MaxSteps, config.MaxScheduledSteps / 2) : MaxSteps;
-        Steps = new StepLimits(steps, steps, steps + steps / 5, steps / 5);
+        Steps = new StepLimits(steps, steps, steps + steps / 5, steps / 5, steps / 5);
     }
 
     /// <summary>
@@ -84,7 +90,11 @@ internal sealed class Patience
     /// Time does not pass while threads work. But maybe they never stop until the time has come for
     /// another one to tell them to.
     /// </summary>
-    public StepLimits Steps { get; private set; }
+    private StepLimits Steps { get; set; }
+
+    /// <summary>What counts for the next execution. A replay waits for as long as the original.</summary>
+    public StepLimits LimitsFor(IRandomness randomness) =>
+        randomness is ControlledRandom recording ? recording.Limits ??= Steps : Steps;
 
     public void Renew() => Milliseconds = MaxMilliseconds;
 

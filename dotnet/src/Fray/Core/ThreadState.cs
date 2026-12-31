@@ -70,9 +70,14 @@ internal readonly record struct InterruptibleWait(long BlockedUntil, long Unsure
 /// </summary>
 /// <param name="Since">In which step time has passed.</param>
 /// <param name="StepsLeft">If this is 0, the code does something else.</param>
-internal readonly record struct Reaction(int Since, int StepsLeft)
+/// <param name="Cause">Why the code does it.</param>
+internal readonly record struct Reaction(int Since, int StepsLeft, ReactionCause Cause = ReactionCause.Time)
 {
     public bool IsOver => StepsLeft == 0;
+
+    /// <summary>What other code does that is woken by this.</summary>
+    public Reaction ForOthers =>
+        this with { Cause = Cause == ReactionCause.Timer ? ReactionCause.Time : ReactionCause.Request };
 
     /// <summary>What is left of it if the code makes a step.</summary>
     public Reaction AfterStep() => IsOver ? this : this with { StepsLeft = StepsLeft - 1 };
@@ -80,6 +85,21 @@ internal readonly record struct Reaction(int Since, int StepsLeft)
     /// <summary>What code does that has two reasons for it.</summary>
     public Reaction Or(Reaction other) =>
         other.IsOver || (!IsOver && (Since, StepsLeft).CompareTo((other.Since, other.StepsLeft)) >= 0) ? this : other;
+}
+
+internal enum ReactionCause
+{
+    /// <summary>
+    /// It has waited for that time, or for something that a timer does then. The same goes for a thread that is started
+    /// for it.
+    /// </summary>
+    Time,
+
+    /// <summary>It is something that a timer does. Whoever that wakes has waited for the time as well.</summary>
+    Timer,
+
+    /// <summary>Other code needs it.</summary>
+    Request,
 }
 
 /// <summary>
@@ -101,10 +121,19 @@ internal sealed class TimeLimit : IDisposable
         {
             return None;
         }
-        var limit = new TimeLimit(deadline) { _thread = thread, _outer = thread.Limit, Since = thread.RunContext.Step };
+        var limit = new TimeLimit(deadline)
+        {
+            _thread = thread,
+            _outer = thread.Limit,
+            Start = thread.RunContext.Now,
+            Since = thread.RunContext.Step,
+        };
         thread.Limit = limit;
         return limit;
     }
+
+    /// <summary>When the wait has begun, in milliseconds.</summary>
+    public long Start { get; private init; }
 
     /// <summary><see cref="BlockedOperation.NotTimed"/> if there is none.</summary>
     public long Deadline { get; }

@@ -41,6 +41,7 @@ internal sealed class Resumption
     private readonly Turns _turns = FrayRuntime.CurrentThreadContext!.Turns.Copy();
     private readonly Reaction _reaction = FrayRuntime.CurrentThreadContext!.Reaction;
     private readonly int _since;
+    private Reaction? _reactionAfterwards;
     private Task? _awaited;
 
     /// <param name="usesContext">Whether to go on where the current code runs, if that is a special place.</param>
@@ -146,10 +147,7 @@ internal sealed class Resumption
     public void WaitFor(object resource)
     {
         Resource = new ResourceInfo(ObjectIds.Of(resource), Type);
-        if (Type != ResourceType.Timer)
-        {
-            RunContext.OnWait(_reaction, resource);
-        }
+        RunContext.OnWait(_reaction);
         if (Awaiting == null)
         {
             RunContext.Suspend(this);
@@ -226,6 +224,8 @@ internal sealed class Resumption
             // Nothing that waits goes on anymore.
             return;
         }
+        // Another thread may run the code, but the current one is the reason for it.
+        _reactionAfterwards = CurrentReaction;
         var thread = FrayRuntime.CurrentThreadContext!;
         mayRunAtOnce &= MayRunAtOnce && thread.ResumptionDepth < MaxDepth &&
             RuntimeHelpers.TryEnsureSufficientExecutionStack() &&
@@ -255,7 +255,7 @@ internal sealed class Resumption
             var carrier = ControlledCarrier.UnsafeStart(RunContext, Run, "async-continuation");
             carrier.Polls = _polls;
             carrier.Turns = _turns;
-            carrier.Reaction = CurrentReaction;
+            carrier.Reaction = _reactionAfterwards.Value;
         }
     }
 
@@ -347,7 +347,7 @@ internal sealed class Resumption
         var wasTimerWork = thread.IsTimerWork;
         var reaction = thread.Reaction;
         thread.IsTimerWork = IsTimerWork;
-        thread.Reaction = CurrentReaction;
+        thread.Reaction = _reactionAfterwards ?? CurrentReaction;
         thread.ResumptionDepth++;
         try
         {

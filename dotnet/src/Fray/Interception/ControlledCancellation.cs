@@ -266,6 +266,15 @@ public static class ControlledCancellationTokenSource
         return wasReset;
     }
 
+    public static void Dispose(CancellationTokenSource source)
+    {
+        source.Dispose();
+        if (FrayRuntime.ControlledContext() is { } runContext)
+        {
+            StopTimer(runContext, source);
+        }
+    }
+
     // -----------------------------------------------------------------
     // Timers
     // -----------------------------------------------------------------
@@ -285,7 +294,7 @@ public static class ControlledCancellationTokenSource
             state.TimerHasElapsed = true;
             return !IsDisposed(source);
         }, () => CancelUnlessDisposed(source), "cancellation-timer",
-            () => state.LooksInVain >= LooksOfLoops ? WaitKind.EndOfLoops : WaitKind.Timeout);
+            () => state.LooksInVain >= LooksOfLoops ? WaitKind.Unclear : WaitKind.Timeout);
     }
 
     private static void StopTimer(RunContext runContext, CancellationTokenSource source)

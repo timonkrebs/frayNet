@@ -17,7 +17,8 @@ public class TimeTests : IClassFixture<RewrittenAssemblyFixture>
         _fixture.Assembly.GetType("Fray.TargetCode.TimeTargets")!.GetMethod(method)!.CreateDelegate<TDelegate>();
 
     private static FrayResult Explore(Action target, SchedulerKind scheduler = SchedulerKind.Random, int iterations = 100) =>
-        FrayTestRunner.Run(target, new FrayConfiguration { Iterations = iterations, Seed = 42, Scheduler = scheduler });
+        FrayTestRunner.Run(target,
+            new FrayConfiguration { Iterations = iterations, Seed = 42, Scheduler = scheduler, IterationTimeoutMs = 20_000 });
 
     private static void AssertPasses(FrayResult result, SchedulerKind scheduler)
     {
@@ -86,6 +87,9 @@ public class TimeTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("StopwatchesKnowTheirState")]
     [InlineData("TimeNeverGoesBackwards")]
     [InlineData("ALibraryHasTheSameTime")]
+    [InlineData("ALibraryLooksAtTheClockUnderItsLock")]
+    [InlineData("ALibraryCreatesObjectsUnderItsLock")]
+    [InlineData("ALibraryChangesItsTimers")]
     [InlineData("TimersKnowWhenTheyHaveElapsed")]
 #if NET9_0_OR_GREATER
     [InlineData("GuidsGrowWithTheTime")]
@@ -123,6 +127,21 @@ public class TimeTests : IClassFixture<RewrittenAssemblyFixture>
         }
 
         WithoutFray.RunWithTimeouts(target);
+    }
+
+    /// <summary>Fray cannot do anything about the time that this takes.</summary>
+    [Theory]
+    [InlineData("ALibraryWaitsInALoop")]
+    [InlineData("ALibrarySleepsInALoop")]
+    public void LoopsOfALibraryEnd(string method)
+    {
+        var target = Target<Action>(method);
+        foreach (var scheduler in new[] { SchedulerKind.Random, SchedulerKind.Pct })
+        {
+            AssertPasses(Explore(target, scheduler, iterations: 2), scheduler);
+        }
+
+        WithoutFray.Run(target);
     }
 
     [Theory]

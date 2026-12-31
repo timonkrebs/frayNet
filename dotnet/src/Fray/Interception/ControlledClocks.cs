@@ -10,6 +10,9 @@ internal static class ModelClock
     /// <summary>A scheduling point.</summary>
     public static Moment? Look() => FrayRuntime.ContextOfHarmlessCode()?.LookAtClock();
 
+    /// <summary>The same for code that was not rewritten.</summary>
+    public static Moment? LookForLibrary() => FrayRuntime.ContextOfHarmlessCode()?.LookAtClockForLibrary();
+
     /// <summary>The time without a scheduling point.</summary>
     public static Moment? Peek() => FrayRuntime.ContextOfCallback()?.PeekAtClock();
 }
@@ -111,7 +114,8 @@ public static class ControlledStopwatch
 
 /// <summary>
 /// Stands in for <see cref="TimeProvider.System"/> in a test that Fray controls. The test can hand
-/// it over to a library, which then has the same time as the test.
+/// it over to a library, which then has the same time as the test. Only code that was not rewritten
+/// calls these methods, see <see cref="ControlledTimeProvider"/>.
 /// </summary>
 internal sealed class ModelTimeProvider : TimeProvider
 {
@@ -121,14 +125,35 @@ internal sealed class ModelTimeProvider : TimeProvider
     {
     }
 
-    public override DateTimeOffset GetUtcNow() => ControlledDateTimeOffset.GetUtcNow();
+    public override DateTimeOffset GetUtcNow() => ModelClock.LookForLibrary()?.UtcNow ?? System.GetUtcNow();
 
-    public override long GetTimestamp() => ControlledStopwatch.GetTimestamp();
+    public override long GetTimestamp() => ModelClock.LookForLibrary()?.Timestamp ?? System.GetTimestamp();
 
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
         FrayRuntime.ContextOfCallback() == null
             ? System.CreateTimer(callback, state, dueTime, period)
-            : ControlledTimer.Create(callback, state, dueTime, period);
+            : new TimerOfLibrary(ControlledTimer.Create(callback, state, dueTime, period));
+
+    /// <summary>Whoever uses it may hold a lock that Fray does not know, so it does not let others run.</summary>
+    private sealed class TimerOfLibrary : ITimer
+    {
+        private readonly Timer _timer;
+
+        public TimerOfLibrary(Timer timer) => _timer = timer;
+
+        public bool Change(TimeSpan dueTime, TimeSpan period) => Use(timer => ControlledTimer.Change(timer, dueTime, period));
+
+        public void Dispose() => Use(timer =>
+        {
+            ControlledTimer.Dispose(timer);
+            return true;
+        });
+
+        public ValueTask DisposeAsync() => Use(ControlledTimer.DisposeAsync);
+
+        private TResult Use<TResult>(Func<Timer, TResult> use) =>
+            FrayRuntime.CurrentThreadContext is { } thread ? thread.WithUnknownLock(() => use(_timer)) : use(_timer);
+    }
 }
 
 /// <summary>

@@ -22,6 +22,10 @@ public class StressTests : IClassFixture<RewrittenAssemblyFixture>
         Assert.True(result.AbortedIterations == 0, $"{context}: {result.AbortedIterations} executions were cut off.");
     }
 
+    /// <param name="method">The example.</param>
+    /// <param name="maxSteps">
+    /// Whoever looks at a clock gives the others more time, and so does somebody who has to wait very often.
+    /// </param>
     [Theory]
     [InlineData("UntilASleepIsOver")]
     [InlineData("UntilADelayIsOver")]
@@ -30,29 +34,31 @@ public class StressTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("UntilASleepIsOverAfterAWait")]
     [InlineData("UntilASleepIsOverAfterAWaitInALoop")]
     [InlineData("UntilASleepIsOverNextToAConsumer")]
+    [InlineData("UntilASleepIsOverNextToASlowConsumer")]
     [InlineData("UntilASleepIsOverNextToAWaitInVain")]
+    [InlineData("UntilASleepIsOverUnderALock")]
     [InlineData("UntilACancelableSleepIsOver")]
     [InlineData("UntilATimerTicks")]
-    [InlineData("UntilATimerHasTickedOften")]
+    [InlineData("UntilATimerHasTickedOften", 60_000)]
     [InlineData("UntilATimersTimerElapses")]
     [InlineData("UntilATokenIsCanceled")]
     [InlineData("UntilALinkedTokenIsCanceled")]
     [InlineData("UntilATokenThrows")]
     [InlineData("UntilATokenIsCanceledAfterASleep")]
-    [InlineData("UntilAStopwatchSaysSo")]
-    [InlineData("UntilTheirOwnStopwatchSaysSo")]
-    public void ThreadsStop(string method)
+    [InlineData("UntilAStopwatchSaysSo", 100_000)]
+    [InlineData("UntilTheirOwnStopwatchSaysSo", 100_000)]
+    public void ThreadsStop(string method, int maxSteps = 30_000)
     {
         var target = Target<Func<TimeSpan, int>>(method);
         foreach (var scheduler in Enum.GetValues<SchedulerKind>())
         {
             var result = FrayTestRunner.Run(() => { target(TimeSpan.FromSeconds(5)); }, new FrayConfiguration
             {
-                Iterations = 4,
+                // This one takes several times as long.
+                Iterations = scheduler == SchedulerKind.Surw ? 2 : 4,
                 Seed = 42,
                 Scheduler = scheduler,
-                // Whoever looks at a clock gives the others more time, and so does somebody who has to wait very often.
-                MaxScheduledSteps = method.Contains("Stopwatch") || method.Contains("Often") ? 100_000 : 20_000,
+                MaxScheduledSteps = maxSteps,
             });
             AssertPasses(result, scheduler.ToString());
         }

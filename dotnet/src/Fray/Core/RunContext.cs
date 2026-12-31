@@ -65,6 +65,10 @@ public sealed class RunContext
     private const int DecisionsPerLockSearch = 10;
     private int _lockSearches;
 
+    /// <summary>The same for <see cref="IsCalledByLibrary"/>, which matters less often.</summary>
+    private const int DecisionsPerLibrarySearch = 100;
+    private int _librarySearches;
+
     /// <summary>For so many steps, the clock takes a new thread for one that soon comes to its end.</summary>
     private const int StepsToStart = 200;
 
@@ -77,6 +81,8 @@ public sealed class RunContext
     public string? ErrorReport { get; private set; }
     public ControlledRandom? RandomSnapshotAtError { get; private set; }
     public int Step { get; private set; }
+
+    private int _stepsOfStaticConstructors;
 
     /// <summary>How often Fray has chosen a thread.</summary>
     internal int Decisions { get; private set; }
@@ -138,8 +144,9 @@ public sealed class RunContext
         Observers = observers;
         ForeignTasks = new ForeignTasks(this, patience);
         ForeignTimeouts = new ForeignTimeouts(this);
-        _fairness = new Fairness(config.MaxScheduledSteps);
-        _clock = new Clock(config, randomness, _fairness, patience, ForeignTasks, ForeignTimeouts);
+        var limits = patience.LimitsFor(randomness);
+        _fairness = new Fairness(limits);
+        _clock = new Clock(config, randomness, _fairness, patience, limits, ForeignTasks, ForeignTimeouts);
         _shownTime = new ShownTime(randomness);
     }
 
@@ -416,10 +423,14 @@ public sealed class RunContext
         BeforeObjectOperation(CurrentThread(), MemoryOpType.MemoryRead);
     }
 
-    private Reaction CurrentReaction => _clock.CurrentReaction ?? _registeredThreads[_currentThreadIndex].Reaction;
+    /// <summary>What code does that the current thread wakes, or the clock.</summary>
+    private Reaction CurrentReaction => _clock.CurrentReaction ?? _registeredThreads[_currentThreadIndex].Reaction.ForOthers;
 
     /// <summary>What a thread does at first hardly takes any time in reality, either. But it may never stop.</summary>
-    internal Reaction ReactionOfNewThread() => CurrentReaction.Or(new Reaction(Step, StepsToStart));
+    internal Reaction ReactionOfNewThread() => CurrentReaction.Or(new Reaction(Step, StepsToStart)) with
+    {
+        Cause = _clock.CurrentReaction == null ? ReactionCause.Time : ReactionCause.Timer,
+    };
 
     /// <summary>What code does that goes on because of the current thread, or because of the time.</summary>
     /// <param name="since">
@@ -427,26 +438,20 @@ public sealed class RunContext
     /// and again, and not for whatever comes with the time.
     /// </param>
     /// <param name="before">What it has done until then.</param>
-    internal Reaction ReactionAfterWait(int since, Reaction before) =>
-        since <= CurrentReaction.Since ? CurrentReaction.Or(before) : before;
-
-    /// <summary>The thread has to wait.</summary>
-    internal void OnWait(ThreadContext thread)
+    internal Reaction ReactionAfterWait(int since, Reaction before)
     {
-        if (thread.PendingOperation is BlockedOperation { IsForLock: false, IsTimed: false } operation)
+        var current = CurrentReaction;
+        if (since <= current.Since)
         {
-            OnWait(thread.Reaction, (operation as WaitBlocked)?.Resource);
+            return current.Or(before);
         }
+        // A server that has answered begins something new, unless it has got an answer itself.
+        return before.Cause == ReactionCause.Request && before.Since != current.Since ? default : before;
     }
 
-    /// <summary>Code has to wait for something, and has not finished what it does because time has passed.</summary>
-    internal void OnWait(Reaction reaction, object? resource)
-    {
-        if (!reaction.IsOver && !(resource is Task task && ControlledTask.IsDelay(this, task)))
-        {
-            _clock.OnWait(reaction, Step);
-        }
-    }
+    /// <summary>Code has to wait for something.</summary>
+    /// <param name="reaction">What it does.</param>
+    internal void OnWait(Reaction reaction) => _clock.OnWait(reaction, Step);
 
     /// <summary>Whether a timeout has elapsed (see <see cref="DeadlineFor"/>).</summary>
     internal bool HasPassed(long deadline) => _clock.HasPassed(deadline);
@@ -544,18 +549,48 @@ public sealed class RunContext
         var thread = CurrentThread();
         var loop = thread.Loop;
         thread.Loop = default;
-        if (thread.StaticConstructorDepth > 0)
-        {
-            return ShowsRealTime ? null : _shownTime.LookFromStaticConstructor(_clock.Now);
-        }
-        BeforeObjectOperation(_shownTime, MemoryOpType.MemoryWrite);
         if (ShowsRealTime)
         {
+            // It does not depend on any other thread, and a loop may look at it a million times.
             return null;
         }
-        _clock.OnLook(thread, loop, canWait: !IsWindingDown && !thread.MustNotBeInterrupted);
-        return _shownTime.Look(thread, _clock.Now, Decisions);
+        if (thread.StaticConstructorDepth > 0)
+        {
+            return _shownTime.LookFromStaticConstructor(_clock.Now);
+        }
+        // A loop has to let others go on, no matter who has called it.
+        return loop.Round == 0 && IsCalledByLibrary() ? thread.WithUnknownLock(Look) : Look();
+
+        Moment? Look()
+        {
+            BeforeObjectOperation(_shownTime, MemoryOpType.MemoryWrite);
+            _clock.OnLook(thread, loop, canWait: CanTimePass, Step);
+            return _shownTime.Look(thread, _clock.Now, Decisions);
+        }
     }
+
+    /// <summary>The same for a call of code that was not rewritten. It may hold a lock that Fray does not know.</summary>
+    internal Moment? LookAtClockForLibrary()
+    {
+        var thread = CurrentThread();
+        return ShowsRealTime ? null : thread.WithUnknownLock<Moment?>(() =>
+        {
+            BeforeObjectOperation(_shownTime, MemoryOpType.MemoryWrite);
+            _clock.OnLookOfLibrary(Step, Decisions);
+            return _shownTime.Look(thread, _clock.Now, Decisions);
+        });
+    }
+
+    /// <summary>
+    /// Whether code that was not rewritten has called the current code of the test, and may hold a lock meanwhile. A library
+    /// for dependency injection creates objects like that. If a test looks at the clock very often, this does not notice it.
+    /// </summary>
+    private bool IsCalledByLibrary() =>
+        _librarySearches <= FreeLockSearches + Decisions / DecisionsPerLibrarySearch &&
+        _librarySearches++ >= 0 && CallbackHooks.IsCalledByLibrary();
+
+    /// <summary>Whether the current thread can wait for others, so that time passes if they have nothing to do.</summary>
+    internal bool CanTimePass => _clock.IsReal || (!IsWindingDown && !CurrentThread().MustNotBeInterrupted);
 
     /// <summary>What the clocks show without a look at them. Null if they are the real ones.</summary>
     internal Moment? PeekAtClock() => ShowsRealTime ? null : _shownTime.Peek(_clock.Now);
@@ -831,6 +866,11 @@ public sealed class RunContext
         if (Config.AllowSpuriousWakeups && Randomness.NextInt() % 2 == 0)
         {
             signalContext.UnblockThread(context, InterruptionType.ResourceAvailable);
+            if (limit.Deadline != BlockedOperation.NotTimed)
+            {
+                // It does the same as if its time had come.
+                context.Reaction = _clock.NewReaction;
+            }
         }
 
         CheckDeadlock(() =>
@@ -1357,8 +1397,9 @@ public sealed class RunContext
 
     private void CountStep(ThreadContext currentThread)
     {
-        Step += 1;
-        if (Config.MaxScheduledSteps >= 1 && Step > Config.MaxScheduledSteps &&
+        // Nothing may depend on whether a static constructor has already run before.
+        var steps = currentThread.StaticConstructorDepth > 0 ? ++_stepsOfStaticConstructors : ++Step;
+        if (Config.MaxScheduledSteps >= 1 && steps > Config.MaxScheduledSteps &&
             !currentThread.IsExiting && currentThread.State != FrayThreadState.MainExiting)
         {
             throw Abort(currentThread, CutOff());
@@ -1398,7 +1439,8 @@ public sealed class RunContext
     {
         var reason = new LivenessException(Config.MaxScheduledSteps);
         var timeoutPending = _clock.TimerCount > 0 || ForeignTasks.HasPending || _runningThreads.Any(t =>
-            t.State == FrayThreadState.Blocked && t.PendingOperation is BlockedOperation { IsTimed: true });
+            t.Limit != null || t.Polls.StepsOfLoop > 0 ||
+            (t.State == FrayThreadState.Blocked && t.PendingOperation is BlockedOperation { IsTimed: true }));
         if (Config.ReportLivelocks && !timeoutPending)
         {
             // Shows where the loop is.

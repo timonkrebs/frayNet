@@ -188,7 +188,7 @@ public static class ControlledTimer
     internal static Model StopTicks(RunContext runContext, Timer timer)
     {
         var model = GetModel(runContext, timer);
-        model.NextTick?.Stop();
+        model.NextTick?.PutOff();
         model.NextTick = null;
         return model;
     }
@@ -351,7 +351,7 @@ public static class ControlledTimeProvider
     /// and elapse them itself, or have another clock with the usual timers.
     /// </summary>
     internal static bool IsSystem(TimeProvider timeProvider) =>
-        timeProvider is ModelTimeProvider || (timeProvider != null && Inherited.By(timeProvider).CreateTimer);
+        timeProvider != null && Inherited.By(timeProvider).CreateTimer;
 
     /// <summary>What a provider does not decide for itself, so that it is up to the system.</summary>
     private sealed record Inherited(bool GetUtcNow, bool GetTimestamp, bool CreateTimer)
@@ -362,7 +362,8 @@ public static class ControlledTimeProvider
             IsInherited(timeProvider.GetUtcNow), IsInherited(timeProvider.GetTimestamp),
             IsInherited(timeProvider.CreateTimer)));
 
-        private static bool IsInherited(Delegate method) => method.Method.DeclaringType == typeof(TimeProvider);
+        private static bool IsInherited(Delegate method) =>
+            method.Method.DeclaringType is var type && (type == typeof(TimeProvider) || type == typeof(ModelTimeProvider));
     }
 }
 

@@ -3,6 +3,7 @@ namespace Fray.TargetLibrary;
 /// <summary>Forgets everything after some time, like a cache of a library that is not rewritten.</summary>
 public sealed class Cache
 {
+    private readonly object _gate = new();
     private readonly TimeProvider _time;
     private readonly TimeSpan _duration;
     private long _start;
@@ -13,9 +14,37 @@ public sealed class Cache
         _duration = duration;
     }
 
-    public void Fill() => _start = _time.GetTimestamp();
+    public void Fill()
+    {
+        lock (_gate)
+        {
+            _start = _time.GetTimestamp();
+        }
+    }
 
-    public bool IsFull => _time.GetElapsedTime(_start) < _duration;
+    public bool IsFull
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _time.GetElapsedTime(_start) < _duration;
+            }
+        }
+    }
+
+    /// <summary>Returns as soon as it has forgotten everything.</summary>
+    /// <param name="sleeps">Whether the thread sleeps before it looks at the clock again.</param>
+    public void WaitUntilItIsEmpty(bool sleeps)
+    {
+        while (IsFull)
+        {
+            if (sleeps)
+            {
+                Thread.Sleep(1);
+            }
+        }
+    }
 
     /// <summary>When the date is according to the library.</summary>
     public DateTimeOffset Now => _time.GetLocalNow();

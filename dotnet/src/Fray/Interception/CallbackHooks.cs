@@ -67,7 +67,7 @@ public static class CallbackHooks
             }
             if (!IsRewritten(type.Assembly))
             {
-                if (!Framework.Contains(type.Assembly) || !LockFreeNamespaces.Contains(type.Namespace ?? ""))
+                if (MayHoldLock(type))
                 {
                     return true;
                 }
@@ -83,6 +83,42 @@ public static class CallbackHooks
         }
         return false;
     }
+
+    /// <summary>
+    /// Whether anybody but the rewritten assemblies has called the current code of the test, whatever that is, and may hold
+    /// a lock. Whoever has called the test itself does not count.
+    /// </summary>
+    internal static bool IsCalledByLibrary()
+    {
+        var found = false;
+        foreach (var frame in new StackTrace(fNeedFileInfo: false).GetFrames())
+        {
+            if (frame.GetMethod()?.DeclaringType is not { } type)
+            {
+                continue;
+            }
+            if (type.Assembly == typeof(CallbackHooks).Assembly)
+            {
+                if (type == typeof(FrayTestRunner) || type.DeclaringType == typeof(FrayTestRunner))
+                {
+                    return false;
+                }
+            }
+            else if (!IsRewritten(type.Assembly))
+            {
+                found |= MayHoldLock(type);
+            }
+            else if (found)
+            {
+                return true;
+            }
+        }
+        return found;
+    }
+
+    /// <summary>Whether the type, which was not rewritten, may hold a lock while it calls code of the test.</summary>
+    private static bool MayHoldLock(Type type) =>
+        !Framework.Contains(type.Assembly) || !LockFreeNamespaces.Contains(type.Namespace ?? "");
 
     internal static bool IsRewritten(Assembly assembly) => (bool)RewrittenAssemblies.GetValue(assembly,
         static a => a.IsDefined(typeof(FrayRewrittenAttribute), inherit: false));

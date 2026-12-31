@@ -17,6 +17,9 @@ public static class ControlledDisposable
             case Timer timer:
                 ControlledTimer.Dispose(timer);
                 break;
+            case CancellationTokenSource source:
+                ControlledCancellationTokenSource.Dispose(source);
+                break;
             case CancellationTokenRegistration registration:
                 ControlledCancellationTokenRegistration.Dispose(ref registration);
                 break;

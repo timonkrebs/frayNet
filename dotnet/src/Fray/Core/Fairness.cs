@@ -9,11 +9,7 @@ internal sealed class Fairness
     /// <summary>So often a thread may look for something in vain before it lets others go first. From then on, it does so every time.</summary>
     private const int MaxPollsInVain = 10;
 
-    /// <summary>
-    /// So many steps can pass before a thread that could run gets its turn, no matter what the scheduler wants. If the
-    /// others still do not stop working, it does not have to wait that long the next time.
-    /// </summary>
-    private const int MaxPatience = 10_000;
+    /// <summary>A thread that could run waits for its turn for at least so many steps, and longer if there are many threads.</summary>
     private const int MinPatience = 10;
 
     /// <summary>If it takes more steps until the next poll, these are not two rounds of a loop that waits.</summary>
@@ -27,14 +23,17 @@ internal sealed class Fairness
 
     private readonly List<ThreadContext> _preferred = new();
     private List<ThreadContext> _next = new();
+
+    /// <summary>
+    /// So many steps can pass before a thread that could run gets its turn, no matter what the scheduler wants. If the
+    /// others still do not stop working, it does not have to wait that long the next time.
+    /// </summary>
     private int _patience;
 
     /// <summary>Counts what may have changed something for threads that look for it.</summary>
     private long _progress;
 
-    /// <param name="maxSteps">After so many steps, the execution is cut off. If this is 0, it never is.</param>
-    public Fairness(int maxSteps) =>
-        _patience = maxSteps >= 1 ? Math.Min(MaxPatience, maxSteps / 10) : MaxPatience;
+    public Fairness(StepLimits limits) => _patience = limits.Turn;
 
     /// <summary>The current thread has looked for something in vain.</summary>
     public void OnPoll(ThreadContext thread)
@@ -57,6 +56,7 @@ internal sealed class Fairness
     {
         thread.Reaction = thread.Reaction.AfterStep();
         var polls = thread.Polls;
+        polls.StepsOfLoop = Math.Max(0, polls.StepsOfLoop - 1);
         polls.StepsInRound++;
         if (polls.StepsInRound > polls.StepsPerRound)
         {
@@ -173,8 +173,14 @@ internal sealed class Polls
     /// <summary>Whether nothing that another thread does can end this.</summary>
     public bool OnlyTimeHelps { get; set; }
 
-    /// <summary>Whether the code gives up after some time that only a clock of .NET tells it.</summary>
-    public bool GivesUp { get; set; }
+    /// <summary>For how many more steps it is likely that the code is in a loop that ends because of a clock of .NET.</summary>
+    public int StepsOfLoop { get; set; }
+
+    /// <summary>Whether such a loop can also end earlier.</summary>
+    public bool EndsOtherwise { get; set; }
+
+    /// <summary>Whether the code waits for something else, but gives up after some time that only the clock tells it.</summary>
+    public bool GivesUp => StepsOfLoop > 0 && EndsOtherwise;
 
     // -----------------------------------------------------------------
     // For Fairness

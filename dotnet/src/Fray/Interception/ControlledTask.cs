@@ -462,11 +462,10 @@ public static class ControlledTask
             // As in .NET. Unlike the timer, whoever cancels the task does not run what waits for it.
             Interlocked.Or(ref StateFlags(completion.Task), (int)TaskCreationOptions.RunContinuationsAsynchronously);
             Complete(completion.Task, () => completion.TrySetCanceled(cancellationToken));
-            timer?.Stop();
+            timer?.PutOff();
         });
         if (milliseconds != Timeout.Infinite)
         {
-            use.IsDelay = true;
             timer = ControlledCarrier.StartAt(runContext, runContext.DeadlineFor(milliseconds), () =>
             {
                 cancellation.Unregister();
@@ -487,15 +486,10 @@ public static class ControlledTask
 
     private sealed class Use
     {
-        public bool IsDelay { get; set; }
-
         public bool IsOneOfSeveral { get; set; }
     }
 
     private static Use UseOf(RunContext runContext, Task task) => runContext.StateOf(task, () => new Use());
-
-    /// <summary>Whether the task completes at a certain time.</summary>
-    internal static bool IsDelay(RunContext runContext, Task task) => UseOf(runContext, task).IsDelay;
 
     /// <summary>
     /// The test only waits for the first one of these tasks. That makes a timeout of <see cref="Task.Delay(int)"/>, although

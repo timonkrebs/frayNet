@@ -62,15 +62,15 @@ public sealed class ThreadContext
 
     private void OnBlocked()
     {
-        HasTriedInVain = _wasReady;
+        _hasTriedInVain = _wasReady;
         _waitsForLock = PendingOperation is BlockedOperation { IsForLock: true };
         BlockedSince = RunContext.Step;
-        RunContext.OnWait(this);
+        RunContext.OnWait(Reaction);
     }
 
     private void OnReady()
     {
-        if (!HasTriedInVain)
+        if (!_hasTriedInVain)
         {
             WaitsForTurnSince = RunContext.Decisions;
             if (!_waitsForLock)
@@ -79,18 +79,25 @@ public sealed class ThreadContext
             }
         }
         _wasReady = true;
-        Reaction = _state == FrayThreadState.Created
-            ? RunContext.ReactionOfNewThread()
-            : RunContext.ReactionAfterWait(BlockedSince, Reaction);
+        if (_state == FrayThreadState.Created)
+        {
+            Reaction = RunContext.ReactionOfNewThread();
+        }
+        else if (!_waitsForLock)
+        {
+            Reaction = RunContext.ReactionAfterWait(BlockedSince, Reaction);
+        }
     }
 
     /// <summary>The thread has done something, and wants to go on.</summary>
     private void OnProgress()
     {
         _wasReady = false;
-        HasTriedInVain = false;
         WaitsForTurnSince = RunContext.Decisions;
-        Turns.Add(RunContext.Step);
+        if (StaticConstructorDepth == 0)
+        {
+            Turns.Add(RunContext.Step);
+        }
     }
 
     public Operation PendingOperation { get; set; }
@@ -128,12 +135,6 @@ public sealed class ThreadContext
     /// </summary>
     internal int ReadySince { get; private set; }
 
-    /// <summary>
-    /// Whether the thread waits for something that others need again and again: it could have run before, but then
-    /// they were faster.
-    /// </summary>
-    internal bool HasTriedInVain { get; private set; }
-
     /// <summary>In which step the thread was blocked.</summary>
     internal int BlockedSince { get; private set; }
 
@@ -142,6 +143,12 @@ public sealed class ThreadContext
 
     /// <summary>Whether the thread could have run since it had to wait. Maybe it has not had its turn since then.</summary>
     private bool _wasReady;
+
+    /// <summary>
+    /// Whether the thread waits for something that others need again and again: it could have run before, but then
+    /// they were faster.
+    /// </summary>
+    private bool _hasTriedInVain;
 
     /// <summary>Whether it needs a lock, or did so the last time it had to wait.</summary>
     private bool _waitsForLock;
@@ -181,6 +188,24 @@ public sealed class ThreadContext
     /// lock. It is null until the thread reaches a scheduling point in there.
     /// </summary>
     internal bool? MayHoldUnknownLock { get; set; } = false;
+
+    /// <summary>
+    /// Does something for somebody Fray does not know, who may hold a lock. No other thread runs in the meantime, unless
+    /// this one has to wait itself.
+    /// </summary>
+    internal TResult WithUnknownLock<TResult>(Func<TResult> action)
+    {
+        var before = MayHoldUnknownLock;
+        MayHoldUnknownLock = true;
+        try
+        {
+            return action();
+        }
+        finally
+        {
+            MayHoldUnknownLock = before;
+        }
+    }
 
     /// <summary>
     /// Locks that .NET has taken for a call of this thread (see <see cref="Core.RunContext.CallOfNet"/>),

@@ -16,6 +16,9 @@ public static class ControlledSpinWait
     /// <summary>From then on, it sleeps for a millisecond every time.</summary>
     private const int DefaultSleepThreshold = 20;
 
+    /// <summary>Between the two, it sleeps for no time in every fifth round in which it does not only spin.</summary>
+    private const int RoundsPerSleep = 10;
+
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_count")]
     private static extern ref int CountOf(ref SpinWait spinner);
 
@@ -47,9 +50,22 @@ public static class ControlledSpinWait
     private static void SpinOnce(RunContext runContext, ref SpinWait spinner, int sleepThreshold)
     {
         ref var count = ref CountOf(ref spinner);
+        var sleeps = count >= Math.Max(sleepThreshold, YieldThreshold);
         // It is too fast for a millisecond at first. Lock-free code does not get any further than that.
-        runContext.Yield(count >= Math.Max(sleepThreshold, YieldThreshold) ? 1 : 0);
+        runContext.Yield(sleeps ? 1 : 0);
+        CheckInterrupt(count, sleeps);
         count = count == int.MaxValue ? YieldThreshold : count + 1;
+    }
+
+    /// <summary>An interrupt ends the sleep, but not the rest.</summary>
+    /// <param name="count">How many rounds there were before this one.</param>
+    /// <param name="sleeps">Whether it sleeps for a millisecond.</param>
+    private static void CheckInterrupt(int count, bool sleeps)
+    {
+        if (sleeps || (count >= YieldThreshold && (count - YieldThreshold) % RoundsPerSleep == RoundsPerSleep - 2))
+        {
+            FrayRuntime.CurrentThreadContext!.CheckInterrupt();
+        }
     }
 
     public static void SpinUntil(Func<bool> condition) => SpinUntil(condition, Timeout.Infinite);
@@ -67,14 +83,18 @@ public static class ControlledSpinWait
             return SpinWait.SpinUntil(condition!, millisecondsTimeout);
         }
         using var limit = runContext.LimitWait(millisecondsTimeout);
+        long waited = 0;
         for (var round = 1; !condition(); round++)
         {
             if (millisecondsTimeout == 0)
             {
                 return false;
             }
-            runContext.Yield(round > DefaultSleepThreshold ? Clock.PollTimeOf(round - DefaultSleepThreshold) : 0);
-            if (runContext.HasPassed(limit.Deadline))
+            var time = round > DefaultSleepThreshold ? Clock.PollTimeOf(round - DefaultSleepThreshold) : 0;
+            runContext.Yield(time);
+            CheckInterrupt(round - 1, sleeps: round > DefaultSleepThreshold);
+            waited += runContext.CanTimePass ? 0 : time;
+            if (runContext.HasPassed(limit.Deadline) || (waited > millisecondsTimeout && millisecondsTimeout >= 0))
             {
                 // Like .NET, even if the condition is true by now.
                 return false;
