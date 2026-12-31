@@ -38,6 +38,30 @@ jobs:
       - name: Look for tests that hang
         shell: bash
         run: experiments/suite.sh ${{ matrix.state == 'before' && 'before/dotnet' || 'dotnet' }} ${{ matrix.configuration }} 40 3
+  # What can others see of a thread that really has to wait, and how long does it need to come back?
+  blocked:
+    if: contains(github.event.head_commit.message, 'the blocked experiment')
+    name: blocked (${{ matrix.os }}, ${{ matrix.architecture || 'native' }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm, macos-latest, ubuntu-latest]
+        include:
+          - {os: windows-latest, architecture: x86}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v6
+        with:
+          architecture: ${{ matrix.architecture }}
+          dotnet-version: |
+            8.0.x
+            10.0.x
+            11.0.x
+      - name: Measure
+        shell: bash
+        run: experiments/blocked.sh 200 8 10 11
   hang:
     if: contains(github.event.head_commit.message, 'the hang experiment')
     runs-on: ${{ matrix.os }}
