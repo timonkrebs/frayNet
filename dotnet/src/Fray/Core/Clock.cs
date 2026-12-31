@@ -94,6 +94,12 @@ internal sealed class Clock
     /// </summary>
     private const double PartOfTimeouts = 0.5;
 
+    /// <summary>
+    /// How many of them Fray may check in every step. A test can leave thousands of timers behind, for example with
+    /// <c>Task.WhenAny(work, Task.Delay(timeout))</c>.
+    /// </summary>
+    private const int TimedWaitsPerStep = 100;
+
     private readonly IRandomness _randomness;
     private readonly Fairness _fairness;
     private readonly Patience _patience;
@@ -101,6 +107,9 @@ internal sealed class Clock
     private readonly ForeignTimeouts _foreignTimeouts;
     private readonly bool _isReal;
     private readonly List<ModelTimer> _timers = new();
+
+    /// <summary>None of the timers has an earlier deadline.</summary>
+    private long _nextElapse = long.MaxValue;
     private long _now;
     private int _ticksInVain;
     private int _looksInVain;
@@ -122,8 +131,8 @@ internal sealed class Clock
     /// <summary>In which step time has passed for the last time because nobody could or did stop working.</summary>
     private int _latestWait;
 
-    /// <summary>The same, but only if the time has come then that somebody has waited for.</summary>
-    private int _latestEnd;
+    /// <summary>In which step it makes sense to look for something that has waited for too long.</summary>
+    private int _nextSearch;
     private int _period = 1;
     private int _round;
     private readonly StepLimits _limitsAtStart;
@@ -175,6 +184,7 @@ internal sealed class Clock
         var timer = new ModelTimer(this, deadline, elapsed, isTick,
             kind ?? (() => isTick ? WaitKind.Pause : WaitKind.Timeout), _step);
         _timers.Add(timer);
+        _nextElapse = Math.Min(_nextElapse, deadline);
         return timer;
     }
 
@@ -206,11 +216,9 @@ internal sealed class Clock
     }
 
     /// <summary>The threads could not go on without that, or have not stopped working for too long.</summary>
-    /// <param name="ends">Whether the time has come that somebody has waited for.</param>
-    private void OnWait(bool ends)
+    private void OnWait()
     {
         _latestWait = _step;
-        _latestEnd = ends ? _step : _latestEnd;
         _looksInVain = 0;
         _fairness.OnTimePassed();
     }
@@ -231,7 +239,7 @@ internal sealed class Clock
     {
         _overdueCount++;
         overdue.Kinds.ForEach(LoseSteps);
-        OnWait(overdue.Ends);
+        OnWait();
     }
 
     /// <summary>Threads have worked for longer than they were allowed to.</summary>
@@ -398,7 +406,7 @@ internal sealed class Clock
             }
             _now = Math.Max(_now, next);
             BeginPeriod();
-            OnWait(ends: true);
+            OnWait();
             // The real clock is coarse and may lag behind the sleep.
             while (_isReal && Now < next)
             {
@@ -511,7 +519,8 @@ internal sealed class Clock
 
     /// <summary>In which step the latest one of the waits has begun that end by then.</summary>
     private int LatestWait(IReadOnlyList<ThreadContext> threads, long until) =>
-        FindTimedWaits(threads).Where(wait => wait.Deadline <= until).Select(wait => wait.Since).DefaultIfEmpty().Max();
+        FindTimedWaits(threads, until < _nextElapse ? Array.Empty<ModelTimer>() : _timers)
+            .Where(wait => wait.Deadline <= until).Select(wait => wait.Since).DefaultIfEmpty().Max();
 
     private void PassUnlessTaskCompletes(long time)
     {
@@ -565,13 +574,14 @@ internal sealed class Clock
     /// </summary>
     private Overdue? FindOverdue(IReadOnlyList<ThreadContext> threads)
     {
-        if (_step - _latestWait <= Math.Min(_limits.Pause, _limits.Unclear))
+        if (_step - _latestWait <= Math.Min(_limits.Pause, _limits.Unclear) || _step < _nextSearch)
         {
             return null;
         }
-        var waits = FindTimedWaits(threads).ToList();
+        var waits = FindTimedWaits(threads, _timers).ToList();
         if (!waits.Exists(wait => wait.Kind != WaitKind.Timeout && IsOverdue(wait)))
         {
+            _nextSearch = _step + waits.Count / TimedWaitsPerStep;
             return null;
         }
         var next = waits.Where(MayEnd).Min(wait => wait.Deadline);
@@ -581,16 +591,15 @@ internal sealed class Clock
             .Append(next).Min();
         var kinds = waits.Where(wait => IsOverdue(wait) && (wait.Kind != WaitKind.Timeout || wait.Deadline == until))
             .Select(wait => wait.Kind).Distinct().ToList();
-        return new Overdue(Math.Max(0, until - Now), Ends: until == next, kinds);
+        return new Overdue(Math.Max(0, until - Now), kinds);
 
         bool MayEnd(TimedWait wait) => wait.Kind == WaitKind.Pause || IsOverdue(wait);
     }
 
-    private bool IsOverdue(TimedWait wait) =>
-        _step - Math.Max(wait.Since, _latestEnd) > _limits.For(wait.Kind);
+    private bool IsOverdue(TimedWait wait) => _step - wait.Since > _limits.For(wait.Kind);
 
     /// <summary>Whatever ends at a certain time that is still to come.</summary>
-    private IEnumerable<TimedWait> FindTimedWaits(IReadOnlyList<ThreadContext> threads)
+    private IEnumerable<TimedWait> FindTimedWaits(IReadOnlyList<ThreadContext> threads, IReadOnlyList<ModelTimer> timers)
     {
         foreach (var thread in threads)
         {
@@ -605,7 +614,7 @@ internal sealed class Clock
                 yield return new TimedWait(limit.Start, limit.Deadline, limit.Since, WaitKind.Timeout);
             }
         }
-        foreach (var timer in _timers)
+        foreach (var timer in timers)
         {
             var kind = timer.Kind();
             yield return new TimedWait(timer.Start, timer.Deadline, timer.Since,
@@ -682,7 +691,7 @@ internal sealed class Clock
 
     private void RunTimers(IReadOnlyList<ThreadContext> threads, long until)
     {
-        if (_timers.Count == 0)
+        if (until < _nextElapse)
         {
             return;
         }
@@ -707,6 +716,7 @@ internal sealed class Clock
                 }
             }
         }
+        _nextElapse = _timers.Select(timer => timer.Deadline).DefaultIfEmpty(long.MaxValue).Min();
         _now = now;
     }
 }
@@ -728,9 +738,8 @@ internal readonly record struct TimedWait(long Start, long Deadline, int Since, 
 
 /// <summary>Somebody has waited for too long while others were working.</summary>
 /// <param name="TimeLeft">How many milliseconds have to pass now. If this is 0, others have to do something first.</param>
-/// <param name="Ends">Whether that is the end of it.</param>
 /// <param name="Kinds">What it has waited for.</param>
-internal sealed record Overdue(long TimeLeft, bool Ends, List<WaitKind> Kinds);
+internal sealed record Overdue(long TimeLeft, List<WaitKind> Kinds);
 
 /// <summary>Something that happens at a certain time without a thread that waits for it.</summary>
 internal sealed class ModelTimer
