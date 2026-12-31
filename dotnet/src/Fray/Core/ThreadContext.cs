@@ -18,6 +18,12 @@ public sealed class ThreadContext
     // parks itself, so a plain event is not enough (mirrors core's Sync).
     private readonly SemaphoreSlim _signal = new(0);
 
+    /// <summary>How often it was the turn of the thread since it was parked.</summary>
+    private int _turns;
+
+    /// <summary>What the parked thread has to do for others.</summary>
+    private Action? _request;
+
     public RunContext RunContext { get; }
     public Thread Thread { get; }
     public string Name { get; }
@@ -222,6 +228,18 @@ public sealed class ThreadContext
     /// </summary>
     internal bool IsAborted { get; set; }
 
+    /// <summary>Whether its code waits somewhere without Fray.</summary>
+    internal Presence Presence { get; }
+
+    /// <summary>
+    /// The calls of libraries that the thread was in at its latest step while others were away: they have to end before the
+    /// others can get a lock that one of the libraries may have.
+    /// </summary>
+    internal LibraryCalls? LibraryCalls { get; set; }
+
+    /// <summary>How many threads had ever been away when it had its first turn since then.</summary>
+    internal int AbsencesSeen { get; set; }
+
     public HashSet<Acquirable> AcquiredResources { get; } = new();
 
     /// <summary>The mutexes it would abandon by ending now, in the order in which it got them.</summary>
@@ -250,6 +268,7 @@ public sealed class ThreadContext
         Index = index;
         ParentIndex = parentIndex;
         PendingOperation = new ThreadStartOperation(parentIndex);
+        Presence = new Presence(this);
     }
 
     public bool Schedulable() => State is FrayThreadState.Runnable or FrayThreadState.Running;
@@ -264,7 +283,15 @@ public sealed class ThreadContext
             try
             {
                 _signal.Wait();
-                return;
+                Interlocked.Exchange(ref _request, null)?.Invoke();
+                if (Volatile.Read(ref _turns) > 0)
+                {
+                    Interlocked.Decrement(ref _turns);
+                    return;
+                }
+            }
+            catch (ThreadInterruptedException) when (Presence.TryKeepInterrupt())
+            {
             }
             catch (ThreadInterruptedException)
             {
@@ -275,7 +302,20 @@ public sealed class ThreadContext
     }
 
     /// <summary>Allows the (parked) thread to resume.</summary>
-    public void Unblock() => _signal.Release();
+    public void Unblock()
+    {
+        Interlocked.Increment(ref _turns);
+        _signal.Release();
+    }
+
+    /// <summary>
+    /// Lets the parked thread do something that must not throw. Only the thread itself can take a look at its stack, for example.
+    /// </summary>
+    internal void RunWhileParked(Action request)
+    {
+        Volatile.Write(ref _request, request);
+        _signal.Release();
+    }
 
     /// <summary>
     /// Throws <see cref="ThreadInterruptedException"/> when an interrupt is
@@ -297,6 +337,19 @@ public sealed class ThreadContext
         {
             WaitWasInterrupted = false;
             CheckInterrupt();
+        }
+    }
+
+    /// <summary>The thread may never come to its end. The process has to end all the same.</summary>
+    internal void LetProcessEnd()
+    {
+        try
+        {
+            Thread.IsBackground = true;
+        }
+        catch (ThreadStateException)
+        {
+            // It has come to its end after all.
         }
     }
 

@@ -87,12 +87,24 @@ public static class FrayRuntime
     {
         var active = _activeContext;
         var threadContext = _currentThreadContext;
-        if (active == null || threadContext == null || _engineDepth > 0)
+        if (threadContext == null || _engineDepth > 0)
         {
             return null;
         }
-        return ReferenceEquals(threadContext.RunContext, active) ? active : null;
+        if (active == null || !ReferenceEquals(threadContext.RunContext, active))
+        {
+            threadContext.Presence.ThrowIfForgotten();
+            return null;
+        }
+        threadContext.Presence.Arrive();
+        return active;
     }
+
+    /// <summary>
+    /// Has to be called after code that may really have waited for something, before Fray does anything else. If others have
+    /// gone on without the thread, it waits for its turn.
+    /// </summary>
+    internal static void OnReturn() => ContextOfCallback();
 
     internal static void Install(RunContext context) => _activeContext = context;
 
@@ -111,8 +123,19 @@ public static class FrayRuntime
 
     internal readonly struct EngineScope : IDisposable
     {
-        public EngineScope() => _engineDepth++;
+        private readonly Presence? _presence;
 
-        public void Dispose() => _engineDepth--;
+        public EngineScope()
+        {
+            _engineDepth++;
+            _presence = _currentThreadContext?.Presence;
+            _presence?.EnterFray();
+        }
+
+        public void Dispose()
+        {
+            _presence?.LeaveFray();
+            _engineDepth--;
+        }
     }
 }

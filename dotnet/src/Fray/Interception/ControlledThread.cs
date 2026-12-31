@@ -79,6 +79,7 @@ public static class ControlledThread
         {
             entry.RunContext = runContext;
             entry.Context = runContext.ThreadCreate(thread, thread.Name ?? "thread");
+            using var engineScope = FrayRuntime.EnterEngine();
             if (hasParameter)
             {
                 thread.Start(parameter);

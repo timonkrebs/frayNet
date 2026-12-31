@@ -105,6 +105,7 @@ internal sealed class Clock
     private readonly Patience _patience;
     private readonly ForeignTasks _foreignTasks;
     private readonly ForeignTimeouts _foreignTimeouts;
+    private readonly Absences _absences;
     private readonly bool _isReal;
     private readonly List<ModelTimer> _timers = new();
 
@@ -142,13 +143,14 @@ internal sealed class Clock
     private StepLimits _limits;
 
     public Clock(FrayConfiguration config, IRandomness randomness, Fairness fairness, Patience patience,
-        StepLimits limits, ForeignTasks foreignTasks, ForeignTimeouts foreignTimeouts)
+        StepLimits limits, ForeignTasks foreignTasks, ForeignTimeouts foreignTimeouts, Absences absences)
     {
         _randomness = randomness;
         _fairness = fairness;
         _patience = patience;
         _foreignTasks = foreignTasks;
         _foreignTimeouts = foreignTimeouts;
+        _absences = absences;
         _isReal = !config.IgnoreTimedBlock && !config.VirtualClock;
         ToleranceMs = config.IgnoreTimedBlock ? DefaultToleranceMs : 0;
         _limits = _limitsAtStart = limits;
@@ -411,7 +413,7 @@ internal sealed class Clock
         {
             _foreignTimeouts.Update();
             var deadline = NextDeadline(threads);
-            if (_foreignTasks.WaitUntil(deadline) || deadline is not { } next)
+            if (_foreignTasks.WaitUntil(deadline) || _absences.WaitUntil(deadline) || deadline is not { } next)
             {
                 return;
             }
@@ -421,6 +423,7 @@ internal sealed class Clock
             // The real clock is coarse and may lag behind the sleep.
             while (_isReal && Now < next)
             {
+                using var engineScope = FrayRuntime.EnterEngine();
                 Thread.Sleep((int)Math.Clamp(next - Now, 1, int.MaxValue));
             }
             Elapse(threads, Now + ToleranceMs);
@@ -535,7 +538,7 @@ internal sealed class Clock
 
     private void PassUnlessTaskCompletes(long time)
     {
-        if (_foreignTasks.WaitUntil(Now + time))
+        if (_foreignTasks.WaitUntil(Now + time) || _absences.WaitUntil(Now + time))
         {
             BeginPeriod();
         }
@@ -649,6 +652,9 @@ internal sealed class Clock
         }
         return anyWaits;
     }
+
+    /// <summary>Whether something happens as soon as time passes.</summary>
+    public bool HasDeadline(IReadOnlyList<ThreadContext> threads) => NextDeadline(threads) != null;
 
     /// <summary>Null if there is none.</summary>
     private long? NextDeadline(IReadOnlyList<ThreadContext> threads, long after = long.MinValue)

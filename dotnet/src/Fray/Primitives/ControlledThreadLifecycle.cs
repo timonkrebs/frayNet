@@ -53,25 +53,37 @@ internal static class ControlledThreadLifecycle
         }
         catch (Exception e)
         {
-            ReportUnhandled(runContext, e);
+            if (context.Presence.TryArrive())
+            {
+                ReportUnhandled(runContext, e);
+            }
         }
         finally
         {
-            context.IsExiting = true;
-            if (JoinWaitsForMutexes && context.OwnedMutexes.Count > 0)
+            // If nobody waits for the thread anymore, the execution may already be over.
+            if (context.Presence.TryArrive())
             {
-                runContext.BeforeObjectOperation(context.Thread, MemoryOpType.MemoryWrite);
-                context.HasStopped = true;
-                runContext.AbandonMutexes(context);
-                completed?.Invoke();
+                Complete(runContext, context, completed);
             }
-            else
-            {
-                completed?.Invoke();
-                runContext.AbandonMutexes(context);
-            }
-            runContext.ThreadCompleted(context);
         }
+    }
+
+    private static void Complete(RunContext runContext, ThreadContext context, Action? completed)
+    {
+        context.IsExiting = true;
+        if (JoinWaitsForMutexes && context.OwnedMutexes.Count > 0)
+        {
+            runContext.BeforeObjectOperation(context.Thread, MemoryOpType.MemoryWrite);
+            context.HasStopped = true;
+            runContext.AbandonMutexes(context);
+            completed?.Invoke();
+        }
+        else
+        {
+            completed?.Invoke();
+            runContext.AbandonMutexes(context);
+        }
+        runContext.ThreadCompleted(context);
     }
 
     internal static void RunControlledBody(RunContext runContext, ThreadContext context,

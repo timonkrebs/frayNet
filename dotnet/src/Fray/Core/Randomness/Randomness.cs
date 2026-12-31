@@ -31,6 +31,7 @@ public sealed class ControlledRandom : IRandomness
     [JsonIgnore] private int _integerIndex;
     [JsonIgnore] private int _doubleIndex;
     [JsonIgnore] private int _observationIndex;
+    [JsonIgnore] private int _absenceIndex;
 
     public List<int> Integers { get; init; } = new();
     public List<double> Doubles { get; init; } = new();
@@ -46,6 +47,28 @@ public sealed class ControlledRandom : IRandomness
     /// can choose it, but a replay can wait for the same.
     /// </summary>
     public List<bool> Observations { get; init; } = new();
+
+    /// <summary>When others have gone on without a thread (see <see cref="Core.Absences"/>).</summary>
+    public List<Absent> Absences { get; init; } = new();
+
+    /// <summary>Null if nothing is recorded for the turn that begins with this decision.</summary>
+    internal Absent? FindAbsence(int decision)
+    {
+        while (_absenceIndex < Absences.Count && Absences[_absenceIndex].Decision < decision)
+        {
+            _absenceIndex++;
+        }
+        return _absenceIndex < Absences.Count && Absences[_absenceIndex].Decision == decision ? Absences[_absenceIndex] : null;
+    }
+
+    internal void OnAbsence(Absent absence)
+    {
+        if (FindAbsence(absence.Decision) == null)
+        {
+            Absences.Insert(_absenceIndex, absence);
+        }
+        _absenceIndex++;
+    }
 
     /// <summary>Null if there is no recorded one, so that it takes a look at what happens now.</summary>
     internal bool? NextObservation() =>
@@ -105,6 +128,7 @@ public sealed class ControlledRandom : IRandomness
         Integers = new List<int>(Integers),
         Doubles = new List<double>(Doubles),
         Observations = new List<bool>(Observations),
+        Absences = new List<Absent>(Absences),
         Start = Start,
         Limits = Limits,
     };
@@ -115,3 +139,8 @@ public sealed class ControlledRandom : IRandomness
         JsonSerializer.Deserialize<ControlledRandom>(json)
         ?? throw new FrayInternalException("Failed to deserialize ControlledRandom.");
 }
+
+/// <summary>Others have gone on without a thread, although it was its turn, because it waited for something without Fray.</summary>
+/// <param name="Decision">Which decision of Fray had chosen the thread.</param>
+/// <param name="Visits">How often its code had got to Fray since then.</param>
+public sealed record Absent(int Decision, int Visits);

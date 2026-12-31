@@ -55,15 +55,16 @@ internal sealed class ForeignTasks
     /// </summary>
     private readonly List<(Thread Thread, HashSet<object> Tasks)> _heldUp = new();
 
-    private readonly object _completion = new();
+    private readonly Elsewhere _elsewhere;
     private readonly Patience _patience;
     private double _patienceLeftMs;
 
-    public ForeignTasks(RunContext runContext, Patience patience)
+    public ForeignTasks(RunContext runContext, Patience patience, Elsewhere elsewhere)
     {
         _runContext = runContext;
         _patience = patience;
         _patienceLeftMs = patience.Milliseconds;
+        _elsewhere = elsewhere;
     }
 
     /// <summary>Whether the execution knows any such task.</summary>
@@ -130,6 +131,7 @@ internal sealed class ForeignTasks
         }
         if (hadEnded)
         {
+            using var engineScope = FrayRuntime.EnterEngine();
             SpinWait.SpinUntil(isCompleted, LongWaitMs);
         }
         return hadEnded;
@@ -237,11 +239,8 @@ internal sealed class ForeignTasks
                 }
                 return;
             }
-            lock (_completion)
-            {
-                foreign.HasCompleted = true;
-                Monitor.PulseAll(_completion);
-            }
+            foreign.HasCompleted = true;
+            _elsewhere.Notify();
         }
         Hook.Add(foreign.Original, OnCompleted, afterOthers: false);
         isRegistered = true;
@@ -385,23 +384,12 @@ internal sealed class ForeignTasks
         }
     }
 
-    private bool Wait(Func<bool> condition, long milliseconds)
-    {
-        var start = Stopwatch.GetTimestamp();
-        lock (_completion)
-        {
-            while (!condition())
-            {
-                var remaining = milliseconds - Stopwatch.GetElapsedTime(start).TotalMilliseconds;
-                if (remaining <= 0)
-                {
-                    return false;
-                }
-                Monitor.Wait(_completion, (int)Math.Ceiling(remaining));
-            }
-            return true;
-        }
-    }
+    /// <summary>
+    /// Returns whether the condition is met in time. If anybody comes back who has waited without Fray, there is no reason to
+    /// wait any longer.
+    /// </summary>
+    private bool Wait(Func<bool> condition, long milliseconds) =>
+        _elsewhere.Wait(() => condition() || _runContext.Absences.AnyIsBack, milliseconds) && condition();
 
     /// <summary>For reports: what the test waits for although it does not hold it up itself.</summary>
     public List<string> FindOverdue()

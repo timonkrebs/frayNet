@@ -1,0 +1,197 @@
+using System.Diagnostics;
+
+namespace Fray.Core;
+
+/// <summary>
+/// Waits for an execution to come to its end. Meanwhile, it looks at the thread that has its turn from outside. If this one
+/// really waits for something in code that Fray does not know, others go on without it (see <see cref="Absences"/>).
+///
+/// There is one for all executions of a run, because what has happened in one of them will probably happen in the next one, too.
+/// </summary>
+internal sealed class Lookout
+{
+    /// <summary>How often it looks if there is no reason to expect anything. On Windows, this takes up to 16 milliseconds.</summary>
+    private const int PauseMs = 2;
+
+    /// <summary>The longest time for which it keeps a processor busy after others have gone on without a thread.</summary>
+    private const double MaxCloseLookMs = 200;
+
+    /// <summary>
+    /// Whoever waits for so long probably does not only wait for somebody who releases a lock right now. It does not matter if
+    /// this is wrong.
+    /// </summary>
+    private const double MinWaitMs = 0.05;
+
+    /// <summary>
+    /// The same in a replay. There, others go on without a thread where they have done so before. Anywhere else, it
+    /// probably goes on by itself, as it has done before.
+    /// </summary>
+    private const double MinWaitOfReplayMs = 100;
+
+    /// <summary>A debugger may have stopped the process between two looks. This does not count.</summary>
+    private const double MaxStepMs = 50;
+
+    private readonly bool _isSingleProcessor = Environment.ProcessorCount == 1;
+
+    /// <summary>For how long it may keep a processor busy, so that it takes less time to notice something.</summary>
+    private double _closeLookMs;
+
+    /// <summary>How long it really takes until it looks again if it does not do that.</summary>
+    private double _pauseMs = PauseMs;
+
+    /// <summary>How often anybody had to wait for a lock in this process. .NET only counts those of <see cref="Monitor"/>.</summary>
+    private long _contentions = Monitor.LockContentionCount;
+
+    // What the running thread has done since it got to Fray for the last time, as far as one can tell from outside.
+    private Presence? _thread;
+    private int _visits;
+    private bool _isWaiting;
+    private bool? _isHeldUp;
+    private double _waitedMs;
+    private double _workedMs;
+    private double _nextTryMs;
+    private long _latestLook;
+
+    /// <summary>
+    /// How long a thread may wait if nothing else tells that others keep it from going on. Usually, it waits for
+    /// something that does not take long, such as a file.
+    /// </summary>
+    public LearnedPatience WithWaiting { get; } = new(maxMs: 1000, minMs: 10);
+
+    /// <summary>
+    /// The same if .NET does not know that a thread waits, because it does so in a library of the operating system, for
+    /// example. Most likely, it still does something.
+    /// </summary>
+    public LearnedPatience WithWork { get; } = new(maxMs: 5000, minMs: 500);
+
+    /// <summary>
+    /// For all threads together that others have gone on without while there is nothing left to do but wait for them, or for
+    /// time to pass.
+    /// </summary>
+    public LearnedPatience WithTime { get; } = new(maxMs: 5000, minMs: 10);
+
+    /// <summary>The same if they probably wait for a lock that one of the others has.</summary>
+    public LearnedPatience WithLocks { get; } = new(maxMs: 50, minMs: 1);
+
+    /// <summary>If they do not come back within that time, this is a deadlock.</summary>
+    public LearnedPatience WithDeadlocks { get; } = new(maxMs: 5000, minMs: 500);
+
+    /// <summary>After everybody else has come to an end.</summary>
+    public LearnedPatience WithEnd { get; } = new(maxMs: 100, minMs: 5);
+
+    /// <summary>After an interrupt. It only helps if .NET knows that the thread waits.</summary>
+    public LearnedPatience WithInterrupt { get; } = new(maxMs: 100, minMs: 5);
+
+    /// <summary>For somebody who has waited for a lock, or for a signal, and is probably about to go on.</summary>
+    public LearnedPatience WithReturn { get; } = new(maxMs: 5, minMs: 0.2);
+
+    /// <summary>Waits for the thread that executes the test. Returns whether it has ended in time.</summary>
+    public bool WaitForEnd(Thread thread, RunContext execution, int timeoutMs)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(timeoutMs, Timeout.Infinite);
+        var start = Stopwatch.GetTimestamp();
+        _latestLook = start;
+        _thread = null;
+        while (!HasEnded(thread, timeoutMs))
+        {
+            if (timeoutMs != Timeout.Infinite && Stopwatch.GetElapsedTime(start).TotalMilliseconds >= timeoutMs)
+            {
+                if (!Debugger.IsAttached)
+                {
+                    return false;
+                }
+                // A debugger may stop the test for as long as somebody wants to look at it.
+                start = Stopwatch.GetTimestamp();
+            }
+            Look(execution);
+        }
+        return true;
+    }
+
+    private bool HasEnded(Thread thread, int timeoutMs)
+    {
+        if (_closeLookMs > 0 && !_isSingleProcessor)
+        {
+            Thread.Yield();
+            return !thread.IsAlive && thread.Join(Timeout.Infinite);
+        }
+        var start = Stopwatch.GetTimestamp();
+        if (thread.Join(timeoutMs == Timeout.Infinite ? PauseMs : Math.Min(PauseMs, timeoutMs)))
+        {
+            return true;
+        }
+        _pauseMs = Math.Min(MaxStepMs, Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+        return false;
+    }
+
+    private void Look(RunContext execution)
+    {
+        var now = Stopwatch.GetTimestamp();
+        var stepMs = Stopwatch.GetElapsedTime(_latestLook, now).TotalMilliseconds;
+        _latestLook = now;
+        _closeLookMs = Math.Max(0, _closeLookMs - stepMs);
+        if (execution.RunningThread?.Presence is not { } thread)
+        {
+            return;
+        }
+        var visits = thread.Visits;
+        var waits = thread.ReallyWaits;
+        if (thread != _thread || visits != _visits || thread.IsInFray)
+        {
+            (_thread, _visits, _isWaiting, _isHeldUp) = (thread, visits, waits, null);
+            (_waitedMs, _workedMs, _nextTryMs) = (0, 0, MinWaitMs);
+            return;
+        }
+        stepMs = Math.Min(MaxStepMs, stepMs);
+        if (!waits)
+        {
+            _workedMs += stepMs;
+            // Somebody who looks for something again and again, and sleeps in between, still waits.
+            _waitedMs = _isWaiting ? _waitedMs : 0;
+        }
+        else if (_isWaiting)
+        {
+            _waitedMs += stepMs;
+        }
+        _isWaiting = waits;
+        if ((waits && _waitedMs >= _nextTryMs) || (_workedMs >= WithWork.Milliseconds && !Debugger.IsAttached))
+        {
+            LetOthersGoOn(execution, thread);
+        }
+    }
+
+    /// <summary>The thread does not get on. If others can, they go on without it.</summary>
+    private void LetOthersGoOn(RunContext execution, Presence thread)
+    {
+        if (!thread.TryTakeTurn(_visits))
+        {
+            _thread = null;
+            return;
+        }
+        // From here on, nobody else changes anything about the execution.
+        LearnedPatience? patience = null;
+        if (!thread.HasLeftLikeBefore)
+        {
+            _isHeldUp ??= execution.Absences.IsAnybodyCalledByLibrary(except: thread.Thread);
+            patience = _isHeldUp.Value ? null : _workedMs >= WithWork.Milliseconds ? WithWork : WithWaiting;
+            var limitMs = execution.IsRecorded
+                ? _isHeldUp.Value ? MinWaitOfReplayMs : WithWork.MaxMilliseconds
+                : patience?.Milliseconds ?? MinWaitMs;
+            var hasWaited = Math.Max(_waitedMs, _workedMs) >= limitMs;
+            if (!hasWaited || !(_isHeldUp.Value || execution.CanGoOnWithout(thread.Thread)))
+            {
+                _nextTryMs = hasWaited ? 2 * Math.Max(_waitedMs, MinWaitOfReplayMs) : limitMs;
+                _workedMs = 0;
+                thread.GiveTurnBack();
+                return;
+            }
+        }
+        // As long as this happens again and again, it does not cost more time than without.
+        _closeLookMs = Math.Min(MaxCloseLookMs, _closeLookMs + 2 * _pauseMs);
+        var contentions = Monitor.LockContentionCount;
+        var isForLock = contentions != _contentions;
+        _contentions = contentions;
+        _thread = null;
+        execution.GoOnWithoutOther(thread.Thread, new AbsenceReason(_isHeldUp == true, isForLock, patience));
+    }
+}

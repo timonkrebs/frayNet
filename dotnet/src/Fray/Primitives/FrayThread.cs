@@ -46,6 +46,7 @@ public sealed class FrayThread
         }
         _runContext = runContext;
         _context = runContext.ThreadCreate(_thread, Name);
+        using var engineScope = FrayRuntime.EnterEngine();
         _thread.Start();
         // Rendezvous: the child registered itself and parked; mirrors the
         // threadStart/threadStartDone synchronization of the JVM runtime.

@@ -79,6 +79,7 @@ public static class ControlledPeriodicTimer
             {
                 _ticksForReal = false;
                 Interlocked.MemoryBarrier();
+                using var engineScope = FrayRuntime.EnterEngine();
                 SpinWait.SpinUntil(() => Volatile.Read(ref _realTicks) == 0, MaxTickMs);
             }
         }

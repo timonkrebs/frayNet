@@ -80,6 +80,7 @@ internal static class ControlledCarrier
         };
         context = runContext.ThreadCreate(thread, name, parent);
         context.IsPoolThread = isPoolThread;
+        using var engineScope = FrayRuntime.EnterEngine();
         start(thread);
         // Rendezvous: the carrier registered itself and parked.
         started.Wait();

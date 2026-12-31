@@ -168,6 +168,7 @@ public static class FrayTestRunner
         // Shared by all iterations, because a thread may take a while to start.
         var uncontrolled = new UncontrolledCode(config.AllowUncontrolledThreads);
         var patience = new Patience(config);
+        var lookout = new Lookout();
 
         for (var iteration = 0; iteration < iterations; iteration++)
         {
@@ -196,7 +197,10 @@ public static class FrayTestRunner
                 observers.Add(coverage);
             }
 
-            var context = new RunContext(config, scheduler, randomness, observers, patience);
+            var context = new RunContext(config, scheduler, randomness, observers, patience, lookout)
+            {
+                RecordedDecisions = replayRecordings?.Count ?? 0,
+            };
             Exception? harnessError = null;
             var iterationThread = new Thread(() =>
             {
@@ -206,6 +210,7 @@ public static class FrayTestRunner
                 {
                     context.Start();
                     uncontrolled.Watch();
+                    context.BeforeTest();
                     try
                     {
                         body();
@@ -242,7 +247,7 @@ public static class FrayTestRunner
             iterationThread.Start();
             executedIterations = iteration + 1;
 
-            if (!HasEnded(iterationThread, config.IterationTimeoutMs))
+            if (!lookout.WaitForEnd(iterationThread, context, config.IterationTimeoutMs))
             {
                 FrayRuntime.Uninstall(context);
                 LeaveBehind(context);
@@ -326,33 +331,13 @@ public static class FrayTestRunner
         };
     }
 
-    /// <summary>A debugger may stop the test for as long as somebody wants to look at it.</summary>
-    private static bool HasEnded(Thread thread, int timeoutMs)
-    {
-        while (!thread.Join(timeoutMs))
-        {
-            if (!Debugger.IsAttached)
-            {
-                return false;
-            }
-        }
-        return true;
-    }
-
     /// <summary>The threads of an iteration that has not ended may never do so. The process has to end all the same.</summary>
     private static void LeaveBehind(RunContext context)
     {
         // Some may still be going on, and start others.
         for (var i = 0; i < context.RegisteredThreads.Count; i++)
         {
-            try
-            {
-                context.RegisteredThreads[i].Thread.IsBackground = true;
-            }
-            catch (ThreadStateException)
-            {
-                // This one has ended.
-            }
+            context.RegisteredThreads[i].LetProcessEnd();
         }
     }
 
