@@ -48,6 +48,8 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("ManyThreads")]
     [InlineData("AFactoryWaitsForAsyncCode")]
     [InlineData("LoopsAndTasksUseTheLibrary")]
+    [InlineData("ACollectionUsesTheLibrary")]
+    [InlineData("AContextTakesPartInWaits")]
     public void GoesOnWithoutThreadsThatWait(string method)
     {
         foreach (var scheduler in Enum.GetValues<SchedulerKind>())

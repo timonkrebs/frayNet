@@ -209,7 +209,7 @@ public static class CallbackTargets
     /// <summary>
     /// Like that of WPF, it takes part whenever .NET lets its thread wait. That is also the case where Fray does it.
     /// </summary>
-    private sealed class WaitingContext : SynchronizationContext
+    internal sealed class WaitingContext : SynchronizationContext
     {
         private readonly List<int> _waits = new();
 

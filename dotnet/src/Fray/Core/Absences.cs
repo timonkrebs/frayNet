@@ -265,7 +265,6 @@ internal sealed class Absences
     /// </summary>
     private void WaitBriefly()
     {
-        using var engineScope = FrayRuntime.EnterEngine();
         var start = Stopwatch.GetTimestamp();
         var limitMs = _lookout.WithReturn.Milliseconds;
         var spinner = new SpinWait();
@@ -284,14 +283,7 @@ internal sealed class Absences
                 _latestTry = start;
                 return;
             }
-            try
-            {
-                spinner.SpinOnce(sleep1Threshold: -1);
-            }
-            catch (ThreadInterruptedException)
-            {
-                RealWait.OnInterrupt();
-            }
+            Pause(ref spinner);
         }
     }
 
@@ -339,7 +331,8 @@ internal sealed class Absences
             return;
         }
         var start = Stopwatch.GetTimestamp();
-        if (_elsewhere.Wait(() => AnyIsBack, Math.Min(milliseconds, patienceLeftMs)))
+        var limitMs = Math.Min(milliseconds, patienceLeftMs);
+        if (_elsewhere.Wait(() => AnyIsBack, limitMs) || ArrivesAtTheSameTime(limitMs))
         {
             patience.Renew();
             return;
@@ -349,6 +342,40 @@ internal sealed class Absences
         if (patienceLeftMs <= 0)
         {
             patience.Lose();
+        }
+    }
+
+    /// <summary>
+    /// Whoever only waits for time to pass often wakes up at the same moment as the one that has just waited in vain, above
+    /// all on Windows. Otherwise, it would look as if the next step of the others had helped.
+    /// </summary>
+    private bool ArrivesAtTheSameTime(double milliseconds)
+    {
+        var start = Stopwatch.GetTimestamp();
+        var limitMs = Math.Min(MaxTimeToArriveMs, milliseconds / 5);
+        var spinner = new SpinWait();
+        while (!AnyIsBack)
+        {
+            if (Stopwatch.GetElapsedTime(start).TotalMilliseconds > limitMs)
+            {
+                return false;
+            }
+            Pause(ref spinner);
+        }
+        return true;
+    }
+
+    /// <summary>Lets others run, but does not sleep.</summary>
+    private static void Pause(ref SpinWait spinner)
+    {
+        using var engineScope = FrayRuntime.EnterEngine();
+        try
+        {
+            spinner.SpinOnce(sleep1Threshold: -1);
+        }
+        catch (ThreadInterruptedException)
+        {
+            RealWait.OnInterrupt();
         }
     }
 

@@ -1,3 +1,5 @@
+using System.Collections;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using Fray.TargetLibrary;
 using static Fray.TargetCode.Check;
@@ -87,6 +89,70 @@ public static class LibraryLockTargets
             exclusive.Run(() => count++);
         }, 20).ToArray());
         Expect(count == 40, $"The count is {count}.");
+    }
+
+    private sealed class GuardedStack : IProducerConsumerCollection<int>
+    {
+        private readonly Exclusive _exclusive = Exclusive.With("Monitor");
+        private readonly Stack<int> _items = new();
+
+        public int Count => _exclusive.Get(() => _items.Count);
+
+        public bool IsSynchronized => false;
+
+        public object SyncRoot => throw new NotSupportedException();
+
+        public bool TryAdd(int item)
+        {
+            _exclusive.Run(() => _items.Push(item));
+            return true;
+        }
+
+        public bool TryTake(out int item)
+        {
+            var taken = _exclusive.Get(() => _items.Count > 0 ? _items.Pop() : (int?)null);
+            item = taken ?? 0;
+            return taken != null;
+        }
+
+        public int[] ToArray() => _exclusive.Get(() => _items.ToArray());
+
+        public void CopyTo(int[] array, int index) => ToArray().CopyTo(array, index);
+
+        void ICollection.CopyTo(Array array, int index) => ToArray().CopyTo(array, index);
+
+        public IEnumerator<int> GetEnumerator() => ToArray().AsEnumerable().GetEnumerator();
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    /// <summary>The threads have to wait for the library in the middle of a call that Fray knows.</summary>
+    public static void ACollectionUsesTheLibrary()
+    {
+        using var items = new BlockingCollection<int>(new GuardedStack(), 2);
+        var sum = 0;
+        Run(() => items.Add(1), () => items.Add(2), () => sum = items.Take() + items.Take());
+        Expect(sum == 3 && items.Count == 0, $"The sum is {sum}.");
+    }
+
+    /// <summary>.NET asks the test how to wait.</summary>
+    public static void AContextTakesPartInWaits()
+    {
+        var exclusive = Exclusive.With("Monitor");
+        var gate = new object();
+        var count = 0;
+        Both(CallbackTargets.WaitingContext.Around(() =>
+        {
+            for (var i = 0; i < 2; i++)
+            {
+                lock (gate)
+                {
+                    Interlocked.Increment(ref count);
+                }
+                exclusive.Run(() => Interlocked.Increment(ref count));
+            }
+        }));
+        Expect(count == 8, $"The count is {count}.");
     }
 
     /// <summary>There is nobody else who could go on.</summary>
