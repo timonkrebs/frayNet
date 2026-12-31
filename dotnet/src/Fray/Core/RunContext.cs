@@ -112,7 +112,7 @@ public sealed class RunContext
     internal ScheduleVerifier? Verifier { get; init; }
 
     /// <summary>Whether the original execution has already done what comes next.</summary>
-    internal bool IsRecorded => Verifier is { KnowsNextStep: true };
+    internal bool IsRecorded => Verifier is { KnowsWhatComesNext: true };
 
     /// <summary>
     /// For what Fray cannot choose: it notes down what has happened, or has the notes of the original execution. Those are of
@@ -1032,11 +1032,18 @@ public sealed class RunContext
         VerifyOrReport(pendingOperation is ThreadResumeOperation, "Wait resumed with unexpected operation.");
         // By invariant the lock is reacquirable when a waiting thread is
         // rescheduled; the loop only spins during forced wind-down recovery.
-        while (!lockContext.Lock(context, shouldBlock: true, lockBecauseOfWait: true, canInterrupt: false))
+        try
         {
-            context.PendingOperation = new LockBlocked(BlockedOperation.NotTimed, lockContext);
-            context.State = FrayThreadState.Blocked;
-            ScheduleNextOperationAndCheckDeadlock(true);
+            while (!lockContext.Lock(context, shouldBlock: true, lockBecauseOfWait: true, canInterrupt: false))
+            {
+                context.PendingOperation = new LockBlocked(BlockedOperation.NotTimed, lockContext);
+                context.State = FrayThreadState.Blocked;
+                ScheduleNextOperationAndCheckDeadlock(true);
+            }
+        }
+        finally
+        {
+            lockContext.RemoveWaiter(context);
         }
         if (canInterrupt)
         {
@@ -1053,20 +1060,27 @@ public sealed class RunContext
         ScheduleNextOperation(true);
 
         var start = Now;
-        // A loop is required: even when an unlock made this thread runnable, a
-        // third thread may have acquired the lock before this thread ran.
-        while (true)
+        try
         {
-            var canWait = !_clock.HasPassed(blockedUntil);
-            if (lockContext.Lock(context, canWait, lockBecauseOfWait: false, canInterrupt && canWait))
+            // A loop is required: even when an unlock made this thread runnable, a
+            // third thread may have acquired the lock before this thread ran.
+            while (true)
             {
-                return true;
+                var canWait = !_clock.HasPassed(blockedUntil);
+                if (lockContext.Lock(context, canWait, lockBecauseOfWait: false, canInterrupt && canWait))
+                {
+                    return true;
+                }
+                if (!canWait)
+                {
+                    return GaveUp(start);
+                }
+                Block(context, new LockBlocked(blockedUntil, lockContext), canInterrupt ? Interrupts.All : Interrupts.None);
             }
-            if (!canWait)
-            {
-                return GaveUp(start);
-            }
-            Block(context, new LockBlocked(blockedUntil, lockContext), canInterrupt ? Interrupts.All : Interrupts.None);
+        }
+        finally
+        {
+            lockContext.RemoveWaiter(context);
         }
     }
 

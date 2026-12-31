@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using Fray.Core;
+using Fray.Core.Randomness;
+using Fray.Core.Scheduling;
 using Fray.TargetLibrary;
 using Xunit;
 
@@ -76,6 +78,7 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("Library")]
     [InlineData("Scheduler")]
     [InlineData("SchedulerOfThePool")]
+    [InlineData("Yield")]
     public void ThreadsCanWaitInTheMiddleOfACall(string how)
     {
         var target = Target("ACallLeadsToTheLibrary", how);
@@ -405,14 +408,16 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
 
     /// <summary>The others must not go on earlier, either. It does not matter what the library waits for.</summary>
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void AReplayIsMorePatientWithALibrary(bool isLocked)
+    [InlineData("SomebodyLooksSoonAfterACall", "It has just done something.", false)]
+    [InlineData("SomebodyLooksSoonAfterACall", "It has just done something.", true)]
+    [InlineData("TheBugComesRightAfterACall", "This always happens.", false)]
+    [InlineData("TheBugComesRightAfterACall", "This always happens.", true)]
+    public void AReplayIsMorePatientWithALibrary(string method, string message, bool isLocked)
     {
-        var target = Target<Action<Action>>("SomebodyLooksSoonAfterACall");
+        var target = Target<Action<Action>>(method);
         var library = Exclusive.With("Monitor");
         var time = 0;
-        FindsAndReplays(() => target(() => library.Run(() => Thread.Sleep(time))), "It has just done something.",
+        FindsAndReplays(() => target(() => library.Run(() => Thread.Sleep(time))), message,
             prepare: isReplay =>
             {
                 if (isReplay && isLocked)
@@ -545,6 +550,9 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
             var replay = FrayTestRunner.Run(target, FrayConfiguration.Replay(exploration.ReportPath!));
             Assert.True(replay.ReplayDivergence == null, $"{scheduler}: {replay.ReplayDivergence}");
             Assert.Equal(message, replay.BugFound?.Message);
+            // No more steps than that, either.
+            Assert.Equal(exploration.FailingSchedule!.Select(step => (step.Scheduled, step.Operation)),
+                replay.FailingSchedule!.Select(step => (step.Scheduled, step.Operation)));
         }
         finally
         {
@@ -581,6 +589,57 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
         Assert.Contains("Not rewritten: ", result.ErrorReport);
         FindsDeadlock(Target("DeadlockWithALibrary", "SpinLock"), timeoutMs: 2_000);
         FindsDeadlock(Target("DeadlockOfTwoLibraries"), timeoutMs: 2_000);
+    }
+
+    /// <summary>
+    /// Another one is unwound meanwhile, and releases the lock for which the first one had to wait before. This must not
+    /// matter to it anymore.
+    /// </summary>
+    [Fact]
+    public void AThreadCanWaitInALibraryAfterADeadlock()
+    {
+        var target = Target<Action<Action>>("DeadlockWithACleanUp");
+        using var signal = new SemaphoreSlim(0);
+        var count = 0;
+        Thread? waiting = null;
+        var couldBeChosen = false;
+        var result = FrayTestRunner.Run(() => target(() =>
+        {
+            if (Interlocked.Increment(ref count) % 2 == 0)
+            {
+                signal.Release();
+                return;
+            }
+            Volatile.Write(ref waiting, Thread.CurrentThread);
+            signal.Wait();
+            Thread.Sleep(3);
+            Volatile.Write(ref waiting, null);
+        }), new FrayConfiguration
+        {
+            Iterations = 150,
+            SchedulerFactory = randomness => new WatchedScheduler(randomness, enabled =>
+                couldBeChosen |= enabled.Any(thread => thread.Thread == Volatile.Read(ref waiting))),
+            Seed = 17,
+            ExploreMode = true,
+            IterationTimeoutMs = 20_000,
+        });
+        Assert.True(result.BugFound is DeadlockException, $"{result.BugFound}");
+        Assert.Equal(150, result.Iterations);
+        Assert.False(couldBeChosen);
+    }
+
+    /// <param name="look">Gets the threads that can go on at every step.</param>
+    private sealed class WatchedScheduler(IRandomness randomness, Action<IReadOnlyList<ThreadContext>> look) : IScheduler
+    {
+        private readonly RandomScheduler _scheduler = new(randomness);
+
+        public ThreadContext ScheduleNextOperation(IReadOnlyList<ThreadContext> threads, IReadOnlyCollection<ThreadContext> allThreads)
+        {
+            look(threads);
+            return _scheduler.ScheduleNextOperation(threads, allThreads);
+        }
+
+        public IScheduler NextIteration(IRandomness randomness) => new WatchedScheduler(randomness, look);
     }
 
     /// <summary>As the first request of all, for example.</summary>

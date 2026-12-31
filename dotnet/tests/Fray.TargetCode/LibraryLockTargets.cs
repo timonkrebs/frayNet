@@ -142,7 +142,12 @@ public static class LibraryLockTargets
     {
         var exclusive = Exclusive.With("Monitor");
         var count = 0;
-        void Use() => exclusive.Run(() => count++);
+        void Use()
+        {
+            exclusive.Run(() => count++);
+            // The library does not get to the test in there, and Fray only notices the thread once the call goes on.
+            exclusive.Run(Counter.Increment);
+        }
         Both(() =>
         {
             var signal = new TaskCompletionSource();
@@ -192,6 +197,11 @@ public static class LibraryLockTargets
                         TaskCreationOptions.None, new NoticingScheduler(Use)).Unwrap();
                     (how == "Scheduler" ? signal.SetResult : (Action)(() => Task.Run(signal.SetResult)))();
                     break;
+                case "Yield":
+                    SynchronizationContext.SetSynchronizationContext(new NoticingContext(Use));
+                    end = YieldAsync();
+                    SynchronizationContext.SetSynchronizationContext(null);
+                    break;
             }
             end.Wait();
         });
@@ -204,6 +214,8 @@ public static class LibraryLockTargets
         }
 
         static async Task WaitForAsync(Task task) => await task;
+
+        static async Task YieldAsync() => await Task.Yield();
     }
 
     private sealed class NoticingContext : SynchronizationContext
@@ -373,17 +385,18 @@ public static class LibraryLockTargets
         {
             var tell = report;
             tell("begin");
+            if (!duringACall)
+            {
+                Enter();
+                Thread.Yield();
+                tell("went on");
+                return;
+            }
+            using var source = new CancellationTokenSource();
+            source.Token.Register(Enter);
             try
             {
-                if (duringACall)
-                {
-                    using var barrier = new Barrier(1, _ => Enter());
-                    barrier.SignalAndWait();
-                }
-                else
-                {
-                    Enter();
-                }
+                source.Cancel();
                 Thread.Yield();
                 tell("went on");
             }
@@ -809,6 +822,13 @@ public static class LibraryLockTargets
         }, () => Expect(Volatile.Read(ref steps) != 2, "It has just done something."));
     }
 
+    /// <summary>After the last step comes the call, and then the bug.</summary>
+    public static void TheBugComesRightAfterACall(Action call) => Run(() =>
+    {
+        call();
+        throw new InvalidOperationException("This always happens.");
+    }, () => Thread.Yield(), () => Thread.Yield());
+
     /// <summary>
     /// Always fails. Who goes on after the call matters to the others, although this is not a step: the numbers and the
     /// time are the same for all of them.
@@ -920,6 +940,36 @@ public static class LibraryLockTargets
         var log = Exclusive.With("Monitor");
         var customer = new Customer();
         Run(() => log.Run(() => string.Concat("Customer with ", customer)), () => customer.Change(log));
+    }
+
+    /// <param name="cleanUp">Both threads do this after the deadlock, before they leave the lock that they have.</param>
+    public static void DeadlockWithACleanUp(Action cleanUp)
+    {
+        object first = new(), second = new();
+        void Use(object one, object other)
+        {
+            // Not even a field can be read after a deadlock.
+            var action = cleanUp;
+            var hasBoth = false;
+            lock (one)
+            {
+                try
+                {
+                    lock (other)
+                    {
+                        hasBoth = true;
+                    }
+                }
+                finally
+                {
+                    if (!hasBoth)
+                    {
+                        action();
+                    }
+                }
+            }
+        }
+        Run(() => Use(first, second), () => Use(second, first));
     }
 
     public static void DeadlockOfTwoLibraries()

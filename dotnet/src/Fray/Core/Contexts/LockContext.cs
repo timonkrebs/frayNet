@@ -42,6 +42,12 @@ public abstract class LockContext : Acquirable, IInterruptibleContext
     public abstract bool IsLockHolder(ThreadContext thread);
 
     public abstract bool UnblockThread(ThreadContext thread, InterruptionType type);
+
+    /// <summary>
+    /// The thread does not wait for the lock anymore. If it was unwound in the middle of that, it goes on by itself. Then
+    /// nobody may wake it when the lock is released.
+    /// </summary>
+    public abstract void RemoveWaiter(ThreadContext thread);
 }
 
 /// <summary>
@@ -177,4 +183,6 @@ public sealed class ReentrantLockContext : LockContext
         }
         return false;
     }
+
+    public override void RemoveWaiter(ThreadContext thread) => _lockWaiters.Remove(thread.Index);
 }

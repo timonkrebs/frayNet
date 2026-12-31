@@ -635,6 +635,35 @@ jobs:
         run: |
           for f in net8.0 net10.0; do experiments/coverage.sh $f || failed=1; done
           exit ${failed:-0}
+  # Does it matter if threads lose the processor for a while, anywhere in the engine? Then others go on without them.
+  chaos:
+    if: contains(github.event.head_commit.message, 'the chaos experiment')
+    name: chaos (.NET ${{ matrix.version }}, ${{ matrix.tests }}, one of ${{ matrix.places }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        version: [8, 10, 11]
+        tests: [like, replay]
+        places: [100, 400, 1500]
+        exclude:
+          - {tests: replay, places: 100}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+            11.0.x
+      - name: Add delays
+        run: |
+          python3 experiments/chaos.py patch dotnet
+          dotnet build dotnet/tests/Fray.Tests/Fray.Tests.csproj -c Release -f net${{ matrix.version }}.0 --nologo -v q -clp:ErrorsOnly
+      - name: Test again and again
+        run: python3 experiments/chaos.py run dotnet ${{ matrix.version }} 40 ${{ matrix.places }} ${{ matrix.tests }}
   # Whether the tests notice deliberate mistakes.
   mutations:
     if: contains(github.event.head_commit.message, 'the mutations experiment')

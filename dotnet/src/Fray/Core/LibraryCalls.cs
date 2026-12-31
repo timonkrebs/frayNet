@@ -9,6 +9,9 @@ namespace Fray.Core;
 /// </summary>
 internal sealed class LibraryCalls
 {
+    /// <summary>In case that the machine has a lot of other things to do.</summary>
+    private const int MaxWaitMs = 1000;
+
     /// <summary>Where each method goes on, from the outermost one to the innermost one of the library.</summary>
     private readonly int[] _places;
 
@@ -97,7 +100,4 @@ internal sealed class LibraryCalls
         open.Signal();
         RealWait.Uninterrupted(() => open.Wait(MaxWaitMs));
     }
-
-    /// <summary>In case that the machine has a lot of other things to do.</summary>
-    private const int MaxWaitMs = 1000;
 }

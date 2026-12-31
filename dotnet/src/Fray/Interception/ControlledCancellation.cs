@@ -530,12 +530,12 @@ internal static class CancellationCallbacks
 
     private static void Run(Callback callback, Action body)
     {
+        using var call = RunContext.BeginCall();
         if (FrayRuntime.ContextOfCallback() is not { } runContext)
         {
             LibraryCode.Call(body);
             return;
         }
-        using var call = RunContext.BeginCall();
         callback.Thread = FrayRuntime.CurrentThreadContext;
         Running(runContext).Add(callback);
         try
@@ -555,7 +555,7 @@ internal static class CancellationCallbacks
         }
     }
 
-    /// <summary>Null unless another thread is running the callback.</summary>
+    /// <summary>Null unless another thread under Fray's control is running the callback.</summary>
     private static Callback? FindRunning(RunContext runContext, CancellationTokenRegistration registration) =>
         registration == default
             ? null
@@ -568,7 +568,10 @@ internal static class CancellationCallbacks
         if (FindRunning(runContext, registration) is { } callback)
         {
             runContext.WaitUntil(callback, ResourceType.Callback, () => !Running(runContext).Contains(callback));
+            return;
         }
+        // Any other thread may be running it as well. Then .NET really waits.
+        LibraryCode.Dispose(registration);
     }
 
     public static ValueTask WaitForEndAsync(RunContext runContext, CancellationTokenRegistration registration)
@@ -576,7 +579,7 @@ internal static class CancellationCallbacks
         using var call = RunContext.BeginCall();
         if (FindRunning(runContext, registration) is not { } callback)
         {
-            return default;
+            return TaskHooks.OnValueTask(LibraryCode.DisposeAsync(registration));
         }
         callback.End ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         return new ValueTask(ControlledTask.Track(callback.End.Task));

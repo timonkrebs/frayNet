@@ -102,6 +102,8 @@ public sealed class ReadLockContext : LockContext
         }
         return false;
     }
+
+    public override void RemoveWaiter(ThreadContext thread) => _lockWaiters.Remove(thread.Index);
 }
 
 /// <summary>
@@ -205,6 +207,8 @@ public sealed class WriteLockContext : LockContext
         }
         return false;
     }
+
+    public override void RemoveWaiter(ThreadContext thread) => _lockWaiters.Remove(thread.Index);
 
     internal void UnlockWaiters()
     {
