@@ -86,8 +86,10 @@ public static class ControlledTask
         {
             return complete();
         }
+        using var call = RunContext.BeginCall();
         PrepareCompletion(runContext, task);
-        var isFirst = complete();
+        // Whatever waits for the task may go on in there.
+        var isFirst = LibraryCode.Call(complete);
         runContext.GoOnUnwinding();
         return isFirst;
     }
@@ -100,6 +102,7 @@ public static class ControlledTask
     {
         if (IsTracked(task) && FrayRuntime.ControlledContext() is { } runContext)
         {
+            using var call = RunContext.BeginCall();
             runContext.BeforeObjectOperation(task, MemoryOpType.MemoryWrite);
             PrepareCompletion(runContext, task);
         }
@@ -107,6 +110,7 @@ public static class ControlledTask
 
     private static void PrepareCompletion(RunContext runContext, Task task)
     {
+        using var call = RunContext.BeginCall();
         TakeLibraries(runContext, task);
         runContext.ForeignTasks.BeforeCompletion(task);
     }
@@ -200,7 +204,7 @@ public static class ControlledTask
         if (!task.IsCompleted && SchedulerOf(task) is { } scheduler and not CarrierScheduler &&
             scheduler != TaskScheduler.Default)
         {
-            TryRunInline(task);
+            LibraryCode.Call(TryRunInline, task);
         }
     }
 
@@ -214,6 +218,7 @@ public static class ControlledTask
     internal static bool Await(RunContext runContext, Task task, ResourceType type = ResourceType.Task,
         long blockedUntil = BlockedOperation.NotTimed, CancellationToken cancellationToken = default)
     {
+        using var call = RunContext.BeginCall();
         task = Controlled(task);
         if (!task.IsCompleted)
         {
@@ -448,12 +453,14 @@ public static class ControlledTask
         {
             return Task.CompletedTask;
         }
+        using var call = RunContext.BeginCall();
         var completion = new TaskCompletionSource();
         Track(completion.Task);
         ModelTimer? timer = null;
         var use = UseOf(runContext, completion.Task);
         var cancellation = CancellationCallbacks.React(runContext, cancellationToken, () =>
         {
+            using var call = RunContext.BeginCall();
             BeforeCompletion(completion.Task);
             if (completion.Task.IsCompleted)
             {
@@ -497,6 +504,7 @@ public static class ControlledTask
     /// </summary>
     internal static void OnAnyOf(RunContext runContext, IReadOnlyCollection<Task> tasks)
     {
+        using var call = RunContext.BeginCall();
         foreach (var task in tasks)
         {
             UseOf(runContext, task).IsOneOfSeveral |= tasks.Count > 1;
@@ -710,9 +718,12 @@ public static class ControlledTask
         public static TimeProvider InsteadOf(TimeProvider timeProvider, RunContext runContext) =>
             ControlledTimeProvider.IsSystem(timeProvider) ? new CarrierTime(runContext) : timeProvider;
 
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
-            new Timer(ControlledCarrier.StartAt(_runContext, _runContext.DeadlineFor((long)dueTime.TotalMilliseconds),
-                () => true, () => callback(state), "timeout"));
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            using var call = RunContext.BeginCall();
+            return new Timer(ControlledCarrier.StartAt(_runContext,
+                _runContext.DeadlineFor((long)dueTime.TotalMilliseconds), () => true, () => callback(state), "timeout"));
+        }
 
         private sealed class Timer : ITimer
         {

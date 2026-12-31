@@ -21,7 +21,8 @@ public static class ControlledChannel
     public static Channel<T> CreateBounded<T>(BoundedChannelOptions options) => CreateBounded<T>(options, null);
 
     public static Channel<T> CreateBounded<T>(BoundedChannelOptions options, Action<T>? itemDropped) =>
-        new ModelledChannel<T>(Channel.CreateBounded(options, itemDropped), options.Capacity,
+        new ModelledChannel<T>(Channel.CreateBounded<T>(options,
+                itemDropped == null ? null : item => LibraryCode.Call(itemDropped, item)), options.Capacity,
             dropsItems: options.FullMode != BoundedChannelFullMode.Wait,
             allowsSynchronousContinuations: options.AllowSynchronousContinuations);
 

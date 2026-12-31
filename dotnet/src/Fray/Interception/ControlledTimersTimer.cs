@@ -290,6 +290,7 @@ public static class ControlledTimersTimer
 
     private static void BeforeReading(EventTimer timer)
     {
+        using var call = RunContext.BeginCall();
         if (BeforeOperation(timer, MemoryOpType.MemoryRead, out var runContext))
         {
             // A loop can wait until the timer has ticked for the last time, for example.

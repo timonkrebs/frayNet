@@ -211,6 +211,7 @@ public static class ControlledReaderWriterLockSlim
 
     private static bool Enter(RunContext runContext, ReaderWriterLockSlim rwLock, Mode mode, int millisecondsTimeout)
     {
+        using var call = RunContext.BeginCall();
         using var limit = runContext.LimitWait(millisecondsTimeout);
         runContext.BeforeObjectOperation(rwLock, MemoryOpType.MemoryWrite);
         ThrowIfDisposed(rwLock);
@@ -300,6 +301,7 @@ public static class ControlledReaderWriterLockSlim
         {
             return false;
         }
+        using var call = RunContext.BeginCall();
         runContext.BeforeObjectOperation(rwLock, MemoryOpType.MemoryWrite);
         var model = GetModel(runContext, rwLock);
         // Throws if the thread does not hold the lock.
@@ -314,31 +316,34 @@ public static class ControlledReaderWriterLockSlim
 
     public static void Dispose(ReaderWriterLockSlim rwLock)
     {
-        if (FrayRuntime.ControlledContext() is { } runContext)
+        if (FrayRuntime.ControlledContext() is not { } runContext)
         {
-            runContext.BeforeObjectOperation(rwLock, MemoryOpType.MemoryWrite);
-            if (IsDisposed(rwLock))
-            {
-                return;
-            }
-            var model = GetModel(runContext, rwLock);
-            if (model.HasWaiting)
-            {
-                // Throws. .NET has the same exception for this as for a thread that is still inside.
-                using var used = new ReaderWriterLockSlim();
-                used.EnterReadLock();
-                try
-                {
-                    used.Dispose();
-                }
-                finally
-                {
-                    used.ExitReadLock();
-                }
-            }
-            // Throws if the thread is still inside.
-            model.Current.Holds.Dispose();
+            rwLock.Dispose();
+            return;
         }
+        using var call = RunContext.BeginCall();
+        runContext.BeforeObjectOperation(rwLock, MemoryOpType.MemoryWrite);
+        if (IsDisposed(rwLock))
+        {
+            return;
+        }
+        var model = GetModel(runContext, rwLock);
+        if (model.HasWaiting)
+        {
+            // Throws. .NET has the same exception for this as for a thread that is still inside.
+            using var used = new ReaderWriterLockSlim();
+            used.EnterReadLock();
+            try
+            {
+                used.Dispose();
+            }
+            finally
+            {
+                used.ExitReadLock();
+            }
+        }
+        // Throws if the thread is still inside.
+        model.Current.Holds.Dispose();
         rwLock.Dispose();
     }
 
@@ -359,8 +364,15 @@ public static class ControlledReaderWriterLockSlim
 
     public static int GetRecursiveWriteCount(ReaderWriterLockSlim rwLock) => HeldBy(rwLock).RecursiveWriteCount;
 
-    private static ReaderWriterLockSlim HeldBy(ReaderWriterLockSlim rwLock) =>
-        FrayRuntime.ControlledContext() is { } runContext ? GetModel(runContext, rwLock).Current.Holds : rwLock;
+    private static ReaderWriterLockSlim HeldBy(ReaderWriterLockSlim rwLock)
+    {
+        if (FrayRuntime.ControlledContext() is not { } runContext)
+        {
+            return rwLock;
+        }
+        using var call = RunContext.BeginCall();
+        return GetModel(runContext, rwLock).Current.Holds;
+    }
 
     // -----------------------------------------------------------------
     // What others do
@@ -387,6 +399,7 @@ public static class ControlledReaderWriterLockSlim
         {
             return null;
         }
+        using var call = RunContext.BeginCall();
         runContext.BeforeObjectOperation(rwLock, MemoryOpType.MemoryRead);
         // A loop may wait for any number.
         runContext.Polled(false);

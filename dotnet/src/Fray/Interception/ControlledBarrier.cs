@@ -58,7 +58,7 @@ public static class ControlledBarrier
             LetOthersRun(barrier);
             try
             {
-                postPhaseAction(barrier);
+                LibraryCode.Call(postPhaseAction, barrier);
             }
             finally
             {
@@ -91,6 +91,7 @@ public static class ControlledBarrier
         {
             return barrier.SignalAndWait(millisecondsTimeout, cancellationToken);
         }
+        using var call = RunContext.BeginCall();
         using var limit = runContext.LimitWait(millisecondsTimeout);
         runContext.BeforeObjectOperation(barrier, MemoryOpType.MemoryWrite);
         // Does nothing if there are others to wait for. Otherwise, it ends the phase.
@@ -209,6 +210,7 @@ public static class ControlledBarrier
         {
             return add();
         }
+        using var call = RunContext.BeginCall();
         runContext.BeforeObjectOperation(barrier, MemoryOpType.MemoryWrite);
         var actionThread = ActionThread(barrier);
         if (actionThread == 0 || actionThread == Environment.CurrentManagedThreadId || IsDisposed(barrier) ||
@@ -239,6 +241,7 @@ public static class ControlledBarrier
             barrier.RemoveParticipants(participantCount);
             return;
         }
+        using var call = RunContext.BeginCall();
         runContext.BeforeObjectOperation(barrier, MemoryOpType.MemoryWrite);
         Update(runContext, barrier, () =>
         {
@@ -249,10 +252,15 @@ public static class ControlledBarrier
 
     public static void Dispose(Barrier barrier)
     {
-        var runContext = FrayRuntime.ControlledContext();
-        runContext?.BeforeObjectOperation(barrier, MemoryOpType.MemoryWrite);
+        if (FrayRuntime.ControlledContext() is not { } runContext)
+        {
+            barrier.Dispose();
+            return;
+        }
+        using var call = RunContext.BeginCall();
+        runContext.BeforeObjectOperation(barrier, MemoryOpType.MemoryWrite);
         barrier.Dispose();
-        runContext?.Wake(barrier);
+        runContext.Wake(barrier);
     }
 
     // -----------------------------------------------------------------
@@ -267,12 +275,14 @@ public static class ControlledBarrier
 
     private static T Read<T>(Barrier barrier, Func<T> read)
     {
-        if (FrayRuntime.ControlledContext() is { } runContext)
+        if (FrayRuntime.ControlledContext() is not { } runContext)
         {
-            runContext.BeforeObjectOperation(barrier, MemoryOpType.MemoryRead);
-            // A loop may wait for any value.
-            runContext.Polled(false);
+            return read();
         }
+        using var call = RunContext.BeginCall();
+        runContext.BeforeObjectOperation(barrier, MemoryOpType.MemoryRead);
+        // A loop may wait for any value.
+        runContext.Polled(false);
         return read();
     }
 }

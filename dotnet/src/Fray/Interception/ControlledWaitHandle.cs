@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using Fray.Core;
 using Fray.Core.Contexts;
@@ -86,6 +87,7 @@ public static class ControlledWaitHandle
         {
             return null;
         }
+        using var call = RunContext.BeginCall();
         var models = waitHandles.Select(waitHandle => GetModel(runContext, waitHandle)).OfType<WaitHandleContext>()
             .ToArray();
         if (models.Length == 0)
@@ -245,9 +247,23 @@ public static class ControlledWaitHandle
     {
         // Only .NET 11 allows this in every kind of apartment.
         if (millisecondsTimeout < Timeout.Infinite || (Environment.Version.Major < 11 && IsInSingleThreadedApartment) ||
-            Use(toSignal, toWaitOn) is not [var signaled, var awaited])
+            !TrySignal(toSignal, toWaitOn, out var awaited))
         {
             return WaitHandle.SignalAndWait(toSignal, toWaitOn, millisecondsTimeout, exitContext);
+        }
+        // Since .NET 11, Windows signals and waits in one go, and nothing else can end that.
+        return WaitForAll(new[] { awaited }, millisecondsTimeout,
+            ignoresInterrupts: Environment.Version.Major >= 11 && OperatingSystem.IsWindows());
+    }
+
+    /// <summary>Returns false if the real handles have to be used (see <see cref="Use"/>).</summary>
+    private static bool TrySignal(WaitHandle toSignal, WaitHandle toWaitOn, [NotNullWhen(true)] out WaitHandleContext? awaited)
+    {
+        using var call = RunContext.BeginCall();
+        awaited = null;
+        if (Use(toSignal, toWaitOn) is not [var signaled, var other])
+        {
+            return false;
         }
         var thread = FrayRuntime.CurrentThreadContext!;
         thread.CheckInterrupt();
@@ -262,8 +278,9 @@ public static class ControlledWaitHandle
             case MutexContext mutex:
                 using (var free = ControlledMutex.CreateFree(mutex))
                 {
-                    return WaitHandle.SignalAndWait(free, toWaitOn, millisecondsTimeout, exitContext);
+                    WaitHandle.SignalAndWait(free, toWaitOn, 0, exitContext: false); // Throws.
                 }
+                break;
             case EventHandleContext eventHandle:
                 eventHandle.Set();
                 break;
@@ -271,8 +288,7 @@ public static class ControlledWaitHandle
                 throw new InvalidOperationException(
                     "The WaitHandle cannot be signaled because it would exceed its maximum count.");
         }
-        // Since .NET 11, Windows signals and waits in one go, and nothing else can end that.
-        return WaitForAll(new[] { awaited }, millisecondsTimeout,
-            ignoresInterrupts: Environment.Version.Major >= 11 && OperatingSystem.IsWindows());
+        awaited = other;
+        return true;
     }
 }

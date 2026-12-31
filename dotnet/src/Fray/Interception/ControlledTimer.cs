@@ -70,6 +70,7 @@ public static class ControlledTimer
             return Register(new Timer(callback, state, dueTime, period), callback, state);
         }
         Disposed.Change(dueTime, period);
+        using var call = RunContext.BeginCall();
         var timer = Register(new Timer(callback, state, Timeout.Infinite, Timeout.Infinite), callback, state);
         Start(runContext, timer, dueTime, period);
         return timer;
@@ -138,6 +139,7 @@ public static class ControlledTimer
     /// </summary>
     internal static void TakeOver(RunContext runContext, Timer timer, long dueTime, long period)
     {
+        using var call = RunContext.BeginCall();
         var isKnown = true;
         runContext.StateOf(timer, () =>
         {

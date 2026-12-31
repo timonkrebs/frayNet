@@ -58,6 +58,10 @@ public abstract class Exclusive
         }
     }
 
+    /// <summary>Does the same as soon as the task has completed, on the thread that has completed it.</summary>
+    public Task RunAfter(Task task, Action action) => task.ContinueWith(_ => Run(action), CancellationToken.None,
+        TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+
     private sealed class WithMonitor : Exclusive
     {
         private readonly object _gate = new();

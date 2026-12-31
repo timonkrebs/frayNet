@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Threading.Channels;
 using Fray.TargetLibrary;
 using static Fray.TargetCode.Check;
 
@@ -135,6 +136,110 @@ public static class LibraryLockTargets
         Expect(sum == 3 && items.Count == 0, $"The sum is {sum}.");
     }
 
+    /// <summary>In the middle of a call that Fray knows, each of the threads has to wait for the library.</summary>
+    /// <param name="how">What calls the code that uses the library.</param>
+    public static void ACallLeadsToTheLibrary(string how)
+    {
+        var exclusive = Exclusive.With("Monitor");
+        var count = 0;
+        void Use() => exclusive.Run(() => count++);
+        Both(() =>
+        {
+            var signal = new TaskCompletionSource();
+            var end = Task.CompletedTask;
+            switch (how)
+            {
+                case "Await":
+                    end = UseAfterAsync(signal.Task);
+                    signal.SetResult();
+                    break;
+                case "Barrier":
+                    using (var barrier = new Barrier(1, _ => Use()))
+                    {
+                        barrier.SignalAndWait();
+                    }
+                    break;
+                case "Cancel":
+                    using (var source = new CancellationTokenSource())
+                    {
+                        source.Token.Register(Use);
+                        source.Cancel();
+                    }
+                    break;
+                case "Channel":
+                    var items = Channel.CreateUnbounded<int>(new UnboundedChannelOptions { AllowSynchronousContinuations = true });
+                    end = UseAfterAsync(items.Reader.ReadAsync().AsTask());
+                    items.Writer.TryWrite(1);
+                    break;
+                case "Context":
+                    SynchronizationContext.SetSynchronizationContext(new NoticingContext(Use));
+                    end = WaitForAsync(signal.Task);
+                    SynchronizationContext.SetSynchronizationContext(null);
+                    signal.SetResult();
+                    break;
+                case "DroppedItem":
+                    var options = new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite };
+                    var writer = Channel.CreateBounded<int>(options, _ => Use()).Writer;
+                    Expect(writer.TryWrite(1) && writer.TryWrite(2), "There is no place.");
+                    break;
+                case "Library":
+                    end = exclusive.RunAfter(signal.Task, Use);
+                    signal.SetResult();
+                    break;
+                case "Scheduler":
+                case "SchedulerOfThePool":
+                    end = Task.Factory.StartNew(() => WaitForAsync(signal.Task), CancellationToken.None,
+                        TaskCreationOptions.None, new NoticingScheduler(Use)).Unwrap();
+                    (how == "Scheduler" ? signal.SetResult : (Action)(() => Task.Run(signal.SetResult)))();
+                    break;
+            }
+            end.Wait();
+        });
+        Expect(count >= 2, $"The count is {count}.");
+
+        async Task UseAfterAsync(Task task)
+        {
+            await task;
+            Use();
+        }
+
+        static async Task WaitForAsync(Task task) => await task;
+    }
+
+    private sealed class NoticingContext : SynchronizationContext
+    {
+        private readonly Action _onPost;
+
+        public NoticingContext(Action onPost) => _onPost = onPost;
+
+        public override void Post(SendOrPostCallback d, object? state)
+        {
+            _onPost();
+            base.Post(d, state);
+        }
+    }
+
+    private sealed class NoticingScheduler : TaskScheduler
+    {
+        private readonly Action _onTask;
+
+        public NoticingScheduler(Action onTask) => _onTask = onTask;
+
+        protected override void QueueTask(Task task)
+        {
+            _onTask();
+            ThreadPool.QueueUserWorkItem(_ => TryExecuteTask(task));
+        }
+
+        protected override bool TryExecuteTaskInline(Task task, bool taskWasPreviouslyQueued)
+        {
+            _onTask();
+            return false;
+        }
+
+        protected override IEnumerable<Task> GetScheduledTasks() => Array.Empty<Task>();
+    }
+
     /// <summary>.NET asks the test how to wait.</summary>
     public static void AContextTakesPartInWaits()
     {
@@ -250,21 +355,35 @@ public static class LibraryLockTargets
     }
 
     /// <summary>Another thread waits for the lock, which nobody releases before the end.</summary>
+    /// <param name="duringACall">Whether it does so in the middle of a call that Fray knows.</param>
     /// <param name="report">Gets to know what the other thread does.</param>
-    public static void OneThreadNeverGetsTheLock(Exclusive exclusive, Action<string> report)
+    public static void OneThreadNeverGetsTheLock(Exclusive exclusive, bool duringACall, Action<string> report)
     {
         exclusive.Enter();
         var isWaiting = false;
-        var thread = new Thread(() =>
+        void Enter()
         {
             var (library, tell) = (exclusive, report);
-            tell("begin");
             // This is the last step before it waits.
             Volatile.Write(ref isWaiting, true);
             library.Enter();
             tell("got the lock");
+        }
+        var thread = new Thread(() =>
+        {
+            var tell = report;
+            tell("begin");
             try
             {
+                if (duringACall)
+                {
+                    using var barrier = new Barrier(1, _ => Enter());
+                    barrier.SignalAndWait();
+                }
+                else
+                {
+                    Enter();
+                }
                 Thread.Yield();
                 tell("went on");
             }

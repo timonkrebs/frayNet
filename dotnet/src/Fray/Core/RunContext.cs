@@ -563,7 +563,14 @@ public sealed class RunContext
     /// on the machine in .NET, and with it what can run at the same time. A replay has to do the same
     /// on every machine.
     /// </summary>
-    internal int ProcessorCount => _processorCount ??= 2 + (int)((uint)Randomness.NextInt() % 3);
+    internal int ProcessorCount
+    {
+        get
+        {
+            using var call = BeginCall();
+            return _processorCount ??= 2 + (int)((uint)Randomness.NextInt() % 3);
+        }
+    }
 
     private int? _processorCount;
 
@@ -836,8 +843,11 @@ public sealed class RunContext
     /// </summary>
     /// <param name="isTick">Whether it belongs to a timer that can start itself again.</param>
     /// <param name="kind">See <see cref="Clock.StartTimer"/>.</param>
-    internal ModelTimer StartTimer(long deadline, Action elapsed, bool isTick = false, Func<WaitKind>? kind = null) =>
-        _clock.StartTimer(deadline, elapsed, isTick, kind);
+    internal ModelTimer StartTimer(long deadline, Action elapsed, bool isTick = false, Func<WaitKind>? kind = null)
+    {
+        using var call = BeginCall();
+        return _clock.StartTimer(deadline, elapsed, isTick, kind);
+    }
 
     internal int TimerCount => _clock.TimerCount;
 

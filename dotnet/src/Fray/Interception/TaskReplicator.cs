@@ -61,6 +61,7 @@ internal sealed class TaskReplicator
         }
         finally
         {
+            using var call = RunContext.BeginCall();
             _isOver = true;
             _injection?.Stop();
         }
@@ -72,6 +73,7 @@ internal sealed class TaskReplicator
 
     private Task CreateTask()
     {
+        using var call = RunContext.BeginCall();
         _threads++;
         _runningThreads++;
         var task = ControlledTaskCreation.Create(Execute);
@@ -79,16 +81,29 @@ internal sealed class TaskReplicator
         return task;
     }
 
+    private void StartNext()
+    {
+        Task? next = null;
+        using (RunContext.BeginCall())
+        {
+            _injection?.Stop();
+            _injection = null;
+            if (!_isOver && _threads < _maxThreads && _hasWork())
+            {
+                next = CreateTask();
+            }
+        }
+        if (next != null)
+        {
+            ControlledTaskCreation.Start(next, _scheduler);
+        }
+    }
+
     private void Execute()
     {
-        if (_runningThreads < _initialThreads)
+        if (!MayStartNextLater())
         {
             StartNext();
-        }
-        else if (_threads < _maxThreads && _runningThreads < MaxInjectedThreads)
-        {
-            _injection = ControlledCarrier.StartAt(_runContext, _runContext.DeadlineFor(InjectionDelayMs),
-                () => !_isOver, StartNext, "thread-injection", () => WaitKind.Pause);
         }
         try
         {
@@ -100,21 +115,34 @@ internal sealed class TaskReplicator
             _exceptions.Add(e);
             _isOver |= _stopsOnFailure;
         }
-        _runningThreads--;
-        if (_injection != null)
+        if (HasEnded())
         {
             StartNext();
         }
     }
 
-    private void StartNext()
+    /// <summary>Returns false if the next one has to start right now.</summary>
+    private bool MayStartNextLater()
     {
-        _injection?.Stop();
-        _injection = null;
-        if (!_isOver && _threads < _maxThreads && _hasWork())
+        using var call = RunContext.BeginCall();
+        if (_runningThreads < _initialThreads)
         {
-            ControlledTaskCreation.Start(CreateTask(), _scheduler);
+            return false;
         }
+        if (_threads < _maxThreads && _runningThreads < MaxInjectedThreads)
+        {
+            _injection = ControlledCarrier.StartAt(_runContext, _runContext.DeadlineFor(InjectionDelayMs),
+                () => !_isOver, StartNext, "thread-injection", () => WaitKind.Pause);
+        }
+        return true;
+    }
+
+    /// <summary>The current one is done. Returns whether the next one is waiting for a thread.</summary>
+    private bool HasEnded()
+    {
+        using var call = RunContext.BeginCall();
+        _runningThreads--;
+        return _injection != null;
     }
 }
 

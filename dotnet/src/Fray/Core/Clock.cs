@@ -794,8 +794,16 @@ internal sealed class ModelTimer
     /// <summary>When the clock has last looked at it.</summary>
     public int Round { get; set; }
 
-    public void Stop() => _clock.Stop(this);
+    public void Stop()
+    {
+        using var call = RunContext.BeginCall();
+        _clock.Stop(this);
+    }
 
     /// <summary>See <see cref="Clock.PutOff"/>.</summary>
-    public void PutOff() => _clock.PutOff(this);
+    public void PutOff()
+    {
+        using var call = RunContext.BeginCall();
+        _clock.PutOff(this);
+    }
 }

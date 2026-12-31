@@ -70,6 +70,7 @@ public static class ControlledCancellationTokenSource
         {
             return new CancellationTokenSource(millisecondsDelay);
         }
+        using var call = RunContext.BeginCall();
         var source = new CancellationTokenSource();
         StartTimer(runContext, source, millisecondsDelay);
         return source;
@@ -81,6 +82,7 @@ public static class ControlledCancellationTokenSource
         {
             return new CancellationTokenSource(delay);
         }
+        using var call = RunContext.BeginCall();
         // Rejects what .NET rejects.
         new CancellationTokenSource(delay).Dispose();
         var source = new CancellationTokenSource();
@@ -121,6 +123,7 @@ public static class ControlledCancellationTokenSource
     {
         if (!source.IsCancellationRequested && FrayRuntime.ControlledContext() is { } runContext)
         {
+            using var call = RunContext.BeginCall();
             runContext.ForeignTimeouts.LookAt(source);
             runContext.BeforeObjectOperation(source, MemoryOpType.MemoryRead);
             if (!runContext.Polled(source.IsCancellationRequested))
@@ -143,6 +146,7 @@ public static class ControlledCancellationTokenSource
     {
         if (FrayRuntime.ControlledContext() is { } runContext)
         {
+            using var call = RunContext.BeginCall();
             runContext.BeforeObjectOperation(source, MemoryOpType.MemoryWrite);
             // Throws if the source is disposed.
             _ = source.Token;
@@ -176,6 +180,7 @@ public static class ControlledCancellationTokenSource
         {
             return source.CancelAsync();
         }
+        using var call = RunContext.BeginCall();
         runContext.BeforeObjectOperation(source, MemoryOpType.MemoryWrite);
         if (source.IsCancellationRequested || IsDisposed(source))
         {
@@ -243,6 +248,7 @@ public static class ControlledCancellationTokenSource
 
     private static void CancelAfter(RunContext runContext, CancellationTokenSource source, long milliseconds)
     {
+        using var call = RunContext.BeginCall();
         runContext.BeforeObjectOperation(source, MemoryOpType.MemoryWrite);
         // Throws if the source is disposed.
         source.CancelAfter(Timeout.Infinite);
@@ -259,6 +265,7 @@ public static class ControlledCancellationTokenSource
         {
             return source.TryReset();
         }
+        using var call = RunContext.BeginCall();
         runContext.BeforeObjectOperation(source, MemoryOpType.MemoryWrite);
         if (!IsDisposed(source) && GetState(runContext, source).TimerHasElapsed)
         {
@@ -278,6 +285,7 @@ public static class ControlledCancellationTokenSource
         source.Dispose();
         if (FrayRuntime.ControlledContext() is { } runContext)
         {
+            using var call = RunContext.BeginCall();
             StopTimer(runContext, source);
         }
     }
@@ -335,6 +343,7 @@ public static class ControlledCancellationToken
         // the others go on.
         if (!token.IsCancellationRequested && FrayRuntime.ControlledContext() is { } runContext)
         {
+            using var call = RunContext.BeginCall();
             runContext.ForeignTimeouts.LookAt(token);
             var source = CancellationCallbacks.SourceOf(token);
             runContext.BeforeObjectOperation(source, MemoryOpType.MemoryRead);
@@ -421,11 +430,12 @@ public static class ControlledCancellationTokenRegistration
 {
     public static bool Unregister(ref CancellationTokenRegistration registration)
     {
-        if (registration != default && FrayRuntime.ControlledContext() is { } runContext)
+        if (registration == default || FrayRuntime.ControlledContext() is not { } runContext)
         {
-            runContext.BeforeObjectOperation(CancellationCallbacks.SourceOf(registration.Token),
-                MemoryOpType.MemoryWrite);
+            return registration.Unregister();
         }
+        using var call = RunContext.BeginCall();
+        runContext.BeforeObjectOperation(CancellationCallbacks.SourceOf(registration.Token), MemoryOpType.MemoryWrite);
         return registration.Unregister();
     }
 
@@ -525,6 +535,7 @@ internal static class CancellationCallbacks
             LibraryCode.Call(body);
             return;
         }
+        using var call = RunContext.BeginCall();
         callback.Thread = FrayRuntime.CurrentThreadContext;
         Running(runContext).Add(callback);
         try
@@ -553,6 +564,7 @@ internal static class CancellationCallbacks
 
     public static void WaitForEnd(RunContext runContext, CancellationTokenRegistration registration)
     {
+        using var call = RunContext.BeginCall();
         if (FindRunning(runContext, registration) is { } callback)
         {
             runContext.WaitUntil(callback, ResourceType.Callback, () => !Running(runContext).Contains(callback));
@@ -561,6 +573,7 @@ internal static class CancellationCallbacks
 
     public static ValueTask WaitForEndAsync(RunContext runContext, CancellationTokenRegistration registration)
     {
+        using var call = RunContext.BeginCall();
         if (FindRunning(runContext, registration) is not { } callback)
         {
             return default;
@@ -571,6 +584,7 @@ internal static class CancellationCallbacks
 
     public static WaitHandle GetWaitHandle(CancellationToken token)
     {
+        using var call = RunContext.BeginCall();
         var waitHandle = token.WaitHandle;
         var source = SourceOf(token);
         if (ControlledWaitHandle.RegisterEventOf(source, waitHandle, _ => token.IsCancellationRequested))
@@ -583,6 +597,7 @@ internal static class CancellationCallbacks
             {
                 if (FrayRuntime.ContextOfCallback() is { } runContext)
                 {
+                    using var call = RunContext.BeginCall();
                     SignalWaitHandle(runContext, source);
                 }
                 else

@@ -41,18 +41,21 @@ internal static class ParallelLoop
 
         public void Fail()
         {
+            using var call = RunContext.BeginCall();
             BeforeOperation(MemoryOpType.MemoryWrite);
             HasFailed = true;
         }
 
         public void Cancel()
         {
+            using var call = RunContext.BeginCall();
             BeforeOperation(MemoryOpType.MemoryWrite);
             _isCanceled = true;
         }
 
         public void Stop()
         {
+            using var call = RunContext.BeginCall();
             BeforeOperation(MemoryOpType.MemoryWrite);
             if (LowestBreakIteration != null)
             {
@@ -63,6 +66,7 @@ internal static class ParallelLoop
 
         public void Break(long iteration)
         {
+            using var call = RunContext.BeginCall();
             BeforeOperation(MemoryOpType.MemoryWrite);
             if (IsStopped)
             {
@@ -189,17 +193,24 @@ internal static class ParallelLoop
         var ranges = new Ranges(from, to, settings.MaxThreads ?? runContext.ProcessorCount);
         return Run(runContext, options, status => new TaskReplicator(runContext, settings, () =>
         {
-            // It depends on this who gets which iterations.
-            runContext.BeforeObjectOperation(ranges, MemoryOpType.MemoryWrite);
-            var range = ranges.FirstOfNextThread();
+            int range;
             var count = 1;
-            if (!ranges.TryTake(ref range, ref count, out var iteration, out var end) || status.HasEndedBefore(iteration))
+            long iteration;
+            long end;
+            using (RunContext.BeginCall())
             {
-                return;
+                // It depends on this who gets which iterations.
+                runContext.BeforeObjectOperation(ranges, MemoryOpType.MemoryWrite);
+                range = ranges.FirstOfNextThread();
+                if (!ranges.TryTake(ref range, ref count, out iteration, out end) || status.HasEndedBefore(iteration))
+                {
+                    return;
+                }
             }
             RunThread(status, passesState, localInit, localFinally, (state, local) =>
             {
-                do
+                var hasMore = true;
+                while (hasMore)
                 {
                     for (; iteration < end; iteration++)
                     {
@@ -214,9 +225,11 @@ internal static class ParallelLoop
                         }
                         local.Value = LibraryCode.Call(body, iteration, state?.Handle!, local.Value!);
                     }
+                    using var call = RunContext.BeginCall();
                     runContext.BeforeObjectOperation(ranges, MemoryOpType.MemoryWrite);
+                    hasMore = ranges.TryTake(ref range, ref count, out iteration, out end) &&
+                        !status.HasEndedBefore(iteration);
                 }
-                while (ranges.TryTake(ref range, ref count, out iteration, out end) && !status.HasEndedBefore(iteration));
             });
         }, hasWork: () => !ranges.AreEmpty, stopsOnFailure: true));
     }
@@ -456,12 +469,16 @@ internal static class ParallelLoop
             {
                 while (true)
                 {
-                    runContext.BeforeObjectOperation(actions, MemoryOpType.MemoryWrite);
-                    if (next == actions.Length)
+                    Action action;
+                    using (RunContext.BeginCall())
                     {
-                        return;
+                        runContext.BeforeObjectOperation(actions, MemoryOpType.MemoryWrite);
+                        if (next == actions.Length)
+                        {
+                            return;
+                        }
+                        action = actions[next++];
                     }
-                    var action = actions[next++];
                     try
                     {
                         LibraryCode.Call(action);

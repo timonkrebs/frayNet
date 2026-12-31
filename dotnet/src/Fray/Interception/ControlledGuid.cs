@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using Fray.Core;
 
 namespace Fray.Interception;
 
@@ -19,6 +20,7 @@ public static class ControlledGuid
     public static Guid NewGuid()
     {
         var original = Guid.NewGuid();
+        using var call = RunContext.BeginCall();
         if (RandomNumbers.CurrentRun is not { } runContext)
         {
             return original;

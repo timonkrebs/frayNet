@@ -24,6 +24,11 @@ internal static class RandomNumbers
     /// What <paramref name="source"/> gets its numbers from in this iteration. It may have been there
     /// before, for example in a static field, and still has to begin anew.
     /// </summary>
-    internal static Random? Of(object source) =>
-        CurrentRun is { } runContext ? runContext.StateOf(source, () => new Random(runContext.Randomness.NextInt())) : null;
+    internal static Random? Of(object source)
+    {
+        using var call = RunContext.BeginCall();
+        return CurrentRun is { } runContext
+            ? runContext.StateOf(source, () => new Random(runContext.Randomness.NextInt()))
+            : null;
+    }
 }

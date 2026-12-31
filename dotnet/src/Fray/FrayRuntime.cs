@@ -101,10 +101,27 @@ public static class FrayRuntime
     }
 
     /// <summary>
+    /// Has to be called before code that may really wait for something, if this can happen in the middle of a
+    /// <see cref="RunContext.BeginCall()"/>.
+    /// </summary>
+    /// <returns>What to pass to <see cref="OnReturn"/> afterwards.</returns>
+    internal static int OnLeave() => _engineDepth > 0 ? 0 : _currentThreadContext?.Presence.LeaveFrayForNow() ?? 0;
+
+    /// <summary>
     /// Has to be called after code that may really have waited for something, before Fray does anything else. If others have
     /// gone on without the thread, it waits for its turn.
     /// </summary>
-    internal static void OnReturn() => ContextOfCallback();
+    internal static void OnReturn(int depth = 0)
+    {
+        if (depth > 0)
+        {
+            _currentThreadContext!.Presence.ReturnToFray(depth);
+        }
+        else
+        {
+            ContextOfCallback();
+        }
+    }
 
     internal static void Install(RunContext context) => _activeContext = context;
 

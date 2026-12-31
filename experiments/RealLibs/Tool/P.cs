@@ -41,7 +41,7 @@ else
         var name = Path.GetFileName(Path.GetDirectoryName(report))!; if (!filter.IsMatch(name)) continue; var expected = name.Split('.')[0].Split('_')[^1];
         Console.WriteLine($"{name,-34}{Replay(Target("Bugs", name.Split('.')[0]), report, expected == "Deadlock" ? "Deadlock" : expected)}");
     }
-Console.WriteLine($"END {mode}: {bad} BAD, .NET {Environment.Version}"); dir.Delete(true); return bad == 0 ? 0 : 1;
+Console.WriteLine($"END {mode}: {bad} BAD, .NET {Environment.Version}"); try { dir.Delete(true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { /* Windows still uses it. */ } return bad == 0 ? 0 : 1;
 string Replay(Action target, string report, string expected)
 {
     var r = FrayTestRunner.Run(target, FrayConfiguration.Replay(report)); var found = r.BugFound == null ? "nothing" : r.BugFound.GetType().Name + ": " + r.BugFound.Message.Split('\n')[0];

@@ -69,6 +69,7 @@ public static class ControlledSemaphoreSlim
         {
             return semaphore.Wait(millisecondsTimeout, cancellationToken);
         }
+        using var call = RunContext.BeginCall();
         runContext.BeforeObjectOperation(semaphore, MemoryOpType.MemoryWrite);
         // Throws if the semaphore is disposed or the timeout invalid, but does not take anything.
         _ = semaphore.WaitAsync(millisecondsTimeout, Canceled);
@@ -84,6 +85,7 @@ public static class ControlledSemaphoreSlim
         {
             return semaphore.Wait(timeout, cancellationToken);
         }
+        using var call = RunContext.BeginCall();
         runContext.BeforeObjectOperation(semaphore, MemoryOpType.MemoryWrite);
         _ = semaphore.WaitAsync(timeout, Canceled);
         return Wait(runContext, semaphore, (long)timeout.TotalMilliseconds, cancellationToken);
@@ -134,6 +136,7 @@ public static class ControlledSemaphoreSlim
         {
             return semaphore.WaitAsync(millisecondsTimeout, cancellationToken);
         }
+        using var call = RunContext.BeginCall();
         runContext.BeforeObjectOperation(semaphore, MemoryOpType.MemoryWrite);
         _ = semaphore.WaitAsync(millisecondsTimeout, Canceled);
         return WaitAsync(runContext, semaphore, millisecondsTimeout, cancellationToken);
@@ -148,6 +151,7 @@ public static class ControlledSemaphoreSlim
         {
             return semaphore.WaitAsync(timeout, cancellationToken);
         }
+        using var call = RunContext.BeginCall();
         runContext.BeforeObjectOperation(semaphore, MemoryOpType.MemoryWrite);
         _ = semaphore.WaitAsync(timeout, Canceled);
         return WaitAsync(runContext, semaphore, (long)timeout.TotalMilliseconds, cancellationToken);
@@ -184,10 +188,14 @@ public static class ControlledSemaphoreSlim
         // As in .NET, this happens elsewhere and a moment later.
         var startEnd = ControlledCarrier.StartLater(runContext, () =>
         {
-            runContext.BeforeObjectOperation(semaphore, MemoryOpType.MemoryWrite);
-            // Until now, it could still get a permit.
-            var isInVain = model.AsyncWaits.Remove(wait);
-            ControlledTask.BeforeCompletion(task);
+            bool isInVain;
+            using (RunContext.BeginCall())
+            {
+                runContext.BeforeObjectOperation(semaphore, MemoryOpType.MemoryWrite);
+                // Until now, it could still get a permit.
+                isInVain = model.AsyncWaits.Remove(wait);
+                ControlledTask.BeforeCompletion(task);
+            }
             if (isInVain && cancellationToken.IsCancellationRequested)
             {
                 builder.SetException(new OperationCanceledException(cancellationToken));
@@ -199,6 +207,7 @@ public static class ControlledSemaphoreSlim
         }, "semaphore-wait");
         wait.End = () =>
         {
+            using var call = RunContext.BeginCall();
             timer?.Stop();
             cancellation.Unregister();
             startEnd();
@@ -224,6 +233,7 @@ public static class ControlledSemaphoreSlim
         {
             return UncontrolledCode.Signal(() => semaphore.Release(releaseCount));
         }
+        using var call = RunContext.BeginCall();
         runContext.BeforeObjectOperation(semaphore, MemoryOpType.MemoryWrite);
         if (releaseCount < 1)
         {
@@ -258,6 +268,7 @@ public static class ControlledSemaphoreSlim
         {
             return semaphore.CurrentCount;
         }
+        using var call = RunContext.BeginCall();
         runContext.BeforeObjectOperation(semaphore, MemoryOpType.MemoryRead);
         // A loop may wait for any value.
         runContext.Polled(false);

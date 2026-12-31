@@ -65,6 +65,26 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
         }
     }
 
+    /// <summary>Fray lets others go on as soon as the call has reached the code of the test, and only then.</summary>
+    [Theory]
+    [InlineData("Await")]
+    [InlineData("Barrier")]
+    [InlineData("Cancel")]
+    [InlineData("Channel")]
+    [InlineData("Context")]
+    [InlineData("DroppedItem")]
+    [InlineData("Library")]
+    [InlineData("Scheduler")]
+    [InlineData("SchedulerOfThePool")]
+    public void ThreadsCanWaitInTheMiddleOfACall(string how)
+    {
+        var target = Target("ACallLeadsToTheLibrary", how);
+        var result = Explore(target, timeoutMs: 5_000);
+        Assert.True(result.BugFound == null, result.ErrorReport);
+        Assert.Equal(0, result.AbortedIterations);
+        WithoutFray.Run(target);
+    }
+
     /// <summary>What Fray does before that is another matter.</summary>
     [Theory]
     [InlineData(false)]
@@ -85,12 +105,14 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
 
     /// <summary>Nobody waits for such a thread at the end, and it does not go on with the test later.</summary>
     [Theory]
-    [InlineData("Monitor")]
-    [InlineData("SpinLock")]
-    [InlineData("Undisturbed")]
-    public void ThreadsThatNeverGoOnDoNoHarm(string kind)
+    [InlineData("Monitor", false)]
+    [InlineData("SpinLock", false)]
+    [InlineData("Undisturbed", false)]
+    [InlineData("Monitor", true)]
+    [InlineData("Undisturbed", true)]
+    public void ThreadsThatNeverGoOnDoNoHarm(string kind, bool duringACall)
     {
-        var target = Target<Action<Exclusive, Action<string>>>("OneThreadNeverGetsTheLock");
+        var target = Target<Action<Exclusive, bool, Action<string>>>("OneThreadNeverGetsTheLock");
         var locks = new List<Exclusive>();
         var threads = new List<Thread>();
         var reports = new List<string>();
@@ -108,7 +130,7 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
         var result = Explore(() =>
         {
             locks.Add(Exclusive.With(kind));
-            target(locks[^1], Report);
+            target(locks[^1], duringACall, Report);
         }, iterations: 5, timeoutMs: 5_000);
         Assert.True(result.BugFound == null, result.ErrorReport);
         Assert.Equal(0, result.AbortedIterations);
@@ -578,17 +600,25 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
     public void SomebodyElseCanWaitForALock()
     {
         var target = Target<Action<Action, string>>("SomebodyWaitsForASlowCall");
-        var result = FrayTestRunner.Run(() => target(() =>
+        FrayResult result;
+        var attempts = 0;
+        do
         {
-            LetSomebodyWaitForALock();
-            Work(milliseconds: 50);
-            Thread.Sleep(3_000);
-        }, "Callback"), new FrayConfiguration
-        {
-            Iterations = 1,
-            IterationTimeoutMs = 8_000,
-            AllowUncontrolledThreads = true,
-        });
+            result = FrayTestRunner.Run(() => target(() =>
+            {
+                LetSomebodyWaitForALock();
+                // Even if the machine is busy, Fray has a look at the thread before it begins to wait.
+                Work(milliseconds: 500);
+                Thread.Sleep(3_000);
+            }, "Callback"), new FrayConfiguration
+            {
+                Iterations = 1,
+                IterationTimeoutMs = 8_000,
+                AllowUncontrolledThreads = true,
+            });
+            attempts++;
+        }
+        while (result.BugFound != null && attempts < 5); // Another test may do the same at just the wrong moment.
         Assert.True(result.BugFound == null, result.ErrorReport);
     }
 

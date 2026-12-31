@@ -68,38 +68,18 @@ internal sealed class TasksInOrder<TTask> : IAsyncEnumerable<TTask> where TTask 
         private async ValueTask<bool> FindNextAsync()
         {
             _isMoving = true;
-            var isOver = true;
+            var hasNext = false;
             try
             {
-                BeforeOperation();
-                // Whoever is disposed before the first use leaves the tasks to others.
-                if (!_hasStarted && !_hasEnded)
+                while (FindNext(out hasNext) is { } completion)
                 {
-                    _hasStarted = true;
-                    _hasEnded = _tasks._isEnumerated;
-                    _tasks._isEnumerated = true;
+                    await PendingValueTask.Await(ControlledTask.WaitAsync(completion, _cancellationToken)).ConfigureAwait(false);
                 }
-                while (!_hasEnded && _tasks._remaining > 0)
-                {
-                    if (_tasks._completed.TryDequeue(out var task))
-                    {
-                        _cancellationToken.ThrowIfCancellationRequested();
-                        _tasks._remaining--;
-                        Current = task;
-                        isOver = false;
-                        return true;
-                    }
-                    // As in .NET, whoever completes a task does not run the loop.
-                    _tasks._next = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                    var next = ControlledTask.WaitAsync(ControlledTask.Track(_tasks._next.Task), _cancellationToken);
-                    await PendingValueTask.Await(next).ConfigureAwait(false);
-                    BeforeOperation();
-                }
-                return false;
+                return hasNext;
             }
             finally
             {
-                if (isOver)
+                if (!hasNext)
                 {
                     End();
                 }
@@ -107,8 +87,35 @@ internal sealed class TasksInOrder<TTask> : IAsyncEnumerable<TTask> where TTask 
             }
         }
 
-        private void BeforeOperation() =>
+        /// <summary>Returns null, unless another task has to complete first.</summary>
+        private Task? FindNext(out bool hasNext)
+        {
+            using var call = RunContext.BeginCall();
             FrayRuntime.ControlledContext()?.BeforeObjectOperation(_tasks, MemoryOpType.MemoryWrite);
+            hasNext = false;
+            // Whoever is disposed before the first use leaves the tasks to others.
+            if (!_hasStarted && !_hasEnded)
+            {
+                _hasStarted = true;
+                _hasEnded = _tasks._isEnumerated;
+                _tasks._isEnumerated = true;
+            }
+            if (_hasEnded || _tasks._remaining == 0)
+            {
+                return null;
+            }
+            if (_tasks._completed.TryDequeue(out var task))
+            {
+                _cancellationToken.ThrowIfCancellationRequested();
+                _tasks._remaining--;
+                Current = task;
+                hasNext = true;
+                return null;
+            }
+            // As in .NET, whoever completes a task does not run the loop.
+            _tasks._next = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            return ControlledTask.Track(_tasks._next.Task);
+        }
 
         public ValueTask DisposeAsync()
         {

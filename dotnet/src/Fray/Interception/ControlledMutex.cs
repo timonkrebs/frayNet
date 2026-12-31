@@ -48,6 +48,7 @@ public static class ControlledMutex
 
     public static void ReleaseMutex(Mutex mutex)
     {
+        using var call = RunContext.BeginCall();
         if (ControlledWaitHandle.Use(mutex) is not [MutexContext model])
         {
             mutex.ReleaseMutex();
@@ -74,6 +75,7 @@ public static class ControlledMutex
         {
             return Register(name.Create(initiallyOwned, out createdNew), name);
         }
+        using var call = RunContext.BeginCall();
         createdNew = !name.ExistsElsewhere();
         if (Find(runContext, name) is { } existing)
         {
@@ -85,6 +87,7 @@ public static class ControlledMutex
 
     private static Mutex OpenExisting(MutexName name)
     {
+        using var call = RunContext.BeginCall();
         if (TryOpenExisting(name, out var result))
         {
             return result;
@@ -99,6 +102,7 @@ public static class ControlledMutex
 
     private static bool TryOpenExisting(MutexName name, [NotNullWhen(true)] out Mutex? result)
     {
+        using var call = RunContext.BeginCall();
         // Throws if the name is not valid.
         name.TryOpenExisting(out result);
         if (FrayRuntime.ControlledContext() is { } runContext && Find(runContext, name) is { } existing)

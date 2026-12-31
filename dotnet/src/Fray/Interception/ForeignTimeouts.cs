@@ -58,6 +58,7 @@ internal sealed class ForeignTimeouts
     /// <inheritdoc cref="LookAt(CancellationToken)"/>
     public void LookAt(CancellationTokenSource source)
     {
+        using var call = RunContext.BeginCall();
         if (source.IsCancellationRequested || !_known.Add(source))
         {
             return;

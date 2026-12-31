@@ -33,9 +33,10 @@ public static class ControlledBlockingCollection
         long blockedUntil, CancellationToken cancellationToken = default)
     {
         var thread = FrayRuntime.CurrentThreadContext!;
-        var models = collections.Select(collection => GetModel(runContext, collection)).ToList();
+        List<Model> models;
         using (RunContext.BeginCall())
         {
+            models = collections.Select(collection => GetModel(runContext, collection)).ToList();
             models.ForEach(model => model.Waiting.Add(thread));
         }
         try
@@ -232,6 +233,7 @@ public static class ControlledBlockingCollection
             });
             return;
         }
+        using var call = RunContext.BeginCall();
         runContext.BeforeObjectOperation(collection, MemoryOpType.MemoryWrite);
         var model = GetModel(runContext, collection);
         runContext.WaitUntil(model, ResourceType.BlockingCollection, () => model.Adding == 0);

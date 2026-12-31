@@ -73,12 +73,15 @@ internal sealed class AsyncParallelLoop<TItem>
 
     private void StartWorker()
     {
-        if (_possibleWorkers == 0)
+        using (RunContext.BeginCall())
         {
-            return;
+            if (_possibleWorkers == 0)
+            {
+                return;
+            }
+            _possibleWorkers--;
+            _activeWorkers++;
         }
-        _possibleWorkers--;
-        _activeWorkers++;
         if (_settings.Scheduler != TaskScheduler.Default)
         {
             ControlledTaskFactory.StartNew(Task.Factory, () => { _ = WorkAsync(); }, CancellationToken.None,
@@ -158,7 +161,7 @@ internal sealed class AsyncParallelLoop<TItem>
         {
             RecordException(e);
         }
-        if (--_activeWorkers > 0)
+        if (!IsLast())
         {
             return;
         }
@@ -172,6 +175,12 @@ internal sealed class AsyncParallelLoop<TItem>
             RecordException(e);
         }
         Complete();
+    }
+
+    private bool IsLast()
+    {
+        using var call = RunContext.BeginCall();
+        return --_activeWorkers == 0;
     }
 
     private void RecordException(Exception exception)

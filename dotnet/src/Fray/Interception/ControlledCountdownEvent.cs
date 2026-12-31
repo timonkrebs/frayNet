@@ -49,6 +49,7 @@ public static class ControlledCountdownEvent
         {
             return countdown.Wait(millisecondsTimeout, cancellationToken);
         }
+        using var call = RunContext.BeginCall();
         using var limit = runContext.LimitWait(millisecondsTimeout);
         runContext.BeforeObjectOperation(countdown, MemoryOpType.MemoryRead);
         // Throws if the event is disposed or the token canceled, even if the count is zero.
@@ -81,6 +82,7 @@ public static class ControlledCountdownEvent
             Update(countdown, () => countdown.Reset(count));
             return;
         }
+        using var call = RunContext.BeginCall();
         runContext.BeforeObjectOperation(countdown, MemoryOpType.MemoryWrite);
         var model = ModelOf(runContext, countdown);
         var initialCount = model.InitialCount ?? countdown.InitialCount;
@@ -122,6 +124,7 @@ public static class ControlledCountdownEvent
         {
             return UncontrolledCode.Signal(update);
         }
+        using var call = RunContext.BeginCall();
         runContext.BeforeObjectOperation(countdown, MemoryOpType.MemoryWrite);
         var (hadEnded, isSet) = (countdown.IsSet, IsEventSet(runContext, countdown));
         var result = update();
@@ -139,12 +142,14 @@ public static class ControlledCountdownEvent
 
     public static int GetCurrentCount(CountdownEvent countdown)
     {
-        if (FrayRuntime.ControlledContext() is { } runContext)
+        if (FrayRuntime.ControlledContext() is not { } runContext)
         {
-            runContext.BeforeObjectOperation(countdown, MemoryOpType.MemoryRead);
-            // A loop may wait for any value.
-            runContext.Polled(false);
+            return countdown.CurrentCount;
         }
+        using var call = RunContext.BeginCall();
+        runContext.BeforeObjectOperation(countdown, MemoryOpType.MemoryRead);
+        // A loop may wait for any value.
+        runContext.Polled(false);
         return countdown.CurrentCount;
     }
 
@@ -154,6 +159,7 @@ public static class ControlledCountdownEvent
         {
             return countdown.InitialCount;
         }
+        using var call = RunContext.BeginCall();
         runContext.BeforeObjectOperation(countdown, MemoryOpType.MemoryRead);
         runContext.Polled(false);
         return ModelOf(runContext, countdown).InitialCount ?? countdown.InitialCount;

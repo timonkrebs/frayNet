@@ -94,7 +94,7 @@ internal sealed class Presence
     {
         if (IsCurrent)
         {
-            Volatile.Write(ref _depthInFray, _depthInFray - 1);
+            Volatile.Write(ref _depthInFray, Math.Max(0, _depthInFray - 1));
         }
     }
 
@@ -131,6 +131,35 @@ internal sealed class Presence
         // It may try again on its way out.
         LeaveFray();
         return false;
+    }
+
+    /// <summary>
+    /// In the middle of what the thread does for Fray, it calls other code. If it really waits in there, others can go on
+    /// without it.
+    /// </summary>
+    /// <returns>What to pass to <see cref="ReturnToFray"/> afterwards.</returns>
+    public int LeaveFrayForNow()
+    {
+        if (!IsCurrent)
+        {
+            return 0;
+        }
+        var depth = _depthInFray;
+        Volatile.Write(ref _depthInFray, 0);
+        return depth;
+    }
+
+    /// <summary>The thread does the rest of what it has been doing for Fray before.</summary>
+    public void ReturnToFray(int depth)
+    {
+        // In this order: see TryArriveInFray.
+        Volatile.Write(ref _depthInFray, depth);
+        if (!WaitForTurn())
+        {
+            // It must not do the rest either. Whatever it tries on its way out fails as well.
+            Volatile.Write(ref _depthInFray, 0);
+            throw RunContext.Abort(Thread, new TargetTerminateException());
+        }
     }
 
     private bool WaitForTurn()

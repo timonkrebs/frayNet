@@ -166,6 +166,7 @@ public static class ControlledPeriodicTimer
     public static ValueTask<bool> WaitForNextTickAsync(PeriodicTimer timer, CancellationToken cancellationToken)
     {
         CancellationTokenHooks.OnToken(cancellationToken);
+        using var call = RunContext.BeginCall();
         if (!BeforeOperation(timer, MemoryOpType.MemoryWrite, out var runContext, out var time))
         {
             return TaskHooks.OnValueTaskWithResult(timer.WaitForNextTickAsync(cancellationToken));
