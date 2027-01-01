@@ -577,17 +577,19 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
     }
 
     /// <summary>What Fray has noted down does not matter anymore if the bug is not there anymore, for example.</summary>
+    /// <param name="before">If there are more steps before the bug, the replay does not come to the end of the notes.</param>
     [Theory]
-    [InlineData("OneThreadAlone")]
-    [InlineData("ManyThreads")]
-    public void AReplayOfSomethingElseGoesOnAsUsual(string method)
+    [InlineData("OneThreadAlone", 0)]
+    [InlineData("OneThreadAlone", 50)]
+    [InlineData("ManyThreads", 0)]
+    [InlineData("ManyThreads", 50)]
+    public void AReplayOfSomethingElseGoesOnAsUsual(string method, int before)
     {
         var target = Target<Action<Action>>("SomebodyLooksDuringACall");
         var anySteps = Target("OneThreadAlone");
         void Test()
         {
-            // The replay has not come to the end of the notes yet when it has to wait.
-            for (var i = 0; i < 50; i++)
+            for (var i = 0; i < before; i++)
             {
                 anySteps();
             }
@@ -809,9 +811,11 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
     public void FindsDeadlocksWithALibrary()
     {
         FindsDeadlock(Target("DeadlockInALog"), timeoutMs: 2_000);
+        var former = LetManyThreadsEnd();
         // .NET notices that somebody waits for a lock. So this does not take until the end of the time limit.
         var result = FindsDeadlock(Target("DeadlockWithALibrary", "Monitor"), timeoutMs: 20_000);
         Assert.InRange(result.ElapsedMilliseconds, 0, 12_000);
+        GC.KeepAlive(former);
     }
 
     /// <summary>The threads could also just wait for a server. So Fray gives them as much time as it can.</summary>
@@ -918,19 +922,23 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
     }
 
     /// <summary>
-    /// Somebody waits for a lock right before. Until .NET 10, it takes some time to find that out if many threads have come to
-    /// an end recently.
+    /// Until .NET 10, it takes some time afterwards to find out whether anybody has waited for a lock. So Fray does not ask for
+    /// that all the time.
     /// </summary>
+    /// <returns>To be kept alive. Otherwise, this is over as soon as .NET has collected them.</returns>
+    private static List<Thread> LetManyThreadsEnd() => Enumerable.Range(0, 10_000).Select(_ =>
+    {
+        var thread = new Thread(() => { }, maxStackSize: 256 * 1024);
+        thread.Start();
+        thread.Join();
+        return thread;
+    }).ToList();
+
+    /// <summary>Somebody waits for a lock right before.</summary>
     [Fact]
     public void ASlowCallUnderALockIsNoDeadlock()
     {
-        var former = Enumerable.Range(0, 10_000).Select(_ =>
-        {
-            var thread = new Thread(() => { }, maxStackSize: 256 * 1024);
-            thread.Start();
-            thread.Join();
-            return thread;
-        }).ToList();
+        var former = LetManyThreadsEnd();
         var target = Target<Action<Action>>("ASlowCallUnderALock");
         FrayResult result;
         var hasAnybodyElseWaited = false;
