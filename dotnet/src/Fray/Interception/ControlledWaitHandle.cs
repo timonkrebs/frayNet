@@ -82,12 +82,12 @@ public static class ControlledWaitHandle
     /// </summary>
     internal static WaitHandleContext[]? Use(params WaitHandle[] waitHandles)
     {
+        using var call = RunContext.BeginCall();
         var runContext = FrayRuntime.ControlledContext();
         if (runContext == null || waitHandles is not { Length: > 0 and <= MaxWaitHandles } || waitHandles.Contains(null))
         {
             return null;
         }
-        using var call = RunContext.BeginCall();
         var models = waitHandles.Select(waitHandle => GetModel(runContext, waitHandle)).OfType<WaitHandleContext>()
             .ToArray();
         if (models.Length == 0)

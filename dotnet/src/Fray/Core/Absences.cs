@@ -78,6 +78,25 @@ internal sealed class Absences
 
     public bool Contains(ThreadContext thread) => _all.Exists(absence => absence.Thread == thread);
 
+    /// <summary>
+    /// Whether the thread waits for something at the moment. Others may also have gone on without it because a library has
+    /// a lot to do.
+    /// </summary>
+    public bool IsWaiting(ThreadContext thread)
+    {
+        if (!Contains(thread))
+        {
+            return thread.State == FrayThreadState.Blocked;
+        }
+        if (Recording?.NextObservation() is not { } isWaiting)
+        {
+            // In this order, because it also waits once it is back.
+            isWaiting = thread.Presence.ReallyWaits && thread.Presence.IsAway;
+            Recording?.Observe(isWaiting);
+        }
+        return isWaiting;
+    }
+
     /// <summary>It is no longer the turn of the thread, because it really waits without Fray.</summary>
     public void Begin(ThreadContext thread, AbsenceReason reason)
     {

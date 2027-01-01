@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Threading.Channels;
 using Fray.TargetLibrary;
 using static Fray.TargetCode.Check;
+using ThreadState = System.Threading.ThreadState;
 
 namespace Fray.TargetCode;
 
@@ -727,6 +728,27 @@ public static class LibraryLockTargets
         Expect(!isLate, "The timer was faster.");
     }
 
+    /// <summary>
+    /// The second thread waits for the lock right before the call. The main thread waits for both in the code of another library.
+    /// </summary>
+    /// <param name="call">Takes some time in reality.</param>
+    public static void ASlowCallUnderALock(Action call)
+    {
+        var exclusive = Exclusive.With("Monitor");
+        var isNext = new ManualResetEventSlim();
+        Exclusive.With("Monitor").Run(() => Run(() => exclusive.Run(() =>
+        {
+            var slowCall = call;
+            isNext.Wait();
+            slowCall();
+        }), () =>
+        {
+            var library = exclusive;
+            isNext.Set();
+            library.Run(() => { });
+        }));
+    }
+
     /// <param name="call">Takes some time in reality, or needs something that <paramref name="report"/> does.</param>
     /// <param name="report">Is called again and again until the call has to be over.</param>
     public static void TimePassesDuringACall(Action call, Action report)
@@ -807,6 +829,22 @@ public static class LibraryLockTargets
             call();
             Volatile.Write(ref isBusy, false);
         }, () => Expect(!Volatile.Read(ref isBusy), "Somebody was busy."));
+    }
+
+    /// <summary>What somebody else sees at any time.</summary>
+    public static ThreadState StateDuringACall(Action call)
+    {
+        using var isReady = new ManualResetEventSlim();
+        var thread = new Thread(() =>
+        {
+            isReady.Set();
+            call();
+        });
+        thread.Start();
+        isReady.Wait();
+        var state = thread.ThreadState;
+        thread.Join();
+        return state;
     }
 
     /// <summary>

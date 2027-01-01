@@ -89,11 +89,11 @@ public static class ControlledTaskCombinators
     /// <summary>Null if .NET rejects the tasks.</summary>
     internal static Task<TTask>? FirstOf<TTask>(TTask[]? tasks) where TTask : Task
     {
+        using var call = RunContext.BeginCall();
         if (FrayRuntime.ControlledContext() is not { } runContext || tasks is not { Length: > 0 } || tasks.Contains(null))
         {
             return null;
         }
-        using var call = RunContext.BeginCall();
         // The test can change its array in the meantime.
         tasks = tasks.ToArray();
         ControlledTask.OnAnyOf(runContext, tasks);

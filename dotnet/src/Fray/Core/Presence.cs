@@ -251,7 +251,7 @@ internal sealed class Presence
     private int StateInTurn => _visitsUntilAbsence == int.MaxValue ? Present : Leaving;
 
     /// <summary>To be called before the code of the thread goes on. See <see cref="FormerContentions"/>.</summary>
-    public void CountContentions() => Volatile.Write(ref _formerContentions, Monitor.LockContentionCount);
+    public void CountContentions() => Volatile.Write(ref _formerContentions, LockContentions.Latest);
 
     /// <summary>
     /// Takes the turn from the thread if its code has not got anywhere since. From then on, nobody but the caller has it.

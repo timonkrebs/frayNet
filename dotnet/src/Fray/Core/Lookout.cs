@@ -68,7 +68,7 @@ internal sealed class Lookout
     /// <summary>How long it really takes until it looks again if it does not do that.</summary>
     private double _pauseMs = PauseMs;
 
-    /// <summary>How often anybody had to wait for a lock in this process. .NET only counts those of <see cref="Monitor"/>.</summary>
+    /// <summary>How often anybody had to wait for a lock in this process.</summary>
     private long _contentions;
 
     private long _latestCount;
@@ -202,7 +202,7 @@ internal sealed class Lookout
         if (Stopwatch.GetElapsedTime(_latestCount, now).TotalMilliseconds >= MinMsBetweenCounts)
         {
             // In this order: if the thread does not wait yet when it is looked at, this does not contain its next wait.
-            _contentions = Monitor.LockContentionCount;
+            _contentions = LockContentions.Latest;
             _latestCount = now;
         }
         if (execution.RunningThread?.Presence is not { } thread)
@@ -330,5 +330,5 @@ internal sealed class Lookout
     /// this thread. But at the same moment, another test could also have to wait for one.
     /// </summary>
     private bool HasAnybodyWaitedForLock(Presence thread) =>
-        Monitor.LockContentionCount > Math.Max(thread.FormerContentions, _formerContentions);
+        LockContentions.Count() > Math.Max(thread.FormerContentions, _formerContentions);
 }

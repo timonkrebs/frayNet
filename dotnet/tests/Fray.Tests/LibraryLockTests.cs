@@ -4,6 +4,7 @@ using Fray.Core.Randomness;
 using Fray.Core.Scheduling;
 using Fray.TargetLibrary;
 using Xunit;
+using ThreadState = System.Threading.ThreadState;
 
 namespace Fray.Tests;
 
@@ -239,6 +240,23 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
         }
     }
 
+    /// <summary>If a call takes long, the library most likely waits, but it may also have a lot to do.</summary>
+    [Fact]
+    public void AThreadHasTheStateOfItsLibrary()
+    {
+        var stateDuringACall = Target<Func<Action, ThreadState>>("StateDuringACall");
+        IEnumerable<ThreadState> StatesDuring(Action call)
+        {
+            var states = new List<ThreadState>();
+            var result = Explore(() => states.Add(stateDuringACall(call)), iterations: 10, timeoutMs: 2_000);
+            Assert.True(result.BugFound == null, result.ErrorReport);
+            return states.Distinct().Order();
+        }
+
+        Assert.Equal(new[] { ThreadState.Running }, StatesDuring(() => Work(400)));
+        Assert.Equal(new[] { ThreadState.Running, ThreadState.WaitSleepJoin }, StatesDuring(() => Thread.Sleep(400)));
+    }
+
     /// <summary>Even if the thread does not do anything yet that others notice.</summary>
     [Theory]
     [InlineData("LazyValue")]
@@ -452,7 +470,8 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
     public void ALoopThatWaitsForALibraryIsNoLivelock()
     {
         var target = Target<Action<Action, string>>("SomebodyWaitsForASlowCall");
-        var result = FrayTestRunner.Run(() => target(() => Thread.Sleep(500), "Loop"), new FrayConfiguration
+        // This is over as soon as the loop is, no matter how busy the machine is.
+        var result = FrayTestRunner.Run(() => target(() => Thread.Sleep(20_000), "Loop"), new FrayConfiguration
         {
             Iterations = 1,
             Seed = 42,
@@ -557,6 +576,20 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
             }
             Thread.Sleep(isLessWork ? 0 : 150);
         }), "Somebody was busy.", prepare: isReplay => isLessWork = isReplay);
+    }
+
+    [Fact]
+    public void AReplayAlsoRepeatsTheStateOfAThread()
+    {
+        var stateDuringACall = Target<Func<Action, ThreadState>>("StateDuringACall");
+        Action<int> spend = Thread.Sleep;
+        FindsAndReplays(() =>
+        {
+            if (stateDuringACall(() => spend(150)) == ThreadState.WaitSleepJoin)
+            {
+                throw new InvalidOperationException("The library waits.");
+            }
+        }, "The library waits.", prepare: isReplay => spend = isReplay ? Work : Thread.Sleep);
     }
 
     [Fact]
@@ -766,6 +799,40 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
         var target = Target<Action<Action, string>>("SomebodyWaitsForASlowCall");
         var result = Explore(() => target(() => Thread.Sleep(7_000), "Callback"), iterations: 1);
         Assert.True(result.BugFound == null, result.ErrorReport);
+    }
+
+    /// <summary>
+    /// Somebody waits for a lock right before. Until .NET 10, it takes some time to find that out if many threads have come to
+    /// an end recently.
+    /// </summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(3000)]
+    public void ASlowCallUnderALockIsNoDeadlock(int formerThreads)
+    {
+        var former = Enumerable.Range(0, formerThreads).Select(_ =>
+        {
+            var thread = new Thread(() => { }, maxStackSize: 256 * 1024);
+            thread.Start();
+            thread.Join();
+            return thread;
+        }).ToList();
+        var target = Target<Action<Action>>("ASlowCallUnderALock");
+        var before = Monitor.LockContentionCount;
+        var hasAnybodyWaited = false;
+        var result = FrayTestRunner.Run(() => target(() =>
+        {
+            hasAnybodyWaited = Monitor.LockContentionCount > before;
+            Thread.Sleep(3_000);
+        }), new FrayConfiguration
+        {
+            Iterations = 1,
+            Scheduler = SchedulerKind.Fifo,
+            IterationTimeoutMs = 8_000,
+        });
+        GC.KeepAlive(former);
+        Assert.True(result.BugFound == null, result.ErrorReport);
+        Assert.True(hasAnybodyWaited);
     }
 
     /// <summary>

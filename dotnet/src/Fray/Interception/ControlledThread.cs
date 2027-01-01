@@ -140,7 +140,7 @@ public static class ControlledThread
         {
             // The real thread also waits until it is its turn.
             state &= ~ThreadState.WaitSleepJoin;
-            state |= context.State == FrayThreadState.Blocked ? ThreadState.WaitSleepJoin : ThreadState.Running;
+            state |= runContext.Absences.IsWaiting(context) ? ThreadState.WaitSleepJoin : ThreadState.Running;
         }
         return state;
     }

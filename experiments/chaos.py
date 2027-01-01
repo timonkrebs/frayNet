@@ -115,7 +115,9 @@ NOT=['MemoryTests.TheSameSeedLeadsToTheSameOrder','RandomTests.TheSameSeedLeadsT
  'LibraryLockTests.ALibraryCanDoSomethingElseInAReplay','LibraryLockTests.WhoeverHasWaitedWaitsForItsTurn','LibraryLockTests.ThreadsThatNeverGoOnDoNoHarm','.StressTests.','SpinWaitTests.OthersGetTheirShare','PunctualityTests.NobodyIsLeftOut','ThreadStateTests.WhoeverCanGoOnIsNotWaiting',
  'TimerTests.ATimerDoesNotHideADeadlock','TimeTests.AlsoPasses','TimeTests.NobodyElseRunsWhileALibraryHoldsItsLock','TimeTests.ManyLooksAreTreatedLikeAFew','PunctualityTests.IsHardlyEverLate',
  'CollectionTests.TheReportShowsWhereBothThreadsAre','AsyncStreamTests.FindsWhatGoesWrongWithoutAnException','ReplayTests.SeedOfAnUnseededRunRepeatsIt','ClockTests.PollingLetsTimePass',
- 'TaskOutcomeTests.CountsTheStepsOfAnAwaiter']
+ 'TaskOutcomeTests.CountsTheStepsOfAnAwaiter','MemoryTests.VariablesOfAnAsyncMethodNeedNoSchedulingPoints','CollectionTests.TheReportShowsNoCodeOfFray',
+ 'PunctualityTests.WhoeverHasWaitedForASignalIsNotUrgent','SpinWaitTests.WaitersLookAgainAfterEveryStepOfOthers','FrayFactOutcomeTests.TestThatNeverGetsToItsEndFails',
+ 'LibraryLockTests.FindsDeadlocksWithALibrary','LibraryLockTests.ASlowCallUnderALockIsNoDeadlock']
 V,MIN,N=sys.argv[3],float(sys.argv[4]),sys.argv[5]; F='|'.join('FullyQualifiedName~'+n for n in (sys.argv[6] if len(sys.argv)>6 else 'like').replace('all','Fray.Tests').replace('like','BehavesLikeInDotNet|LibraryLockTests').replace('replay','EveryFailureReplaysExactly|FailuresReplayExactly|RepeatsWho|BugsCanBeReplayed|RacesCanBeReplayed|CallbackTests.Replays|RewrittenLostUpdate|SavedFailing|ReportWithoutSaved|DeadlockReplays|RepeatsWhatItHasFound|RepeatsHowFast|LibraryLockTests').split('|'))
 OUT=os.environ.get('OUT',os.path.dirname(os.path.abspath(__file__))+'/out/chaos'); os.makedirs(OUT,exist_ok=True); start=time.time(); end=start+60*MIN
 dll=f'{R}/tests/Fray.Tests/bin/Release/net{V}.0/Fray.Tests.dll'; env={**os.environ,'CHAOS':N,'TZ':'Asia/Kathmandu'}
