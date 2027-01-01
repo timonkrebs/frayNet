@@ -36,6 +36,9 @@ public sealed class FrayResult
     /// <summary>Human-readable description of the failure.</summary>
     public string? ErrorReport { get; init; }
 
+    /// <summary>Whether <see cref="BugFound"/> is not about the test, but about something that Fray cannot do.</summary>
+    internal bool IsRejection { get; init; }
+
     /// <summary>Schedule of the failing iteration (replayable via <see cref="FrayConfiguration.Replay"/>).</summary>
     public IReadOnlyList<ScheduleRecording>? FailingSchedule { get; init; }
 
@@ -77,7 +80,8 @@ public sealed class FrayBugFoundException : Exception
     {
         var finding = result.BugFound is LivenessException ? "a possible endless loop" : "a concurrency bug";
         var seed = result.Seed.HasValue ? $" with Seed = {result.Seed}" : "";
-        var message = $"Fray found {finding} after {result.Iterations} iteration(s){seed}:\n{result.ErrorReport}";
+        var message = (result.IsRejection ? "" : $"Fray found {finding} after {result.Iterations} iteration(s){seed}:\n") +
+            result.ErrorReport;
         if (result.ReportPath != null)
         {
             message += $"\nSaved for replay: {result.ReportPath}";
@@ -109,7 +113,31 @@ public static class FrayTestRunner
 
     public static FrayResult Run(Action body) => Run(body, new FrayConfiguration());
 
-    public static FrayResult Run(Action body, FrayConfiguration config)
+    public static FrayResult Run(Action body, FrayConfiguration config) => Run(body, Enumerable.Empty<Action>(), config);
+
+    /// <summary>For an async test. Every iteration waits until the task has completed.</summary>
+    public static FrayResult Run(Func<Task> body) => Run(body, new FrayConfiguration());
+
+    /// <inheritdoc cref="Run(Func{Task})"/>
+    public static FrayResult Run(Func<Task> body, FrayConfiguration config) => Run(() => Wait(body()), config);
+
+    /// <summary>Like <c>await</c>, for code that was not rewritten.</summary>
+    internal static void Wait(Task? task)
+    {
+        if (task != null)
+        {
+            var awaiter = ControlledTask.GetAwaiter(task);
+            ControlledAwaiter.GetResult(ref awaiter);
+        }
+    }
+
+    /// <param name="body">The test.</param>
+    /// <param name="cleanUp">
+    /// What has to be done afterwards, even if the test has failed: one after the other, even if one of them fails. Only
+    /// the first exception counts. It is enumerated anew in every iteration, when the test is over.
+    /// </param>
+    /// <param name="config">How to explore.</param>
+    internal static FrayResult Run(Action body, IEnumerable<Action> cleanUp, FrayConfiguration config)
     {
         if (!config.IsReplay)
         {
@@ -128,7 +156,7 @@ public static class FrayTestRunner
             // stack hashes just like timeline coverage does.
             Core.Operations.RacingOperation.ResolveStackTraceHashes =
                 config.TrackTimelineCoverage || config.Scheduler == SchedulerKind.Surw;
-            return RunInternal(body, config);
+            return RunInternal(body, cleanUp, config);
         }
         finally
         {
@@ -137,7 +165,7 @@ public static class FrayTestRunner
         }
     }
 
-    private static FrayResult RunInternal(Action body, FrayConfiguration config)
+    private static FrayResult RunInternal(Action body, IEnumerable<Action> cleanUp, FrayConfiguration config)
     {
         var stopwatch = Stopwatch.StartNew();
         var seed = config.Seed ?? Random.Shared.Next();
@@ -162,6 +190,7 @@ public static class FrayTestRunner
         string? errorReport = null;
         string? reportPath = null;
         string? replayDivergence = null;
+        var isRejection = false;
         IReadOnlyList<ScheduleRecording>? failingSchedule = null;
         var executedIterations = 0;
         var abortedIterations = 0;
@@ -210,13 +239,11 @@ public static class FrayTestRunner
                 {
                     context.Start();
                     uncontrolled.Watch();
-                    try
+                    Try(body, context);
+                    foreach (var action in cleanUp)
                     {
-                        body();
-                    }
-                    catch (Exception e)
-                    {
-                        context.ReportUnhandled(e);
+                        context.BeginCleanUp();
+                        Try(action, context);
                     }
                     context.WaitForAllThreadsToFinish();
                     context.MainExit();
@@ -290,9 +317,12 @@ public static class FrayTestRunner
                 {
                     bugFound = context.BugFound;
                     errorReport = context.ErrorReport;
-                    if (uncontrolled.Explain(errorReport) is { Length: > 0 } explanation)
+                    var explanation = uncontrolled.Explain(errorReport);
+                    isRejection = uncontrolled.IsRejection(bugFound);
+                    if (isRejection || explanation != "")
                     {
-                        errorReport = $"This may be a false alarm. {explanation}{errorReport}";
+                        errorReport = (isRejection ? "Fray cannot check this test. " : "This may be a false alarm. ") +
+                            explanation + errorReport;
                     }
                     failingSchedule = recorder.RecordingsAtError ?? recorder.Recordings.ToList();
                     if (!config.IsReplay && config.ReportDirectory != null)
@@ -335,10 +365,23 @@ public static class FrayTestRunner
             ElapsedMilliseconds = stopwatch.ElapsedMilliseconds,
             ReportPath = reportPath,
             ErrorReport = errorReport,
+            IsRejection = isRejection,
             FailingSchedule = failingSchedule,
             ReplayDivergence = replayDivergence,
             CoveredTimelines = coverage?.Coverage,
         };
+    }
+
+    private static void Try(Action code, RunContext context)
+    {
+        try
+        {
+            code();
+        }
+        catch (Exception e)
+        {
+            context.ReportFailure(e);
+        }
     }
 
     /// <summary>The threads of an iteration that has not ended may never do so. The process has to end all the same.</summary>

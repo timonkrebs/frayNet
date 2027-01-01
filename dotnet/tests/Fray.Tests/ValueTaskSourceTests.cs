@@ -74,7 +74,8 @@ public class ValueTaskSourceTests : IClassFixture<RewrittenAssemblyFixture>
             .CreateDelegate<Func<ValueTask<int>, string, int>>();
         var result = Explore(() => waits(new ValueTask<int>(new ForeignSource(), 0), how));
         Assert.Equal("Fray: cannot wait for a Fray.Tests.ValueTaskSourceTests+ForeignSource, because the assembly " +
-            "Fray.Tests was not rewritten. If it is not part of what you want to test, set AllowUncontrolledThreads to true.",
+            "Fray.Tests was not rewritten with fray-rewrite. If it is not part of what you want to test, set " +
+            "AllowUncontrolledThreads to true.",
             Rejection(result).Message);
         Assert.Contains("ValueTaskSourceTargets.cs", result.ErrorReport);
     }
@@ -92,7 +93,7 @@ public class ValueTaskSourceTests : IClassFixture<RewrittenAssemblyFixture>
         var waits = _fixture.Assembly.GetType("Fray.TargetCode.ValueTaskSourceTargets")!.GetMethod("Waits")!
             .CreateDelegate<Func<ValueTask<int>, string, int>>();
         Assert.StartsWith("Fray: cannot wait for ValueTaskSourceTests.RejectsTasksOfMethodsThatWereNotRewritten, " +
-            "because the assembly Fray.Tests was not rewritten.",
+            "because the assembly Fray.Tests was not rewritten with fray-rewrite.",
             Rejection(Explore(() => waits(new ValueTask<int>(WaitForever()), how))).Message);
     }
 
@@ -103,7 +104,7 @@ public class ValueTaskSourceTests : IClassFixture<RewrittenAssemblyFixture>
             .CreateDelegate<Action>();
         var result = Explore(target);
         Assert.StartsWith("Fray: cannot wait for a Fray.TargetLibrary.Awaitable, because the assembly " +
-            "Fray.TargetLibrary was not rewritten.", Rejection(result).Message);
+            "Fray.TargetLibrary was not rewritten with fray-rewrite.", Rejection(result).Message);
         Assert.Contains("UncontrolledTargets.cs", result.ErrorReport);
         WithoutFray.Run(target);
     }

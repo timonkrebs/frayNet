@@ -33,7 +33,7 @@ internal sealed class UncontrolledCode
     private readonly ConcurrentDictionary<Thread, string> _threadsWithRewrittenCode = new();
 
     private readonly ConcurrentDictionary<string, bool> _apis = new();
-    private volatile string? _rejection;
+    private volatile NotSupportedException? _rejection;
     private volatile bool _hasForeignCancellation;
     private volatile bool _hasForeignInterrupt;
 
@@ -85,12 +85,16 @@ internal sealed class UncontrolledCode
     /// </summary>
     public static NotSupportedException Reject(string message)
     {
+        var rejection = new NotSupportedException(message);
         if (Watcher.Value is { } watcher)
         {
-            watcher._rejection ??= message;
+            watcher._rejection ??= rejection;
         }
-        return new NotSupportedException(message);
+        return rejection;
     }
+
+    /// <summary>Whether the test has failed only because it asks for something that Fray cannot do.</summary>
+    public bool IsRejection(Exception failure) => _rejection != null && failure.GetBaseException() == _rejection;
 
     /// <summary>
     /// Whether the type belongs to a library, as far as the test cares. An assembly that was built from
@@ -106,8 +110,8 @@ internal sealed class UncontrolledCode
         if (!IsLibrary(type))
         {
             throw Reject($"Fray: cannot wait for {TypeNames.OfMethod(type) ?? $"a {type}"}, because the assembly " +
-                $"{type.Assembly.GetName().Name} was not rewritten. If it is not part of what you want to test, " +
-                "set AllowUncontrolledThreads to true.");
+                $"{type.Assembly.GetName().Name} was not rewritten with fray-rewrite. If it is not part of what you want " +
+                "to test, set AllowUncontrolledThreads to true.");
         }
     }
 
@@ -151,8 +155,8 @@ internal sealed class UncontrolledCode
 
     /// <summary>What may have led to the problem in the report. Empty if there was nothing.</summary>
     public string Explain(string? report) =>
-        (_rejection is { } rejection && report?.Contains(rejection) != true
-            ? $"This exception was thrown, but somebody has caught it: {rejection}\n"
+        (_rejection is { } rejection && report?.Contains(rejection.Message) != true
+            ? $"This exception was thrown, but somebody has caught it: {rejection.Message}\n"
             : "") + this;
 
     /// <summary>Empty if there was nothing.</summary>

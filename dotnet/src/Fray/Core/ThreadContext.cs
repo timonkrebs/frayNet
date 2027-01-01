@@ -119,6 +119,9 @@ public sealed class ThreadContext
 
     public bool IsExiting { get; set; }
 
+    /// <summary>Whether the thread has run all of its code, and only does what is left for Fray.</summary>
+    internal bool IsEnding => IsExiting || State == FrayThreadState.MainExiting;
+
     /// <summary>Set if the thread no longer seems to be alive, but cannot be joined yet.</summary>
     internal bool HasStopped { get; set; }
 

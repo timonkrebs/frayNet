@@ -79,14 +79,15 @@ public sealed class ReentrantLockContext : LockContext
     /// <summary>
     /// During wind-down (bug found / main exited), a thread that terminated
     /// while holding this lock will never release it; treat it as released so
-    /// the remaining threads can be drained. During normal execution a leaked
-    /// lock must stay held to surface as an honest deadlock.
+    /// the remaining threads can be drained, and the main thread can clean up.
+    /// During normal execution a leaked lock must stay held to surface as an
+    /// honest deadlock.
     /// </summary>
     private void ReleaseStaleHolder(ThreadContext requester)
     {
         if (_lockHolder != null &&
             _lockHolder.State == FrayThreadState.Completed &&
-            requester.RunContext.IsWindingDown)
+            (requester.RunContext.IsWindingDown || _lockHolder.IsAborted))
         {
             _lockTimes.Remove(_lockHolder.Index);
             _lockHolder = null;

@@ -316,6 +316,36 @@ public class WindDownTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void NobodyGoesOnAfterAFailure(bool mainFails)
+    {
+        for (var seed = 0; seed < 30; seed++)
+        {
+            var rounds = 0;
+            var result = FrayTestRunner.Run(() =>
+            {
+                var worker = FrayThread.StartNew(() =>
+                {
+                    for (; rounds < 10_000; rounds++)
+                    {
+                        FrayThread.Yield();
+                    }
+                });
+                if (mainFails)
+                {
+                    throw new InvalidOperationException("expected failure");
+                }
+                FrayThread.StartNew(() => throw new InvalidOperationException("expected failure"));
+                worker.Join();
+            }, new FrayConfiguration { Iterations = 1, Seed = seed, AbortThreadsAfterMainExit = false });
+
+            Assert.IsType<InvalidOperationException>(result.BugFound);
+            Assert.True(rounds < 10_000, $"seed {seed}: The worker has gone on for {rounds} rounds.");
+        }
+    }
+
     [Fact]
     public void DeadlockBetweenSemaphoresIsReportedWithItsSchedule()
     {

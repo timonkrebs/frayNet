@@ -78,7 +78,8 @@ public class TimersTimerTests : IClassFixture<RewrittenAssemblyFixture>
 
         // Otherwise, the report names it anyway.
         result = Explore(() => ControlledTask.Wait(uncontrolled));
-        Assert.StartsWith("Error: NotSupportedException: Fray: cannot wait for TimersTimerTests.", result.ErrorReport);
+        Assert.StartsWith("Fray cannot check this test. Error: NotSupportedException: Fray: cannot wait for TimersTimerTests.",
+            result.ErrorReport);
         // Nothing has gone wrong, for example because the test has a plan for that.
         Assert.Null(Explore(() => Assert.Throws<NotSupportedException>(() => ControlledTask.Wait(uncontrolled))).BugFound);
     }

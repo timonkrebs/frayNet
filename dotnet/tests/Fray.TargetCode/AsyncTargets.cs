@@ -42,6 +42,47 @@ public static class AsyncTargets
         }
     }
 
+    /// <summary>Like <see cref="AsyncLostUpdate"/>, but it is up to the caller to wait.</summary>
+    public static async Task LosesAnUpdateAsync()
+    {
+        var counter = new Counter();
+        await Task.WhenAll(IncrementAcrossAwaitAsync(counter), IncrementAcrossAwaitAsync(counter));
+        if (counter.Value != 2)
+        {
+            throw new InvalidOperationException($"Lost update: counter is {counter.Value}, expected 2.");
+        }
+    }
+
+    public static async Task LosesNothingAsync()
+    {
+        var counter = new Counter();
+        var gate = new object();
+        await Task.WhenAll(LockedIncrementAsync(counter, gate), LockedIncrementAsync(counter, gate));
+        if (counter.Value != 2)
+        {
+            throw new InvalidOperationException($"Locked async update went wrong: counter is {counter.Value}.");
+        }
+    }
+
+    public static Task EndsAsync(string how)
+    {
+        switch (how)
+        {
+            case "without a task":
+                return null!;
+            case "at once":
+                throw new InvalidOperationException("async-boom");
+            case "canceled":
+                return Task.Delay(1, new CancellationToken(true));
+            case "twice":
+                return Task.WhenAll(BoomAsync(), BoomAsync());
+            case "never":
+                return new TaskCompletionSource().Task;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(how), how, null);
+        }
+    }
+
     private static async Task LockedIncrementAsync(Counter counter, object gate)
     {
         await Task.Yield();

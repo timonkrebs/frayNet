@@ -57,6 +57,15 @@ public sealed class RunContext
     private int _mainThreadIndex = -1;
     private bool _mainExiting;
 
+    /// <summary>Whether the threads are unwound, because something has gone wrong.</summary>
+    private bool _isOver;
+
+    /// <summary>Whether the main thread does what has to be done after the test itself, no matter how that has ended.</summary>
+    private bool _isCleaningUp;
+
+    /// <summary>After how many of them the execution is cut off.</summary>
+    private long _maxSteps;
+
     private volatile ThreadContext? _runningThread;
 
     /// <summary>The thread that adds to the <see cref="ErrorReport"/> where it is as soon as it runs.</summary>
@@ -133,8 +142,7 @@ public sealed class RunContext
     internal bool IsInStaticConstructor => _runningThreads.Exists(static thread => thread.StaticConstructorDepth > 0);
 
     /// <summary>True once the execution is only draining remaining threads.</summary>
-    internal bool IsWindingDown =>
-        BugFound != null || StepLimitReached || (_mainExiting && Config.AbortThreadsAfterMainExit);
+    internal bool IsWindingDown => _isOver || (_mainExiting && Config.AbortThreadsAfterMainExit);
 
     /// <summary>
     /// When a timeout that starts now elapses; <see cref="BlockedOperation.NotTimed"/>
@@ -220,8 +228,8 @@ public sealed class RunContext
     // ---------------------------------------------------------------------
 
     /// <summary>
-    /// Reports an exception that escaped the test body or a controlled thread,
-    /// unless it is only a side effect of Fray unwinding that thread.
+    /// Reports an exception that escaped a controlled thread, unless it is only
+    /// a side effect of Fray unwinding that thread.
     /// </summary>
     internal void ReportUnhandled(Exception e)
     {
@@ -232,7 +240,26 @@ public sealed class RunContext
         }
     }
 
+    /// <summary>
+    /// The same for an exception of the test itself. Nobody else notices it, so the other threads go on until the
+    /// main thread has cleaned up.
+    /// </summary>
+    internal void ReportFailure(Exception e)
+    {
+        using var call = BeginCall(out var context);
+        if (!context.IsAborted)
+        {
+            Report(e);
+        }
+    }
+
     public void ReportError(Exception e)
+    {
+        _isOver = true;
+        Report(e);
+    }
+
+    private void Report(Exception e)
     {
         // Exception.Message and ToString() may be user code. Rewritten code in
         // there must not become a scheduling point while the report is written.
@@ -340,6 +367,9 @@ public sealed class RunContext
         Step = 0;
         BugFound = null;
         StepLimitReached = false;
+        _isOver = false;
+        _isCleaningUp = false;
+        _maxSteps = MaxStepsFromHere;
         var context = RegisterThread(Thread.CurrentThread, "fray-main", parentIndex: -1);
         context.Presence.CountContentions();
         _mainThreadIndex = context.Index;
@@ -355,12 +385,40 @@ public sealed class RunContext
     }
 
     /// <summary>
+    /// The main thread is about to do something that has to be done after the test itself, such as to dispose what it has
+    /// used, even if the test has failed. As in .NET, the others are still there. Only if something else has gone wrong,
+    /// they have to end before, because they would stand in the way. This may take as many steps as the test itself.
+    /// </summary>
+    internal void BeginCleanUp()
+    {
+        using var call = BeginCall(out var context);
+        if (_isOver)
+        {
+            LetOthersEnd(context);
+            _mainExiting = false;
+            _isOver = false;
+            context.State = FrayThreadState.Running;
+            context.Unwinding = null;
+        }
+        _isCleaningUp = true;
+        _maxSteps = MaxStepsFromHere;
+    }
+
+    private long MaxStepsFromHere => Config.MaxScheduledSteps >= 1 ? (long)Step + Config.MaxScheduledSteps : long.MaxValue;
+
+    /// <summary>
     /// Called by the main thread after the test body returned: keeps scheduling
     /// the remaining threads until they all finished (or get aborted).
     /// </summary>
     public void WaitForAllThreadsToFinish()
     {
         using var call = BeginCall(out var context);
+        _isOver |= BugFound != null || StepLimitReached;
+        LetOthersEnd(context);
+    }
+
+    private void LetOthersEnd(ThreadContext context)
+    {
         while (_runningThreads.Any(t => t.State != FrayThreadState.Created && t != context) ||
             (_suspended.Count > 0 && !Config.AbortThreadsAfterMainExit && !IsWindingDown))
         {
@@ -1403,7 +1461,7 @@ public sealed class RunContext
             var e = new DeadlockException();
             ReportError(e);
             cleanUp();
-            throw e;
+            throw Abort(_registeredThreads[_currentThreadIndex], e);
         }
     }
 
@@ -1573,7 +1631,19 @@ public sealed class RunContext
                 return null;
             }
             var deadlock = new DeadlockException();
+            var mayEnd = _isCleaningUp && !IsWindingDown;
             ReportError(deadlock);
+            if (mayEnd)
+            {
+                // The others are unwound now. That may be all that the main thread waits for.
+                ForceUnblockAllBlockedThreads();
+                return ChooseNextThread(currentThread, isAway);
+            }
+            if (!isAway && !currentThread.IsEnding)
+            {
+                // This unwinds the thread, like the others.
+                currentThread.IsAborted = true;
+            }
             throw deadlock;
         }
 
@@ -1655,8 +1725,7 @@ public sealed class RunContext
     {
         // Nothing may depend on whether a static constructor has already run before.
         var steps = currentThread.StaticConstructorDepth > 0 ? ++_stepsOfStaticConstructors : ++Step;
-        if (Config.MaxScheduledSteps >= 1 && steps > Config.MaxScheduledSteps &&
-            !currentThread.IsExiting && currentThread.State != FrayThreadState.MainExiting)
+        if (steps > _maxSteps && !currentThread.IsEnding)
         {
             throw Abort(currentThread, CutOff());
         }
@@ -1687,7 +1756,7 @@ public sealed class RunContext
 
     private static void GoOnUnwinding(ThreadContext thread)
     {
-        if (thread is { Unwinding: { } reason, IsExiting: false, State: not FrayThreadState.MainExiting })
+        if (thread is { Unwinding: { } reason, IsEnding: false })
         {
             thread.Unwinding = null;
             throw Abort(thread, reason);
@@ -1708,6 +1777,7 @@ public sealed class RunContext
             ReportError(reason);
         }
         StepLimitReached = BugFound == null;
+        _isOver = true;
         return reason;
     }
 
