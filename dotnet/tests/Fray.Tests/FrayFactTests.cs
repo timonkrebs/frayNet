@@ -6,24 +6,32 @@ namespace Fray.Tests;
 /// <summary>
 /// Exercises the <c>[FrayFact]</c> xUnit integration: each test body is
 /// explored across many schedules; a found bug would fail the test with
-/// <see cref="FrayBugFoundException"/>. State must be created inside the
-/// body — the same instance is reused for every iteration.
+/// <see cref="FrayBugFoundException"/>. Every iteration has its own instance.
 /// </summary>
 public class FrayFactTests
 {
+    private readonly FrayShared<int> _counter = new(0);
+    private readonly FrayLock _mutex = new();
+
     [FrayFact(Iterations = 100, Seed = 7)]
     public void LockedCounterIsAlwaysConsistent()
     {
-        var counter = new FrayShared<int>(0);
-        var mutex = new FrayLock();
-
-        void Increment() => mutex.WithLock(() => counter.Value = counter.Value + 1);
+        void Increment() => _mutex.WithLock(() => _counter.Value = _counter.Value + 1);
 
         var t1 = FrayThread.StartNew(Increment);
         var t2 = FrayThread.StartNew(Increment);
         t1.Join();
         t2.Join();
-        Assert.Equal(2, counter.Value);
+        Assert.Equal(2, _counter.Value);
+    }
+
+    [FrayTheory(Iterations = 50, Seed = 3), InlineData(1), InlineData(3)]
+    public void EveryRowIsExplored(int threadCount)
+    {
+        var threads = Enumerable.Range(0, threadCount)
+            .Select(_ => FrayThread.StartNew(() => _mutex.WithLock(() => _counter.Value = _counter.Value + 1))).ToList();
+        threads.ForEach(thread => thread.Join());
+        Assert.Equal(threadCount, _counter.Value);
     }
 
     [FrayFact(Iterations = 75, Seed = 11, Scheduler = SchedulerKind.Pos)]

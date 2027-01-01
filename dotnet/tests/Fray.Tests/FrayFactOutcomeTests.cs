@@ -19,17 +19,15 @@ namespace Fray.Tests;
 public class FrayFactOutcomeTests
 {
     [Theory]
-    [InlineData(nameof(FrayFactTargets.AsyncTask))]
-    [InlineData(nameof(FrayFactTargets.AsyncValueTask))]
-    [InlineData(nameof(FrayFactTargets.AsyncValueTaskWithResult))]
-    [InlineData(nameof(FrayFactTargets.AsyncVoid))]
-    [InlineData(nameof(FrayFactTargets.Iterator))]
-    [InlineData(nameof(FrayFactTargets.AsyncIterator))]
-    public async Task BodyThatMayReturnBeforeItIsDoneIsRejected(string target)
+    [InlineData(nameof(FrayFactTargets.AsyncVoid), "async void")]
+    [InlineData(nameof(FrayFactTargets.Iterator), "IEnumerable<int>")]
+    [InlineData(nameof(FrayFactTargets.AsyncIterator), "IAsyncEnumerable<int>")]
+    public async Task BodyThatMayReturnBeforeItIsDoneIsRejected(string target, string reason)
     {
         var failure = await Fails(target);
 
         Assert.Equal(typeof(NotSupportedException).FullName, failure.ExceptionTypes[0]);
+        Assert.Contains(reason, failure.Messages[0]);
     }
 
     [Fact]
@@ -90,12 +88,32 @@ public class FrayFactOutcomeTests
     }
 
     [Fact]
+    public async Task TimeoutLimitsTheTimeOfAnIteration()
+    {
+        var failure = await Fails(nameof(FrayFactTargets.WaitsForSomethingReal));
+        FrayFactTargets.Something.Set();
+
+        Assert.Contains($"did not finish within {FrayFactTargets.TimeLimit}ms", failure.Messages[0]);
+    }
+
+    [Fact]
     public async Task UncontrolledThreadFailsUnlessItIsAllowed()
     {
         var failure = await Fails(nameof(FrayFactTargets.PlainThread));
         Assert.Equal(typeof(UncontrolledThreadException).FullName, Assert.Single(failure.ExceptionTypes));
 
         await Passes(nameof(FrayFactTargets.AllowedPlainThread));
+    }
+
+    /// <summary>It is no bug if somebody forgets to rewrite the code.</summary>
+    [Fact]
+    public async Task AsyncTestFailsUnlessItIsRewritten()
+    {
+        var failure = await Fails(nameof(FrayFactTargets.PlainAsyncCode));
+        Assert.StartsWith("Fray cannot check this test.", failure.Messages[0]);
+        Assert.Contains("the assembly Fray.Tests was not rewritten with fray-rewrite.", failure.Messages[0]);
+
+        await Passes(nameof(FrayFactTargets.AllowedPlainAsyncCode));
     }
 
     [Fact]
@@ -239,7 +257,7 @@ public class FrayFactOutcomeTests
 
 #pragma warning disable xUnit1000 // Internal, so that xUnit does not run these tests on its own.
 #pragma warning disable xUnit1028 // Unsupported return types are the point.
-#pragma warning disable CS1998 // Some bodies do not need to await anything.
+#pragma warning disable CS1998 // This body does not need to await anything.
 internal class FrayFactTargets
 {
     public const int StepLimit = 300;
@@ -247,27 +265,6 @@ internal class FrayFactTargets
     // Relative to the working directory of the test process.
     public const string Reports = "frayfact-reports";
     public const string SavedFailure = Reports + "/Fray.Tests.FrayFactTargets." + nameof(SavesItsFailure) + "/recording_0";
-
-    [FrayFact(Iterations = 1)]
-    public async Task AsyncTask()
-    {
-        await Task.Yield();
-        Fail();
-    }
-
-    [FrayFact(Iterations = 1)]
-    public async ValueTask AsyncValueTask()
-    {
-        await Task.Yield();
-        Fail();
-    }
-
-    [FrayFact(Iterations = 1)]
-    public async ValueTask<int> AsyncValueTaskWithResult()
-    {
-        Fail();
-        return 1;
-    }
 
     [FrayFact(Iterations = 1)]
     public async void AsyncVoid()
@@ -351,6 +348,14 @@ internal class FrayFactTargets
         }
     }
 
+    public const int TimeLimit = 300;
+
+    public static readonly ManualResetEventSlim Something = new();
+
+    // This assembly is not rewritten.
+    [FrayFact(Iterations = 1, Timeout = TimeLimit)]
+    public void WaitsForSomethingReal() => Something.Wait();
+
     [FrayFact(Iterations = 1)]
     public void PlainThread()
     {
@@ -362,6 +367,13 @@ internal class FrayFactTargets
 
     [FrayFact(Iterations = 1, AllowUncontrolledThreads = true)]
     public void AllowedPlainThread() => PlainThread();
+
+    // If it were already over when it returns, there would be nothing to wait for.
+    [FrayFact(Iterations = 1)]
+    public async Task PlainAsyncCode() => await Task.Delay(Timeout.Infinite);
+
+    [FrayFact(Iterations = 1, AllowUncontrolledThreads = true)]
+    public async Task AllowedPlainAsyncCode() => await Task.Delay(1);
 
     [FrayFact(Iterations = 100, Seed = 1)]
     public void CollectionRace()
