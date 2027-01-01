@@ -29,15 +29,18 @@ public static class ElsewhereTargets
         Expect(signal.WaitOne(10_000), "There was no signal.");
     }
 
-    /// <param name="use">Gets a thread that has just been started. Another one has already ended.</param>
-    public static void LendsAThread(Action<Thread> use)
+    /// <param name="mayEnd">Gets a thread that will never go on by itself. Another one has already ended.</param>
+    public static void DoesNotGetToAnEnd(Func<Thread, bool> mayEnd)
     {
         var first = new Thread(() => { });
         first.Start();
         first.Join();
-        var thread = new Thread(() => Thread.Sleep(100));
+        var thread = new Thread(() => Thread.Sleep(Timeout.Infinite));
         thread.Start();
-        use(thread);
+        while (!mayEnd(thread))
+        {
+            Thread.Yield();
+        }
     }
 
     public static void WaitsForAnInterrupt(Action<Thread> interrupt)
@@ -49,13 +52,15 @@ public static class ElsewhereTargets
     }
 
     /// <summary>A thread can have to wait for the other one.</summary>
-    public static void SharesALock()
+    /// <param name="hold">What each of them does meanwhile.</param>
+    public static void SharesALock(Action hold)
     {
         var writing = new ReaderWriterLock();
         var number = 0;
         void Count()
         {
             writing.AcquireWriterLock(Timeout.Infinite);
+            hold();
             number++;
             writing.ReleaseWriterLock();
         }

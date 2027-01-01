@@ -42,6 +42,7 @@ public static class ControlledManualResetEventSlim
         {
             return resetEvent.Wait(millisecondsTimeout, cancellationToken);
         }
+        using var call = RunContext.BeginCall();
         runContext.BeforeObjectOperation(resetEvent, MemoryOpType.MemoryRead);
         // Throws if the event is disposed or the token canceled, even if the event is set.
         resetEvent.Wait(0, cancellationToken);
@@ -59,6 +60,7 @@ public static class ControlledManualResetEventSlim
             resetEvent.Set();
             return;
         }
+        using var call = RunContext.BeginCall();
         runContext.BeforeObjectOperation(resetEvent, MemoryOpType.MemoryWrite);
         GetModel(runContext, resetEvent).IsSet = true;
         runContext.Wake(resetEvent);
@@ -72,6 +74,7 @@ public static class ControlledManualResetEventSlim
             resetEvent.Reset();
             return;
         }
+        using var call = RunContext.BeginCall();
         runContext.BeforeObjectOperation(resetEvent, MemoryOpType.MemoryWrite);
         // Throws if the event is disposed.
         resetEvent.Wait(0);
@@ -85,6 +88,7 @@ public static class ControlledManualResetEventSlim
         {
             return resetEvent.IsSet;
         }
+        using var call = RunContext.BeginCall();
         runContext.BeforeObjectOperation(resetEvent, MemoryOpType.MemoryRead);
         // A loop may wait for either answer.
         runContext.Polled(false);

@@ -48,12 +48,19 @@ internal abstract class ForeignValueTask : IPendingValueTask
         ValueTaskSourceOnCompletedFlags flags) =>
         Resumption.Register(this, StartAwaiting(), continuation, state, flags);
 
-    /// <param name="original">What the source says. The test must not notice too early that it has completed.</param>
-    private ValueTaskSourceStatus Delay(ValueTaskSourceStatus original) =>
-        _completion.StandIn.IsCompleted ? original : ValueTaskSourceStatus.Pending;
+    /// <summary>The test must not notice too early that the original has completed.</summary>
+    private bool IsPending
+    {
+        get
+        {
+            using var call = RunContext.BeginCall();
+            return !_completion.StandIn.IsCompleted;
+        }
+    }
 
     private void ThrowIfPending()
     {
+        using var call = RunContext.BeginCall();
         if (!_completion.StandIn.IsCompleted && FrayRuntime.ControlledContext() is { } runContext)
         {
             // Maybe it is just about to complete.
@@ -72,13 +79,19 @@ internal abstract class ForeignValueTask : IPendingValueTask
         public WithoutResult(ValueTask original, ForeignTasks.ForeignTask completion) : base(completion) =>
             _original = original;
 
-        public ValueTaskSourceStatus GetStatus(short token) => Delay(_original switch
+        public ValueTaskSourceStatus GetStatus(short token)
         {
-            { IsCompleted: false } => ValueTaskSourceStatus.Pending,
-            { IsFaulted: true } => ValueTaskSourceStatus.Faulted,
-            { IsCanceled: true } => ValueTaskSourceStatus.Canceled,
-            _ => ValueTaskSourceStatus.Succeeded,
-        });
+            var isPending = IsPending;
+            // The source also has to be asked if the answer does not matter: it may have been used for something else.
+            return _original switch
+            {
+                { IsCompleted: false } => ValueTaskSourceStatus.Pending,
+                _ when isPending => ValueTaskSourceStatus.Pending,
+                { IsFaulted: true } => ValueTaskSourceStatus.Faulted,
+                { IsCanceled: true } => ValueTaskSourceStatus.Canceled,
+                _ => ValueTaskSourceStatus.Succeeded,
+            };
+        }
 
         public void GetResult(short token)
         {
@@ -94,13 +107,18 @@ internal abstract class ForeignValueTask : IPendingValueTask
         public WithResult(ValueTask<TResult> original, ForeignTasks.ForeignTask completion) : base(completion) =>
             _original = original;
 
-        public ValueTaskSourceStatus GetStatus(short token) => Delay(_original switch
+        public ValueTaskSourceStatus GetStatus(short token)
         {
-            { IsCompleted: false } => ValueTaskSourceStatus.Pending,
-            { IsFaulted: true } => ValueTaskSourceStatus.Faulted,
-            { IsCanceled: true } => ValueTaskSourceStatus.Canceled,
-            _ => ValueTaskSourceStatus.Succeeded,
-        });
+            var isPending = IsPending;
+            return _original switch
+            {
+                { IsCompleted: false } => ValueTaskSourceStatus.Pending,
+                _ when isPending => ValueTaskSourceStatus.Pending,
+                { IsFaulted: true } => ValueTaskSourceStatus.Faulted,
+                { IsCanceled: true } => ValueTaskSourceStatus.Canceled,
+                _ => ValueTaskSourceStatus.Succeeded,
+            };
+        }
 
         public TResult GetResult(short token)
         {

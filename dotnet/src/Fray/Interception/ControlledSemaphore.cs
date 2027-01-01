@@ -21,6 +21,7 @@ public static class ControlledSemaphore
 
     public static int Release(Semaphore semaphore, int releaseCount)
     {
+        using var call = RunContext.BeginCall();
         if (releaseCount < 1 || ControlledWaitHandle.Use(semaphore) is not [SemaphoreHandleContext model])
         {
             return UncontrolledCode.Signal(() => semaphore.Release(releaseCount));

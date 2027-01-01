@@ -96,6 +96,7 @@ public sealed class FrayCountdownEvent
             }
             return;
         }
+        using var call = RunContext.BeginCall();
         runContext.BeforeObjectOperation(this, MemoryOpType.MemoryWrite);
         var model = GetModel(runContext);
         if (model.Count > 0 && --model.Count == 0)
@@ -116,6 +117,7 @@ public sealed class FrayCountdownEvent
                     return _count;
                 }
             }
+            using var call = RunContext.BeginCall();
             runContext.BeforeObjectOperation(this, MemoryOpType.MemoryRead);
             // A loop may wait for any value.
             runContext.Polled(false);

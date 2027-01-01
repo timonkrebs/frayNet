@@ -1,4 +1,5 @@
 using System.Threading.Tasks.Sources;
+using Fray.Core;
 
 namespace Fray.Interception;
 
@@ -86,6 +87,7 @@ public static class ControlledManualResetValueTaskSourceCore
             core.OnCompleted(continuation!, state, token, flags);
             return;
         }
+        using var call = RunContext.BeginCall();
         var resumption = Resumption.Of(runContext, continuation, state, flags, source: null);
         if (core.GetStatus(token) == ValueTaskSourceStatus.Pending)
         {

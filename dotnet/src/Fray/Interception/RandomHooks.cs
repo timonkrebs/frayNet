@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using Fray.Core;
 
 namespace Fray.Interception;
 
@@ -25,6 +26,7 @@ public static class RandomHooks
 
     internal static void OnUse(Random random)
     {
+        using var call = RunContext.BeginCall();
         if (random is not UnseededRandom && RandomNumbers.CurrentRun is { } runContext && IsUnseeded(random))
         {
             runContext.StateOf(random, () =>

@@ -73,12 +73,15 @@ internal sealed class AsyncParallelLoop<TItem>
 
     private void StartWorker()
     {
-        if (_possibleWorkers == 0)
+        using (RunContext.BeginCall())
         {
-            return;
+            if (_possibleWorkers == 0)
+            {
+                return;
+            }
+            _possibleWorkers--;
+            _activeWorkers++;
         }
-        _possibleWorkers--;
-        _activeWorkers++;
         if (_settings.Scheduler != TaskScheduler.Default)
         {
             ControlledTaskFactory.StartNew(Task.Factory, () => { _ = WorkAsync(); }, CancellationToken.None,
@@ -98,8 +101,18 @@ internal sealed class AsyncParallelLoop<TItem>
     /// <summary>A scheduling point.</summary>
     private bool HasToEnd()
     {
+        using var call = RunContext.BeginCall();
         _runContext.BeforeObjectOperation(_cancellation, MemoryOpType.MemoryRead);
         return _cancellation.IsCancellationRequested;
+    }
+
+    /// <summary>In one step: nobody else gets one before it is clear which one this is.</summary>
+    private bool TryGetItem(out TItem item)
+    {
+        using var call = RunContext.BeginCall();
+        var hasItem = _items.MoveNextAsync().Result;
+        item = _items.Current;
+        return hasItem;
     }
 
     /// <summary>
@@ -114,21 +127,25 @@ internal sealed class AsyncParallelLoop<TItem>
             while (!HasToEnd())
             {
                 TItem item;
-                if (_lock != null)
+                if (_lock == null)
                 {
-                    await PendingValueTask.Await(ControlledSemaphoreSlim.WaitAsync(_lock));
-                }
-                try
-                {
-                    if ((_lock != null && HasToEnd()) || !await PendingValueTask.Await(_items.MoveNextAsync()))
+                    if (!TryGetItem(out item))
                     {
                         break;
                     }
-                    item = _items.Current;
                 }
-                finally
+                else
                 {
-                    if (_lock != null)
+                    await PendingValueTask.Await(ControlledSemaphoreSlim.WaitAsync(_lock));
+                    try
+                    {
+                        if (HasToEnd() || !await PendingValueTask.Await(LibraryCode.Call(_items.MoveNextAsync)))
+                        {
+                            break;
+                        }
+                        item = _items.Current;
+                    }
+                    finally
                     {
                         ControlledSemaphoreSlim.Release(_lock);
                     }
@@ -145,7 +162,7 @@ internal sealed class AsyncParallelLoop<TItem>
         {
             RecordException(e);
         }
-        if (--_activeWorkers > 0)
+        if (!IsLast())
         {
             return;
         }
@@ -159,6 +176,12 @@ internal sealed class AsyncParallelLoop<TItem>
             RecordException(e);
         }
         Complete();
+    }
+
+    private bool IsLast()
+    {
+        using var call = RunContext.BeginCall();
+        return --_activeWorkers == 0;
     }
 
     private void RecordException(Exception exception)
@@ -176,8 +199,13 @@ internal sealed class AsyncParallelLoop<TItem>
 
     private void Complete()
     {
-        ControlledTask.BeforeCompletion(_end.Task);
-        if (_token.IsCancellationRequested)
+        bool isCanceled;
+        using (RunContext.BeginCall())
+        {
+            ControlledTask.BeforeCompletion(_end.Task);
+            isCanceled = _token.IsCancellationRequested;
+        }
+        if (isCanceled)
         {
             _end.SetCanceled(_token);
         }
@@ -214,12 +242,12 @@ internal static class AsyncParallelItems
         public ValueTask<bool> MoveNextAsync()
         {
             CollectionHooks.OnMoveNext(_enumerator);
-            return new ValueTask<bool>(_enumerator.MoveNext());
+            return new ValueTask<bool>(LibraryCode.MoveNext(_enumerator));
         }
 
         public ValueTask DisposeAsync()
         {
-            _enumerator.Dispose();
+            LibraryCode.Dispose(_enumerator);
             return default;
         }
     }

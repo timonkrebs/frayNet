@@ -19,10 +19,7 @@ internal sealed class TaskCode
     {
     }
 
-    /// <param name="scheduler">Null is left to .NET, which rejects it.</param>
-    /// <param name="carriers">Used instead of the default scheduler.</param>
-    /// <param name="antecedent">What the task has to wait for before it can run.</param>
-    public TaskCode(TaskScheduler scheduler, CarrierScheduler carriers, Task? antecedent = null)
+    private TaskCode(TaskScheduler scheduler, CarrierScheduler carriers, Task? antecedent)
     {
         _runsOnCarrier = scheduler == TaskScheduler.Default;
         Scheduler = _runsOnCarrier ? carriers : scheduler;
@@ -35,6 +32,22 @@ internal sealed class TaskCode
             _mustNotRunInline = !controlled.IsCompleted &&
                 antecedent.CreationOptions.HasFlag(TaskCreationOptions.RunContinuationsAsynchronously);
         }
+    }
+
+    /// <summary>
+    /// Creates a task that runs as soon as it does not have to wait for anything. Nobody else can do anything in the
+    /// meantime, unless the scheduler belongs to the test or to a library.
+    /// </summary>
+    /// <param name="scheduler">Null is left to .NET, which rejects it.</param>
+    /// <param name="carriers">Used instead of the default scheduler.</param>
+    /// <param name="antecedent">What the task has to wait for.</param>
+    /// <param name="create">Has to use the scheduler and the options of its argument.</param>
+    public static TTask Create<TTask>(TaskScheduler scheduler, CarrierScheduler carriers, Task? antecedent,
+        Func<TaskCode, TTask> create) where TTask : Task
+    {
+        using var call = RunContext.BeginCall();
+        var code = new TaskCode(scheduler, carriers, antecedent);
+        return code.Of(code._runsOnCarrier ? create(code) : LibraryCode.Call(create, code));
     }
 
     /// <summary>The schedulers of a library use threads that Fray does not know, those of .NET itself do not.</summary>
@@ -101,6 +114,7 @@ internal sealed class TaskCode
     /// <summary>Has to be called with the task that the test gets.</summary>
     public TTask Of<TTask>(TTask task) where TTask : Task
     {
+        using var call = RunContext.BeginCall();
         _task = task;
         return _isUncontrolled ? task : ControlledTask.Track(task, _hidesScheduler);
     }

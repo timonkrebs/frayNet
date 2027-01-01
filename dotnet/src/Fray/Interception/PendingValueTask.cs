@@ -1,4 +1,5 @@
 using System.Threading.Tasks.Sources;
+using Fray.Core;
 using Fray.Core.Contexts;
 
 namespace Fray.Interception;
@@ -65,6 +66,7 @@ internal sealed class PendingValueTask<TResult> : IPendingValueTask, IValueTaskS
 
     public ValueTaskSourceStatus GetStatus(short token)
     {
+        using var call = RunContext.BeginCall();
         ThrowIfUsed();
         return _task.Status switch
         {
@@ -77,6 +79,7 @@ internal sealed class PendingValueTask<TResult> : IPendingValueTask, IValueTaskS
 
     public TResult GetResult(short token)
     {
+        using var call = RunContext.BeginCall();
         ThrowIfUsed();
         if (!_task.IsCompleted)
         {
@@ -98,19 +101,25 @@ internal sealed class PendingValueTask<TResult> : IPendingValueTask, IValueTaskS
 internal static class PendingValueTask
 {
     /// <summary>What to return instead of the result of an async method that is a part of an async iterator in .NET.</summary>
-    public static ValueTask<TResult> Of<TResult>(ValueTask<TResult> result, ResourceType type) =>
-        FrayRuntime.ControlledContext() == null || result.IsCompleted
+    public static ValueTask<TResult> Of<TResult>(ValueTask<TResult> result, ResourceType type)
+    {
+        using var call = RunContext.BeginCall();
+        return FrayRuntime.ControlledContext() == null || result.IsCompleted
             ? result
             : new ValueTask<TResult>(new PendingValueTask<TResult>(ControlledTask.Track(result.AsTask()), type)
             {
                 Completer = Completer.Source,
             }, 0);
+    }
 
     /// <summary>What to await instead of the argument.</summary>
-    public static ValueTask Await(Task task) =>
-        FrayRuntime.ControlledContext() == null || ControlledTask.Controlled(task) is not { IsCompleted: false } controlled
+    public static ValueTask Await(Task task)
+    {
+        using var call = RunContext.BeginCall();
+        return FrayRuntime.ControlledContext() == null || ControlledTask.Controlled(task) is not { IsCompleted: false } controlled
             ? new ValueTask(task)
             : new ValueTask(new PendingValueTask<bool>(controlled, ResourceType.Task), 0);
+    }
 
     /// <inheritdoc cref="Await(Task)"/>
     /// <param name="valueTask">What code of the test, or of a library, has just returned.</param>
@@ -118,10 +127,12 @@ internal static class PendingValueTask
     {
         valueTask = TaskHooks.OnValueTask(valueTask);
         ControlledValueTask.TakeControl(ref valueTask);
-        return FrayRuntime.ControlledContext() == null || valueTask.IsCompleted ||
-            ControlledAsync.GetValueTaskBacking(valueTask) is IPendingValueTask
-                ? valueTask
-                : Await(ControlledValueTask.AsTask(ref valueTask));
+        return FrayRuntime.ControlledContext() == null ? valueTask : ControlledAsync.GetValueTaskBacking(valueTask) switch
+        {
+            null or IPendingValueTask => valueTask,
+            Task task => Await(task),
+            _ => valueTask.IsCompleted ? valueTask : Await(ControlledValueTask.AsTask(ref valueTask)),
+        };
     }
 
     /// <inheritdoc cref="Await(ValueTask)"/>
@@ -129,10 +140,19 @@ internal static class PendingValueTask
     {
         valueTask = TaskHooks.OnValueTaskWithResult(valueTask);
         ControlledValueTask.TakeControl(ref valueTask);
-        return FrayRuntime.ControlledContext() == null || valueTask.IsCompleted ||
-            ControlledAsync.GetValueTaskBacking(valueTask) is IPendingValueTask
-                ? valueTask
-                : new ValueTask<TResult>(new PendingValueTask<TResult>(
-                    ControlledValueTask.AsTask(ref valueTask), ResourceType.Task), 0);
+        return FrayRuntime.ControlledContext() == null ? valueTask : ControlledAsync.GetValueTaskBacking(valueTask) switch
+        {
+            null or IPendingValueTask => valueTask,
+            Task<TResult> task => Await(task),
+            _ => valueTask.IsCompleted ? valueTask : Await(ControlledValueTask.AsTask(ref valueTask)),
+        };
+    }
+
+    private static ValueTask<TResult> Await<TResult>(Task<TResult> task)
+    {
+        using var call = RunContext.BeginCall();
+        return task.IsCompleted
+            ? new ValueTask<TResult>(task)
+            : new ValueTask<TResult>(new PendingValueTask<TResult>(task, ResourceType.Task), 0);
     }
 }

@@ -87,11 +87,40 @@ public static class FrayRuntime
     {
         var active = _activeContext;
         var threadContext = _currentThreadContext;
-        if (active == null || threadContext == null || _engineDepth > 0)
+        if (threadContext == null || _engineDepth > 0)
         {
             return null;
         }
-        return ReferenceEquals(threadContext.RunContext, active) ? active : null;
+        if (active == null || !ReferenceEquals(threadContext.RunContext, active))
+        {
+            threadContext.Presence.ThrowIfForgotten();
+            return null;
+        }
+        threadContext.Presence.Arrive();
+        return active;
+    }
+
+    /// <summary>
+    /// Has to be called before code that may really wait for something, if this can happen in the middle of a
+    /// <see cref="RunContext.BeginCall()"/>.
+    /// </summary>
+    /// <returns>What to pass to <see cref="OnReturn"/> afterwards.</returns>
+    internal static int OnLeave() => _engineDepth > 0 ? 0 : _currentThreadContext?.Presence.LeaveFrayForNow() ?? 0;
+
+    /// <summary>
+    /// Has to be called after code that may really have waited for something, before Fray does anything else. If others have
+    /// gone on without the thread, it waits for its turn.
+    /// </summary>
+    internal static void OnReturn(int depth = 0)
+    {
+        if (depth > 0)
+        {
+            _currentThreadContext!.Presence.ReturnToFray(depth);
+        }
+        else
+        {
+            ContextOfCallback();
+        }
     }
 
     internal static void Install(RunContext context) => _activeContext = context;
@@ -109,10 +138,26 @@ public static class FrayRuntime
     /// <summary>Marks engine-internal code so nested primitive uses pass through.</summary>
     internal static EngineScope EnterEngine() => new();
 
+    /// <summary>The same for code that is not a part of Fray. If the thread waits in there, others can go on without it.</summary>
+    internal static void BeginPassThrough() => _engineDepth++;
+
+    internal static void EndPassThrough() => _engineDepth--;
+
     internal readonly struct EngineScope : IDisposable
     {
-        public EngineScope() => _engineDepth++;
+        private readonly Presence? _presence;
 
-        public void Dispose() => _engineDepth--;
+        public EngineScope()
+        {
+            _engineDepth++;
+            _presence = _currentThreadContext?.Presence;
+            _presence?.EnterFray();
+        }
+
+        public void Dispose()
+        {
+            _presence?.LeaveFray();
+            _engineDepth--;
+        }
     }
 }

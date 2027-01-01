@@ -53,16 +53,19 @@ public static class ControlledSpinWait
         var isSlow = count >= Math.Max(neverSleeps ? DefaultSleepThreshold : sleepThreshold, YieldThreshold);
         // It is too fast for a millisecond at first. Lock-free code does not get any further than that. Without the sleep,
         // .NET does not get any faster.
-        runContext.Yield(isSlow ? 1 : 0);
-        CheckInterrupt(count, sleeps: isSlow && !neverSleeps);
+        Pause(runContext, isSlow ? 1 : 0, count, sleeps: isSlow && !neverSleeps);
         count = count == int.MaxValue ? YieldThreshold : count + 1;
     }
 
-    /// <summary>An interrupt ends the sleep, but not the rest.</summary>
+    /// <param name="runContext">The execution.</param>
+    /// <param name="milliseconds">How much time passes.</param>
     /// <param name="count">How many rounds there were before this one.</param>
     /// <param name="sleeps">Whether it sleeps for a millisecond.</param>
-    private static void CheckInterrupt(int count, bool sleeps)
+    private static void Pause(RunContext runContext, int milliseconds, int count, bool sleeps)
     {
+        using var call = RunContext.BeginCall();
+        runContext.Yield(milliseconds);
+        // An interrupt ends the sleep, but not the rest.
         if (sleeps || (count >= YieldThreshold && (count - YieldThreshold) % RoundsPerSleep == RoundsPerSleep - 2))
         {
             FrayRuntime.CurrentThreadContext!.CheckInterrupt();
@@ -104,8 +107,7 @@ public static class ControlledSpinWait
         for (var round = 1; !LibraryCode.Call(condition); round++)
         {
             var time = round > DefaultSleepThreshold ? Clock.PollTimeOf(round - DefaultSleepThreshold) : 0;
-            runContext.Yield(time);
-            CheckInterrupt(round - 1, sleeps: round > DefaultSleepThreshold);
+            Pause(runContext, time, round - 1, sleeps: round > DefaultSleepThreshold);
             waited += runContext.CanTimePass ? 0 : time;
             if (runContext.HasPassed(limit.Deadline) || (waited > millisecondsTimeout && millisecondsTimeout >= 0))
             {

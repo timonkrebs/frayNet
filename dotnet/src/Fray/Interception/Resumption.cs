@@ -43,6 +43,7 @@ internal sealed class Resumption
     private readonly int _since;
     private Reaction? _reactionAfterwards;
     private Task? _awaited;
+    private bool _isRegistered;
 
     /// <param name="usesContext">Whether to go on where the current code runs, if that is a special place.</param>
     /// <param name="flowsLocals">Whether the code sees every <see cref="AsyncLocal{T}"/> as it is now.</param>
@@ -161,6 +162,7 @@ internal sealed class Resumption
     /// <summary>Lets the code go on as soon as the task has completed.</summary>
     public void After(Task task)
     {
+        using var call = RunContext.BeginCall();
         MayRunAtOnce &= !ControlledTask.RunsOthersElsewhere(task);
         if (Awaiting == null)
         {
@@ -180,12 +182,15 @@ internal sealed class Resumption
         WaitFor(task);
         _awaited = task;
         MayRunAtOnce = MayRunAtOnce && ControlledTask.TryBeFirstToAwait(task, this);
-        Hook.Add(task, MayRunAtOnce ? GoOnIfPossible : GoOnElsewhere, afterOthers: MayRunAtOnce);
+        Hook.Add(task, OnCompletion, afterOthers: MayRunAtOnce);
+        _isRegistered = true;
     }
 
-    private void GoOnIfPossible() => Try(() => GoOn(!ControlledTask.RunsOthersElsewhere(_awaited!)));
-
-    private void GoOnElsewhere() => Try(() => GoOn(mayRunAtOnce: false));
+    /// <summary>
+    /// A thread that Fray does not control may complete the task just before the code has registered itself. Then this is
+    /// still the thread that has to wait.
+    /// </summary>
+    private void OnCompletion() => Try(() => GoOn(_isRegistered && !ControlledTask.RunsOthersElsewhere(_awaited!)));
 
     /// <summary>For when there is nobody who could deal with an exception.</summary>
     private void Try(Action action)
@@ -252,6 +257,7 @@ internal sealed class Resumption
         }
         else
         {
+            using var call = RunContext.BeginCall();
             var carrier = ControlledCarrier.UnsafeStart(RunContext, Run, "async-continuation");
             carrier.Polls = _polls;
             carrier.Turns = _turns;
@@ -284,12 +290,13 @@ internal sealed class Resumption
         else if (mayRunAtOnce && Completer == Completer.Task && (isCurrent || thread.IsPoolThread))
         {
             // The scheduler may still refuse.
-            Task.CompletedTask.ContinueWith(_ => RunWithoutCaller(), CancellationToken.None,
-                TaskContinuationOptions.ExecuteSynchronously, scheduler);
+            LibraryCode.Call(() => Task.CompletedTask.ContinueWith(_ => RunWithoutCaller(), CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously, scheduler));
         }
         else
         {
-            Task.Factory.StartNew(RunWithoutCaller, CancellationToken.None, TaskCreationOptions.None, scheduler);
+            LibraryCode.Call(() =>
+                Task.Factory.StartNew(RunWithoutCaller, CancellationToken.None, TaskCreationOptions.None, scheduler));
         }
     }
 
@@ -422,6 +429,8 @@ internal sealed class Hook : TaskScheduler
     {
         try
         {
+            // Libraries may have gone on before on the same thread.
+            FrayRuntime.OnReturn();
             ((Action)task.AsyncState!)();
         }
         catch (TargetTerminateException e)

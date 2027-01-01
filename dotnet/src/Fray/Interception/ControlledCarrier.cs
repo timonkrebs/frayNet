@@ -70,7 +70,7 @@ internal static class ControlledCarrier
     private static ThreadContext Start(RunContext runContext, ThreadContext? parent, Action<Action> body, string name,
         bool isPoolThread, Action<Thread> start)
     {
-        var started = new ManualResetEventSlim(false);
+        var started = new ThreadSignal();
         ThreadContext? context = null;
         var thread = new Thread(() => ControlledThreadLifecycle.RunControlledBody(
             runContext, context!, started, body, completed: null), ControlledThreadLifecycle.StackSize)
@@ -78,11 +78,12 @@ internal static class ControlledCarrier
             IsBackground = true,
             Name = name,
         };
+        using var call = RunContext.BeginCall();
         context = runContext.ThreadCreate(thread, name, parent);
         context.IsPoolThread = isPoolThread;
+        using var engineScope = FrayRuntime.EnterEngine();
         start(thread);
-        // Rendezvous: the carrier registered itself and parked.
-        started.Wait();
+        ControlledThreadLifecycle.WaitForStart(started);
         return context;
     }
 }

@@ -55,15 +55,16 @@ internal sealed class ForeignTasks
     /// </summary>
     private readonly List<(Thread Thread, HashSet<object> Tasks)> _heldUp = new();
 
-    private readonly object _completion = new();
+    private readonly Elsewhere _elsewhere;
     private readonly Patience _patience;
     private double _patienceLeftMs;
 
-    public ForeignTasks(RunContext runContext, Patience patience)
+    public ForeignTasks(RunContext runContext, Patience patience, Elsewhere elsewhere)
     {
         _runContext = runContext;
         _patience = patience;
         _patienceLeftMs = patience.Milliseconds;
+        _elsewhere = elsewhere;
     }
 
     /// <summary>Whether the execution knows any such task.</summary>
@@ -84,8 +85,13 @@ internal sealed class ForeignTasks
     /// <returns>What to use as the task from now on.</returns>
     public TTask OnReturn<TTask>(TTask task) where TTask : Task
     {
+        using var call = RunContext.BeginCall();
+        if (ControlledTask.IsTracked(task) || _all.TryGetValue(task, out _))
+        {
+            return task;
+        }
         var method = TaskDependencies.FindStateMachine(task.GetType());
-        if (_all.TryGetValue(task, out _) || (method != null && !UncontrolledCode.IsLibrary(method)))
+        if (method != null && !UncontrolledCode.IsLibrary(method))
         {
             return task;
         }
@@ -120,32 +126,44 @@ internal sealed class ForeignTasks
     /// <param name="isCompleted">Whether everything is done by the time of the call.</param>
     public bool HasEndedAtOnce(bool hadToWait, Func<bool> isCompleted)
     {
+        // The code for this can belong to a library.
+        var hasEnded = isCompleted();
+        using var call = RunContext.BeginCall();
         var looksAtOnce = _runContext.Randomness.NextInt() % 2 == 0;
-        var recording = _runContext.Randomness as ControlledRandom;
+        var recording = _runContext.Recording;
         if (recording?.NextObservation() is not { } hadEnded)
         {
-            var hasEnded = isCompleted() && (looksAtOnce || !hadToWait);
+            hasEnded &= looksAtOnce || !hadToWait;
             recording?.Observe(hasEnded);
             return hasEnded;
         }
         if (hadEnded)
         {
-            SpinWait.SpinUntil(isCompleted, LongWaitMs);
+            using var engineScope = FrayRuntime.EnterEngine();
+            RealWait.Uninterrupted(() => SpinWait.SpinUntil(isCompleted, LongWaitMs));
         }
         return hadEnded;
     }
 
     /// <summary>What the test gets to see instead of the task. It looks at it now, or waits for it.</summary>
-    public TTask StandInFor<TTask>(TTask task) where TTask : Task => FindStandIn(task) ?? Use<TTask>(Add(task));
+    public TTask StandInFor<TTask>(TTask task) where TTask : Task
+    {
+        using var call = RunContext.BeginCall();
+        return FindStandIn(task) ?? Use<TTask>(Add(task));
+    }
 
     /// <summary>Null if the task has not been here before.</summary>
-    public TTask? FindStandIn<TTask>(TTask task) where TTask : Task =>
-        HasAny && _all.TryGetValue(task, out var foreign) ? Use<TTask>(foreign) : null;
+    public TTask? FindStandIn<TTask>(TTask task) where TTask : Task
+    {
+        using var call = RunContext.BeginCall();
+        return HasAny && _all.TryGetValue(task, out var foreign) ? Use<TTask>(foreign) : null;
+    }
 
     /// <param name="source">What is behind the value task for which the task stands, if there is one.</param>
     /// <param name="look">Asks that value task whether it has completed.</param>
     public ForeignTask Add(Task task, object? source = null, Func<bool>? look = null)
     {
+        using var call = RunContext.BeginCall();
         HasAny = true;
         var foreign = new ForeignTask(_runContext, task, look)
         {
@@ -219,17 +237,18 @@ internal sealed class ForeignTasks
         {
             if (isRegistered && FrayRuntime.ContextOfCallback() == _runContext)
             {
+                using var call = RunContext.BeginCall();
                 _pending.Remove(foreign);
                 if (IsEndOfAsyncMethod(foreign.Original))
                 {
-                    foreign.CompleteStandIn();
+                    LibraryCode.Call(foreign.CompleteStandIn);
                     return;
                 }
                 // Whoever completes the task may hold a lock at that moment.
                 CallbackHooks.Enter();
                 try
                 {
-                    foreign.CompleteStandIn();
+                    LibraryCode.Call(foreign.CompleteStandIn);
                 }
                 finally
                 {
@@ -237,11 +256,8 @@ internal sealed class ForeignTasks
                 }
                 return;
             }
-            lock (_completion)
-            {
-                foreign.HasCompleted = true;
-                Monitor.PulseAll(_completion);
-            }
+            foreign.HasCompleted = true;
+            _elsewhere.Notify();
         }
         Hook.Add(foreign.Original, OnCompleted, afterOthers: false);
         isRegistered = true;
@@ -341,7 +357,7 @@ internal sealed class ForeignTasks
     /// <param name="wait">Gives the task the time to complete.</param>
     private bool HasCompleted(ForeignTask foreign, Action wait)
     {
-        var recording = _runContext.Randomness as ControlledRandom;
+        var recording = _runContext.Recording;
         if (recording?.NextObservation() is not { } hasCompleted)
         {
             wait();
@@ -350,7 +366,7 @@ internal sealed class ForeignTasks
         }
         else if (hasCompleted)
         {
-            hasCompleted = Wait(() => foreign.HasCompleted, LongWaitMs);
+            hasCompleted = _elsewhere.Wait(() => foreign.HasCompleted, LongWaitMs);
         }
         return hasCompleted;
     }
@@ -385,23 +401,12 @@ internal sealed class ForeignTasks
         }
     }
 
-    private bool Wait(Func<bool> condition, long milliseconds)
-    {
-        var start = Stopwatch.GetTimestamp();
-        lock (_completion)
-        {
-            while (!condition())
-            {
-                var remaining = milliseconds - Stopwatch.GetElapsedTime(start).TotalMilliseconds;
-                if (remaining <= 0)
-                {
-                    return false;
-                }
-                Monitor.Wait(_completion, (int)Math.Ceiling(remaining));
-            }
-            return true;
-        }
-    }
+    /// <summary>
+    /// Returns whether the condition is met in time. If anybody comes back who has waited without Fray, there is no reason to
+    /// wait any longer.
+    /// </summary>
+    private bool Wait(Func<bool> condition, long milliseconds) =>
+        _elsewhere.Wait(() => condition() || _runContext.Absences.AnyIsBack, milliseconds) && condition();
 
     /// <summary>For reports: what the test waits for although it does not hold it up itself.</summary>
     public List<string> FindOverdue()
@@ -421,6 +426,7 @@ internal sealed class ForeignTasks
     /// </summary>
     public void AddOwn(object task)
     {
+        using var call = RunContext.BeginCall();
         _ownTasks.Add(task);
         if (_ownTasks.Count >= _ownTasksToCheck)
         {
@@ -435,11 +441,12 @@ internal sealed class ForeignTasks
     /// </summary>
     public void BeforeCompletion(Task own)
     {
+        using var call = RunContext.BeginCall();
         if (_pending.Count > 0 && !own.IsCompleted && TaskDependencies.IsAwaitedByLibrary(own))
         {
             var heldUp = (Thread.CurrentThread, TaskDependencies.FindDependentOn(new[] { own }));
             _heldUp.Add(heldUp);
-            Hook.Add(own, () => _heldUp.Remove(heldUp), afterOthers: true);
+            Hook.Add(own, () => NoLongerHoldsUp(heldUp), afterOthers: true);
         }
     }
 
@@ -452,16 +459,26 @@ internal sealed class ForeignTasks
             code();
             return;
         }
-        var heldUp = (Thread.CurrentThread, TaskDependencies.FindDependentOn(new[] { waiting }));
-        _heldUp.Add(heldUp);
+        (Thread, HashSet<object>) heldUp;
+        using (RunContext.BeginCall())
+        {
+            heldUp = (Thread.CurrentThread, TaskDependencies.FindDependentOn(new[] { waiting }));
+            _heldUp.Add(heldUp);
+        }
         try
         {
             code();
         }
         finally
         {
-            _heldUp.Remove(heldUp);
+            NoLongerHoldsUp(heldUp);
         }
+    }
+
+    private void NoLongerHoldsUp((Thread, HashSet<object>) entry)
+    {
+        using var call = RunContext.BeginCall();
+        _heldUp.Remove(entry);
     }
 
     /// <summary>

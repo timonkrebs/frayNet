@@ -18,7 +18,7 @@ public static class ControlledThread
     {
         public RunContext? RunContext;
         public ThreadContext? Context;
-        public readonly ManualResetEventSlim Started = new(false);
+        public readonly ThreadSignal Started = new();
         public volatile bool Completed;
     }
 
@@ -77,8 +77,10 @@ public static class ControlledThread
         var runContext = FrayRuntime.ControlledContext();
         if (runContext != null && Entries.TryGetValue(thread, out var entry) && entry.Context == null)
         {
+            using var call = RunContext.BeginCall();
             entry.RunContext = runContext;
             entry.Context = runContext.ThreadCreate(thread, thread.Name ?? "thread");
+            using var engineScope = FrayRuntime.EnterEngine();
             if (hasParameter)
             {
                 thread.Start(parameter);
@@ -87,8 +89,7 @@ public static class ControlledThread
             {
                 thread.Start();
             }
-            // Rendezvous: the child registered itself and parked.
-            entry.Started.Wait();
+            ControlledThreadLifecycle.WaitForStart(entry.Started);
             return;
         }
         if (hasParameter)
@@ -125,6 +126,7 @@ public static class ControlledThread
         {
             return thread!.ThreadState;
         }
+        using var call = RunContext.BeginCall();
         runContext.BeforeObjectOperation(thread, MemoryOpType.MemoryRead);
         // A loop can wait until the thread has ended, for example.
         runContext.Polled(false);
@@ -138,7 +140,7 @@ public static class ControlledThread
         {
             // The real thread also waits until it is its turn.
             state &= ~ThreadState.WaitSleepJoin;
-            state |= context.State == FrayThreadState.Blocked ? ThreadState.WaitSleepJoin : ThreadState.Running;
+            state |= runContext.Absences.IsWaiting(context) ? ThreadState.WaitSleepJoin : ThreadState.Running;
         }
         return state;
     }

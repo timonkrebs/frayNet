@@ -70,6 +70,7 @@ public static class ControlledCancellationTokenSource
         {
             return new CancellationTokenSource(millisecondsDelay);
         }
+        using var call = RunContext.BeginCall();
         var source = new CancellationTokenSource();
         StartTimer(runContext, source, millisecondsDelay);
         return source;
@@ -81,6 +82,7 @@ public static class ControlledCancellationTokenSource
         {
             return new CancellationTokenSource(delay);
         }
+        using var call = RunContext.BeginCall();
         // Rejects what .NET rejects.
         new CancellationTokenSource(delay).Dispose();
         var source = new CancellationTokenSource();
@@ -119,6 +121,7 @@ public static class ControlledCancellationTokenSource
 
     public static bool GetIsCancellationRequested(CancellationTokenSource source)
     {
+        using var call = RunContext.BeginCall();
         if (!source.IsCancellationRequested && FrayRuntime.ControlledContext() is { } runContext)
         {
             runContext.ForeignTimeouts.LookAt(source);
@@ -143,12 +146,20 @@ public static class ControlledCancellationTokenSource
     {
         if (FrayRuntime.ControlledContext() is { } runContext)
         {
+            using var call = RunContext.BeginCall();
             runContext.BeforeObjectOperation(source, MemoryOpType.MemoryWrite);
             // Throws if the source is disposed.
             _ = source.Token;
             CancellationCallbacks.SignalWaitHandle(runContext, source);
         }
-        source.Cancel(throwOnFirstException);
+        try
+        {
+            source.Cancel(throwOnFirstException);
+        }
+        finally
+        {
+            FrayRuntime.OnReturn();
+        }
     }
 
     /// <summary>For what .NET cancels by itself. It does not matter anymore if the source is disposed.</summary>
@@ -169,6 +180,7 @@ public static class ControlledCancellationTokenSource
         {
             return source.CancelAsync();
         }
+        using var call = RunContext.BeginCall();
         runContext.BeforeObjectOperation(source, MemoryOpType.MemoryWrite);
         if (source.IsCancellationRequested || IsDisposed(source))
         {
@@ -236,6 +248,7 @@ public static class ControlledCancellationTokenSource
 
     private static void CancelAfter(RunContext runContext, CancellationTokenSource source, long milliseconds)
     {
+        using var call = RunContext.BeginCall();
         runContext.BeforeObjectOperation(source, MemoryOpType.MemoryWrite);
         // Throws if the source is disposed.
         source.CancelAfter(Timeout.Infinite);
@@ -252,6 +265,7 @@ public static class ControlledCancellationTokenSource
         {
             return source.TryReset();
         }
+        using var call = RunContext.BeginCall();
         runContext.BeforeObjectOperation(source, MemoryOpType.MemoryWrite);
         if (!IsDisposed(source) && GetState(runContext, source).TimerHasElapsed)
         {
@@ -271,6 +285,7 @@ public static class ControlledCancellationTokenSource
         source.Dispose();
         if (FrayRuntime.ControlledContext() is { } runContext)
         {
+            using var call = RunContext.BeginCall();
             StopTimer(runContext, source);
         }
     }
@@ -324,6 +339,7 @@ public static class ControlledCancellationToken
 {
     public static bool GetIsCancellationRequested(ref CancellationToken token)
     {
+        using var call = RunContext.BeginCall();
         // Also for a token that is never canceled: a loop that asks for it lets
         // the others go on.
         if (!token.IsCancellationRequested && FrayRuntime.ControlledContext() is { } runContext)
@@ -414,11 +430,12 @@ public static class ControlledCancellationTokenRegistration
 {
     public static bool Unregister(ref CancellationTokenRegistration registration)
     {
-        if (registration != default && FrayRuntime.ControlledContext() is { } runContext)
+        if (registration == default || FrayRuntime.ControlledContext() is not { } runContext)
         {
-            runContext.BeforeObjectOperation(CancellationCallbacks.SourceOf(registration.Token),
-                MemoryOpType.MemoryWrite);
+            return registration.Unregister();
         }
+        using var call = RunContext.BeginCall();
+        runContext.BeforeObjectOperation(CancellationCallbacks.SourceOf(registration.Token), MemoryOpType.MemoryWrite);
         return registration.Unregister();
     }
 
@@ -475,6 +492,7 @@ internal static class CancellationCallbacks
     public static CancellationTokenRegistration Register(CancellationToken token,
         Func<Action<Action>, CancellationTokenRegistration> register)
     {
+        using var call = RunContext.BeginCall();
         if (FrayRuntime.ControlledContext() is { } runContext)
         {
             runContext.ForeignTimeouts.LookAt(token);
@@ -485,7 +503,10 @@ internal static class CancellationCallbacks
         return callback.Registration;
     }
 
-    /// <summary>For Fray itself: calls <paramref name="reaction"/> on the thread that cancels the token.</summary>
+    /// <summary>
+    /// For Fray itself: calls <paramref name="reaction"/> on the thread that cancels the token. Others do not go on in the
+    /// middle of it.
+    /// </summary>
     public static CancellationTokenRegistration React(RunContext runContext, CancellationToken token, Action reaction)
     {
         if (!token.CanBeCanceled)
@@ -496,6 +517,7 @@ internal static class CancellationCallbacks
         var watcher = UncontrolledCode.Current;
         return token.UnsafeRegister(_ =>
         {
+            using var call = RunContext.BeginCall();
             if (FrayRuntime.ContextOfCallback() == runContext)
             {
                 reaction();
@@ -513,6 +535,7 @@ internal static class CancellationCallbacks
 
     private static void Run(Callback callback, Action body)
     {
+        using var call = RunContext.BeginCall();
         if (FrayRuntime.ContextOfCallback() is not { } runContext)
         {
             LibraryCode.Call(body);
@@ -537,7 +560,7 @@ internal static class CancellationCallbacks
         }
     }
 
-    /// <summary>Null unless another thread is running the callback.</summary>
+    /// <summary>Null unless another thread under Fray's control is running the callback.</summary>
     private static Callback? FindRunning(RunContext runContext, CancellationTokenRegistration registration) =>
         registration == default
             ? null
@@ -546,24 +569,40 @@ internal static class CancellationCallbacks
 
     public static void WaitForEnd(RunContext runContext, CancellationTokenRegistration registration)
     {
+        using var call = RunContext.BeginCall();
         if (FindRunning(runContext, registration) is { } callback)
         {
             runContext.WaitUntil(callback, ResourceType.Callback, () => !Running(runContext).Contains(callback));
+            return;
         }
+        // Any other thread may be running it as well. Then .NET really waits.
+        LibraryCode.Dispose(registration);
     }
 
     public static ValueTask WaitForEndAsync(RunContext runContext, CancellationTokenRegistration registration)
     {
+        using var call = RunContext.BeginCall();
         if (FindRunning(runContext, registration) is not { } callback)
         {
-            return default;
+            return TaskHooks.OnValueTask(WaitForEndInDotNet(registration));
         }
         callback.End ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         return new ValueTask(ControlledTask.Track(callback.End.Task));
     }
 
+    /// <summary>
+    /// A thread of .NET looks again and again whether the callback has ended. It does not run any code of the test, so it does
+    /// not get the context of the test.
+    /// </summary>
+    private static ValueTask WaitForEndInDotNet(CancellationTokenRegistration registration)
+    {
+        using var flow = ExecutionContext.IsFlowSuppressed() ? (AsyncFlowControl?)null : ExecutionContext.SuppressFlow();
+        return registration.DisposeAsync();
+    }
+
     public static WaitHandle GetWaitHandle(CancellationToken token)
     {
+        using var call = RunContext.BeginCall();
         var waitHandle = token.WaitHandle;
         var source = SourceOf(token);
         if (ControlledWaitHandle.RegisterEventOf(source, waitHandle, _ => token.IsCancellationRequested))
@@ -576,6 +615,7 @@ internal static class CancellationCallbacks
             {
                 if (FrayRuntime.ContextOfCallback() is { } runContext)
                 {
+                    using var call = RunContext.BeginCall();
                     SignalWaitHandle(runContext, source);
                 }
                 else

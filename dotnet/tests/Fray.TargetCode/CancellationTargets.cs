@@ -188,6 +188,30 @@ public static class CancellationTargets
         canceler.Join();
     }
 
+    /// <param name="start">Runs it on a thread of its own, and returns as soon as it has got to the work.</param>
+    /// <param name="work">Takes some time in reality.</param>
+    public static void DisposingARegistrationWaitsForThreadsOfOthers(bool isAsynchronous, Action<Action> start, Action work)
+    {
+        using var source = new CancellationTokenSource();
+        var steps = 0;
+        var registration = source.Token.Register(() =>
+        {
+            steps++;
+            work();
+            steps++;
+        });
+        start(source.Cancel);
+        if (isAsynchronous)
+        {
+            registration.DisposeAsync().AsTask().Wait();
+        }
+        else
+        {
+            registration.Dispose();
+        }
+        Expect(steps == 2, "The callback is still running.");
+    }
+
     public static void UnregisteringDoesNotWait()
     {
         using var source = new CancellationTokenSource();

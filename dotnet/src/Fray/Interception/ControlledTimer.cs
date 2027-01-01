@@ -70,6 +70,7 @@ public static class ControlledTimer
             return Register(new Timer(callback, state, dueTime, period), callback, state);
         }
         Disposed.Change(dueTime, period);
+        using var call = RunContext.BeginCall();
         var timer = Register(new Timer(callback, state, Timeout.Infinite, Timeout.Infinite), callback, state);
         Start(runContext, timer, dueTime, period);
         return timer;
@@ -105,6 +106,7 @@ public static class ControlledTimer
         {
             return timer.Change(dueTime, period);
         }
+        using var call = RunContext.BeginCall();
         runContext.BeforeObjectOperation(timer, MemoryOpType.MemoryWrite);
         return Restart(runContext, timer, dueTime, period);
     }
@@ -137,6 +139,7 @@ public static class ControlledTimer
     /// </summary>
     internal static void TakeOver(RunContext runContext, Timer timer, long dueTime, long period)
     {
+        using var call = RunContext.BeginCall();
         var isKnown = true;
         runContext.StateOf(timer, () =>
         {
@@ -197,13 +200,16 @@ public static class ControlledTimer
     {
         Registrations.TryGetValue(timer, out var registration);
         var (callback, state, context, tick) = registration!;
-        // Somebody may be faster to dispose the timer.
-        runContext.BeforeObjectOperation(timer, tick);
-        if (IsDisposed(timer))
+        using (RunContext.BeginCall())
         {
-            return;
+            // Somebody may be faster to dispose the timer.
+            runContext.BeforeObjectOperation(timer, tick);
+            if (IsDisposed(timer))
+            {
+                return;
+            }
+            model.RunningCallbacks++;
         }
-        model.RunningCallbacks++;
         if (context == null)
         {
             LibraryCode.Call(callback.Invoke, state);
@@ -218,6 +224,7 @@ public static class ControlledTimer
                 LibraryCode.Call(callback.Invoke, state);
             }, null);
         }
+        using var call = RunContext.BeginCall();
         // Others may notice that the callback is still running after its last operation.
         runContext.BeforeObjectOperation(timer, MemoryOpType.MemoryWrite);
         if (--model.RunningCallbacks == 0)
@@ -232,6 +239,7 @@ public static class ControlledTimer
 
     public static void Dispose(Timer timer)
     {
+        using var call = RunContext.BeginCall();
         if (IsControlled(timer, out var runContext))
         {
             BeforeDispose(runContext, timer);
@@ -245,6 +253,7 @@ public static class ControlledTimer
         {
             return timer.Dispose(notifyObject!);
         }
+        using var call = RunContext.BeginCall();
         var model = BeforeDispose(runContext, timer);
         // The real timer has to know that there was a handle.
         if (!timer.Dispose(Nobody))
@@ -268,6 +277,7 @@ public static class ControlledTimer
         {
             return timer.DisposeAsync();
         }
+        using var call = RunContext.BeginCall();
         var model = BeforeDispose(runContext, timer);
         var result = timer.DisposeAsync();
         if (!result.IsCompletedSuccessfully || model.RunningCallbacks == 0)

@@ -18,6 +18,9 @@ public enum ResourceType
     BlockingCollection,
     Channel,
     Timer,
+
+    /// <summary>Something that only code knows that was not rewritten.</summary>
+    Unknown,
 }
 
 /// <summary>Identifies the resource a thread is blocked on, for reports.</summary>

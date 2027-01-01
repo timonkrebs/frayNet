@@ -77,7 +77,7 @@ internal sealed class EnumerablePartitioner<TSource> : OrderablePartitioner<TSou
                 {
                     _isOver = true;
                     CollectionHooks.OnMoveNext(_reader);
-                    if (_reader.MoveNext())
+                    if (LibraryCode.MoveNext(_reader))
                     {
                         items[read++] = new KeyValuePair<long, TSource>(_count++, _reader.Current);
                         _isOver = false;
@@ -104,7 +104,7 @@ internal sealed class EnumerablePartitioner<TSource> : OrderablePartitioner<TSou
             if (!_isDisposed)
             {
                 _isDisposed = true;
-                _reader.Dispose();
+                LibraryCode.Dispose(_reader);
             }
         }
     }

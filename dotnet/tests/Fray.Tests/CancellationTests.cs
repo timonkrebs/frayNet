@@ -66,6 +66,31 @@ public class CancellationTests : IClassFixture<RewrittenAssemblyFixture>
         WithoutFray.Run(target);
     }
 
+    /// <summary>Fray does not know the thread that runs the callback.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DisposingARegistrationWaitsForThreadsOfOthers(bool isAsynchronous)
+    {
+        using var hasStarted = new SemaphoreSlim(0);
+        void Start(Action cancel)
+        {
+            new Thread(() => cancel()).Start();
+            hasStarted.Wait();
+        }
+        void Work()
+        {
+            hasStarted.Release();
+            Thread.Sleep(20);
+        }
+        var target = Target<Action<bool, Action<Action>, Action>>("DisposingARegistrationWaitsForThreadsOfOthers");
+        var result = FrayTestRunner.Run(() => target(isAsynchronous, Start, Work),
+            new FrayConfiguration { Iterations = 5, Seed = 42, AllowUncontrolledThreads = true });
+        Assert.True(result.BugFound == null, result.ErrorReport);
+
+        WithoutFray.Run(() => target(isAsynchronous, Start, Work));
+    }
+
     [Theory]
     [InlineData("AssumesThatItIsAlreadyCanceled", "Not canceled yet.")]
     [InlineData("AssumesThatTheCallbackHasEnded", "The callback has not ended yet.")]

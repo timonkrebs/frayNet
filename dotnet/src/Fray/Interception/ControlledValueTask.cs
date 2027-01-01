@@ -170,8 +170,7 @@ public static class ControlledValueTask
     /// </summary>
     internal static void TakeControl(ref ValueTask valueTask)
     {
-        if (FrayRuntime.ControlledContext() is not { } runContext ||
-            (valueTask.IsCompleted && !runContext.ForeignTasks.HasAny))
+        if (FrayRuntime.ControlledContext() is not { } runContext)
         {
             return;
         }
@@ -187,7 +186,7 @@ public static class ControlledValueTask
         {
             foreign.OnUse();
         }
-        else if (source != null && !valueTask.IsCompleted && !ValueTaskSources.IsControlled(source))
+        else if (source != null && !ValueTaskSources.IsControlled(source) && !valueTask.IsCompleted)
         {
             UncontrolledCode.RequireLibrary(source.GetType());
             valueTask = ForeignValueTask.StandInFor(valueTask, runContext.ForeignTasks);
@@ -200,7 +199,7 @@ public static class ControlledValueTask
         var source = ControlledAsync.GetValueTaskBacking(valueTask);
         if (source is Task task)
         {
-            return ControlledTask.IsTracked(task) ? valueTask : new ValueTask(foreignTasks.OnReturn(task));
+            return new ValueTask(foreignTasks.OnReturn(task));
         }
         if (source != null && (ValueTaskSources.IsControlled(source) || !UncontrolledCode.IsLibrary(source.GetType())))
         {
@@ -221,7 +220,7 @@ public static class ControlledValueTask
         var source = ControlledAsync.GetValueTaskBacking(valueTask);
         if (source is Task<TResult> task)
         {
-            return ControlledTask.IsTracked(task) ? valueTask : new ValueTask<TResult>(foreignTasks.OnReturn(task));
+            return new ValueTask<TResult>(foreignTasks.OnReturn(task));
         }
         if (source != null && (ValueTaskSources.IsControlled(source) || !UncontrolledCode.IsLibrary(source.GetType())))
         {
@@ -238,8 +237,7 @@ public static class ControlledValueTask
     /// <inheritdoc cref="TakeControl(ref ValueTask)"/>
     internal static void TakeControl<TResult>(ref ValueTask<TResult> valueTask)
     {
-        if (FrayRuntime.ControlledContext() is not { } runContext ||
-            (valueTask.IsCompleted && !runContext.ForeignTasks.HasAny))
+        if (FrayRuntime.ControlledContext() is not { } runContext)
         {
             return;
         }
@@ -255,7 +253,7 @@ public static class ControlledValueTask
         {
             foreign.OnUse();
         }
-        else if (source != null && !valueTask.IsCompleted && !ValueTaskSources.IsControlled(source))
+        else if (source != null && !ValueTaskSources.IsControlled(source) && !valueTask.IsCompleted)
         {
             UncontrolledCode.RequireLibrary(source.GetType());
             valueTask = ForeignValueTask.StandInFor(valueTask, runContext.ForeignTasks);
@@ -290,8 +288,7 @@ public static class ControlledValueTask
     public static TResult GetResult<TResult>(ref ValueTask<TResult> valueTask)
     {
         TakeControl(ref valueTask);
-        if (!valueTask.IsCompleted && FrayRuntime.ControlledContext() is { } runContext &&
-            ControlledAsync.GetValueTaskBacking(valueTask) is Task task)
+        if (FrayRuntime.ControlledContext() is { } runContext && ControlledAsync.GetValueTaskBacking(valueTask) is Task task)
         {
             // Silent join: the real Result then surfaces the original
             // exception (ValueTask semantics, no AggregateException).
@@ -331,71 +328,72 @@ public static class ControlledValueTask
     // Looking at a ValueTask, see ControlledTask
     // -----------------------------------------------------------------
 
-    public static bool GetIsCompleted(ref ValueTask valueTask)
-    {
-        BeforeLooking(ref valueTask);
-        return valueTask.IsCompleted;
-    }
+    public static bool GetIsCompleted(ref ValueTask valueTask) => LookAt(ref valueTask) is { } task
+        ? ControlledTask.GetIsCompleted(task)
+        : valueTask.IsCompleted;
 
-    public static bool GetIsCompleted<TResult>(ref ValueTask<TResult> valueTask)
-    {
-        BeforeLooking(ref valueTask);
-        return valueTask.IsCompleted;
-    }
+    public static bool GetIsCompleted<TResult>(ref ValueTask<TResult> valueTask) => LookAt(ref valueTask) is { } task
+        ? ControlledTask.GetIsCompleted(task)
+        : valueTask.IsCompleted;
 
-    public static bool GetIsCompletedSuccessfully(ref ValueTask valueTask)
-    {
-        BeforeLooking(ref valueTask);
-        return valueTask.IsCompletedSuccessfully;
-    }
+    public static bool GetIsCompletedSuccessfully(ref ValueTask valueTask) => LookAt(ref valueTask) is { } task
+        ? ControlledTask.GetIsCompletedSuccessfully(task)
+        : valueTask.IsCompletedSuccessfully;
 
-    public static bool GetIsCompletedSuccessfully<TResult>(ref ValueTask<TResult> valueTask)
-    {
-        BeforeLooking(ref valueTask);
-        return valueTask.IsCompletedSuccessfully;
-    }
+    public static bool GetIsCompletedSuccessfully<TResult>(ref ValueTask<TResult> valueTask) => LookAt(ref valueTask) is { } task
+        ? ControlledTask.GetIsCompletedSuccessfully(task)
+        : valueTask.IsCompletedSuccessfully;
 
-    public static bool GetIsFaulted(ref ValueTask valueTask)
-    {
-        BeforeLooking(ref valueTask);
-        return valueTask.IsFaulted;
-    }
+    public static bool GetIsFaulted(ref ValueTask valueTask) => LookAt(ref valueTask) is { } task
+        ? ControlledTask.GetIsFaulted(task)
+        : valueTask.IsFaulted;
 
-    public static bool GetIsFaulted<TResult>(ref ValueTask<TResult> valueTask)
-    {
-        BeforeLooking(ref valueTask);
-        return valueTask.IsFaulted;
-    }
+    public static bool GetIsFaulted<TResult>(ref ValueTask<TResult> valueTask) => LookAt(ref valueTask) is { } task
+        ? ControlledTask.GetIsFaulted(task)
+        : valueTask.IsFaulted;
 
-    public static bool GetIsCanceled(ref ValueTask valueTask)
-    {
-        BeforeLooking(ref valueTask);
-        return valueTask.IsCanceled;
-    }
+    public static bool GetIsCanceled(ref ValueTask valueTask) => LookAt(ref valueTask) is { } task
+        ? ControlledTask.GetIsCanceled(task)
+        : valueTask.IsCanceled;
 
-    public static bool GetIsCanceled<TResult>(ref ValueTask<TResult> valueTask)
-    {
-        BeforeLooking(ref valueTask);
-        return valueTask.IsCanceled;
-    }
+    public static bool GetIsCanceled<TResult>(ref ValueTask<TResult> valueTask) => LookAt(ref valueTask) is { } task
+        ? ControlledTask.GetIsCanceled(task)
+        : valueTask.IsCanceled;
 
-    private static void BeforeLooking(ref ValueTask valueTask)
+    /// <summary>
+    /// Returns the task behind the value task, if there is one. Otherwise only the source knows more. It can belong to the
+    /// test or to a library.
+    /// </summary>
+    private static Task? LookAt(ref ValueTask valueTask)
     {
         TakeControl(ref valueTask);
-        if (!valueTask.IsCompleted && FrayRuntime.ControlledContext() is { } runContext)
+        if (FrayRuntime.ControlledContext() is not { } runContext)
         {
-            runContext.BeforeObjectOperation(ControlledAsync.GetValueTaskBacking(valueTask)!, MemoryOpType.MemoryRead);
+            return null;
+        }
+        var source = ControlledAsync.GetValueTaskBacking(valueTask);
+        if (source is not (null or Task) && !valueTask.IsCompleted)
+        {
+            runContext.BeforeObjectOperation(source, MemoryOpType.MemoryRead);
             runContext.Polled(valueTask.IsCompleted);
         }
+        return source as Task;
     }
 
-    private static void BeforeLooking<TResult>(ref ValueTask<TResult> valueTask)
+    /// <inheritdoc cref="LookAt(ref ValueTask)"/>
+    private static Task? LookAt<TResult>(ref ValueTask<TResult> valueTask)
     {
         TakeControl(ref valueTask);
-        if (!valueTask.IsCompleted && FrayRuntime.ControlledContext() is { } runContext)
+        if (FrayRuntime.ControlledContext() is not { } runContext)
         {
-            runContext.BeforeObjectOperation(ControlledAsync.GetValueTaskBacking(valueTask)!, MemoryOpType.MemoryRead);
+            return null;
+        }
+        var source = ControlledAsync.GetValueTaskBacking(valueTask);
+        if (source is not (null or Task) && !valueTask.IsCompleted)
+        {
+            runContext.BeforeObjectOperation(source, MemoryOpType.MemoryRead);
             runContext.Polled(valueTask.IsCompleted);
         }
+        return source as Task;
     }
 }

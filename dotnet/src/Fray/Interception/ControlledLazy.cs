@@ -70,6 +70,7 @@ public static class ControlledLazy
 
     public static bool GetIsValueCreated<T>(Lazy<T> lazy)
     {
+        using var call = RunContext.BeginCall();
         var entry = EntryOf(lazy);
         if (FrayRuntime.ControlledContext() is not { } runContext || entry.Current.IsValueCreated)
         {
@@ -82,7 +83,7 @@ public static class ControlledLazy
     public static T GetValue<T>(Lazy<T> lazy)
     {
         var entry = EntryOf(lazy);
-        if (FrayRuntime.ControlledContext() is not { } runContext || entry.Current.IsValueCreated)
+        if (FrayRuntime.ControlledContext() is not { } runContext || IsCreatedAlready(entry))
         {
             return entry.Current.Value;
         }
@@ -100,6 +101,12 @@ public static class ControlledLazy
         {
             runContext.MonitorExit(entry);
         }
+    }
+
+    private static bool IsCreatedAlready<T>(Entry<T> entry)
+    {
+        using var call = RunContext.BeginCall();
+        return entry.Current.IsValueCreated;
     }
 
     private static T CreateValue<T>(RunContext runContext, Entry<T> entry)

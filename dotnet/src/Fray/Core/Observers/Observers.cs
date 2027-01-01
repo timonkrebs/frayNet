@@ -78,37 +78,42 @@ public sealed class ScheduleRecorder : IScheduleObserver
 public sealed class ScheduleVerifier : IScheduleObserver
 {
     private readonly IReadOnlyList<ScheduleRecording> _schedules;
-    private int _index;
+
+    /// <summary>How many steps there were so far.</summary>
+    private int _count;
 
     /// <summary>First divergence found, if any.</summary>
     public string? Divergence { get; private set; }
 
+    /// <summary>Whether everything has happened as recorded so far. After the last one of these steps comes the bug.</summary>
+    internal bool KnowsWhatComesNext => Divergence == null && _count <= _schedules.Count;
+
     public ScheduleVerifier(IReadOnlyList<ScheduleRecording> schedules) => _schedules = schedules;
 
-    public void OnExecutionStart() => _index = 0;
+    public void OnExecutionStart() => _count = 0;
 
     public void OnNewSchedule(IReadOnlyList<ThreadContext> allThreads, ThreadContext scheduled)
     {
-        if (_index >= _schedules.Count || Divergence != null)
+        var step = _count++;
+        if (step >= _schedules.Count || Divergence != null)
         {
             return;
         }
-        var recording = _schedules[_index];
+        var recording = _schedules[step];
         var enabled = allThreads.Select(t => t.Index).ToList();
         var operation = scheduled.PendingOperation.GetType().Name;
         if (recording.Scheduled != scheduled.Index)
         {
-            Divergence = $"Step {_index}: scheduled thread mismatch, expected {recording.Scheduled}, got {scheduled.Index}.";
+            Divergence = $"Step {step}: scheduled thread mismatch, expected {recording.Scheduled}, got {scheduled.Index}.";
         }
         else if (!recording.Enabled.SequenceEqual(enabled))
         {
-            Divergence = $"Step {_index}: different threads exist, expected [{string.Join(",", recording.Enabled)}], got [{string.Join(",", enabled)}].";
+            Divergence = $"Step {step}: different threads exist, expected [{string.Join(",", recording.Enabled)}], got [{string.Join(",", enabled)}].";
         }
         else if (recording.Operation != operation)
         {
-            Divergence = $"Step {_index}: operation mismatch, expected {recording.Operation}, got {operation}.";
+            Divergence = $"Step {step}: operation mismatch, expected {recording.Operation}, got {operation}.";
         }
-        _index++;
     }
 
     public void OnContextSwitch(ThreadContext current, ThreadContext next) { }
@@ -117,9 +122,9 @@ public sealed class ScheduleVerifier : IScheduleObserver
 
     public void OnExecutionDone(Exception? bugFound)
     {
-        if (_index < _schedules.Count)
+        if (_count < _schedules.Count)
         {
-            Divergence ??= $"The execution ended after {_index} of {_schedules.Count} recorded steps.";
+            Divergence ??= $"The execution ended after {_count} of {_schedules.Count} recorded steps.";
         }
     }
 }

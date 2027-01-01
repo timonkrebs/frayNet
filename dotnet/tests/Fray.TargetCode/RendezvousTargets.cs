@@ -500,19 +500,10 @@ public static class RendezvousTargets
 
         // Whoever already waits, but only for a moment, does not notice it.
         var brief = new Barrier(2);
-        var waiting = new Thread(() =>
-        {
-            try
-            {
-                Expect(!brief.SignalAndWait(50), "There is nobody else.");
-            }
-            catch (ObjectDisposedException e) when (e.ObjectName == typeof(Barrier).FullName)
-            {
-                // It was still waiting for something else. In reality, .NET can do that when a thread begins.
-            }
-        });
+        var waiting = new Thread(() => Expect(!brief.SignalAndWait(50), "There is nobody else."));
         waiting.Start();
-        while ((waiting.ThreadState & (ThreadState.WaitSleepJoin | ThreadState.Stopped)) == 0)
+        while ((waiting.ThreadState & ThreadState.Stopped) == 0 &&
+            (brief.ParticipantsRemaining == 2 || (waiting.ThreadState & ThreadState.WaitSleepJoin) == 0))
         {
             Thread.Yield();
         }

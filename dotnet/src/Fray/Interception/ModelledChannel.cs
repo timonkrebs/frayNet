@@ -47,7 +47,7 @@ internal sealed class ModelledChannel<T> : Channel<T>
             {
                 _isOver = true;
                 Cancellation.Unregister();
-                _builder.SetResult(result);
+                LibraryCode.Call(() => _builder.SetResult(result));
             }
         }
 
@@ -57,7 +57,7 @@ internal sealed class ModelledChannel<T> : Channel<T>
             {
                 _isOver = true;
                 Cancellation.Unregister();
-                _builder.SetException(exception);
+                LibraryCode.Call(() => _builder.SetException(exception));
                 // Nobody has to look at it.
                 _ = _builder.Task.Exception;
             }
@@ -341,6 +341,7 @@ internal sealed class ModelledChannel<T> : Channel<T>
         {
             get
             {
+                using var call = RunContext.BeginCall();
                 if (_channel.BeforeReading(nameof(Count), MemoryOpType.MemoryRead) != null)
                 {
                     // A loop may wait for any number.
@@ -352,6 +353,7 @@ internal sealed class ModelledChannel<T> : Channel<T>
 
         public override bool TryPeek([MaybeNullWhen(false)] out T item)
         {
+            using var call = RunContext.BeginCall();
             var model = _channel.BeforeReading(nameof(TryPeek), MemoryOpType.MemoryRead);
             // A loop may also wait until there is no item anymore.
             Polled(false);
@@ -367,13 +369,17 @@ internal sealed class ModelledChannel<T> : Channel<T>
             return false;
         }
 
-        public override bool TryRead([MaybeNullWhen(false)] out T item) =>
-            Polled(_channel.BeforeReading(nameof(TryRead)) is { } model
+        public override bool TryRead([MaybeNullWhen(false)] out T item)
+        {
+            using var call = RunContext.BeginCall();
+            return Polled(_channel.BeforeReading(nameof(TryRead)) is { } model
                 ? _channel.TryTake(model, out item)
                 : _channel.TryTake(out item));
+        }
 
         public override ValueTask<T> ReadAsync(CancellationToken cancellationToken = default)
         {
+            using var call = RunContext.BeginCall();
             if (_channel.BeforeReading(nameof(ReadAsync)) is not { } model || _channel._isClosed ||
                 cancellationToken.IsCancellationRequested)
             {
@@ -395,6 +401,7 @@ internal sealed class ModelledChannel<T> : Channel<T>
 
         public override ValueTask<bool> WaitToReadAsync(CancellationToken cancellationToken = default)
         {
+            using var call = RunContext.BeginCall();
             if (_channel.BeforeReading(nameof(WaitToReadAsync)) is not { } model || _channel._isClosed ||
                 cancellationToken.IsCancellationRequested)
             {
@@ -435,14 +442,21 @@ internal sealed class ModelledChannel<T> : Channel<T>
             _items = channel._items.Writer;
         }
 
-        public override bool TryComplete(Exception? error = null) =>
-            _channel.BeforeOperation() is { } model ? _channel.Close(model, error) : _channel.Close(error);
+        public override bool TryComplete(Exception? error = null)
+        {
+            using var call = RunContext.BeginCall();
+            return _channel.BeforeOperation() is { } model ? _channel.Close(model, error) : _channel.Close(error);
+        }
 
-        public override bool TryWrite(T item) =>
-            Polled(_channel.BeforeOperation() is { } model ? _channel.TryPut(model, item) : _items.TryWrite(item));
+        public override bool TryWrite(T item)
+        {
+            using var call = RunContext.BeginCall();
+            return Polled(_channel.BeforeOperation() is { } model ? _channel.TryPut(model, item) : _items.TryWrite(item));
+        }
 
         public override ValueTask WriteAsync(T item, CancellationToken cancellationToken = default)
         {
+            using var call = RunContext.BeginCall();
             if (_channel.BeforeOperation() is not { } model || _channel._isClosed || cancellationToken.IsCancellationRequested)
             {
                 return _items.WriteAsync(item, cancellationToken);
@@ -463,6 +477,7 @@ internal sealed class ModelledChannel<T> : Channel<T>
 
         public override ValueTask<bool> WaitToWriteAsync(CancellationToken cancellationToken = default)
         {
+            using var call = RunContext.BeginCall();
             if (_channel.BeforeOperation() is not { } model || _channel._isClosed || cancellationToken.IsCancellationRequested)
             {
                 return _items.WaitToWriteAsync(cancellationToken);

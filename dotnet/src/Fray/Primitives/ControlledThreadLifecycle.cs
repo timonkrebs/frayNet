@@ -32,6 +32,14 @@ internal static class ControlledThreadLifecycle
         : OperatingSystem.IsWindows() ? Interrupts.DuringTheWait
         : Interrupts.None;
 
+    /// <summary>To be called right after a thread was started. It registers itself, and waits for its turn.</summary>
+    internal static void WaitForStart(ThreadSignal started)
+    {
+        RealWait.Uninterrupted(started.Wait);
+        // .NET may also use locks to start a thread, for which one of the two has to wait.
+        FrayRuntime.CurrentThreadContext!.Presence.CountContentions();
+    }
+
     /// <param name="body">
     /// Must call its argument first, which waits until it is the turn of the thread.
     /// </param>
@@ -39,10 +47,11 @@ internal static class ControlledThreadLifecycle
     /// Called when the thread is about to end; null if nobody can wait for that.
     /// </param>
     internal static void RunControlledBody(RunContext runContext, ThreadContext context,
-        ManualResetEventSlim started, Action<Action> body, Action? completed)
+        ThreadSignal started, Action<Action> body, Action? completed)
     {
         byte local = 0;
         OwnStack.StartsBelow(ref local);
+        Exception? unhandled = null;
         try
         {
             body(() => runContext.ThreadRun(context, started));
@@ -53,29 +62,47 @@ internal static class ControlledThreadLifecycle
         }
         catch (Exception e)
         {
-            ReportUnhandled(runContext, e);
+            unhandled = e;
+        }
+        // The rest is up to Fray. However long this takes, others do not go on before.
+        if (!context.Presence.TryArriveInFray())
+        {
+            // Nobody waits for the thread anymore. The execution may already be over.
+            return;
+        }
+        try
+        {
+            if (unhandled != null)
+            {
+                ReportUnhandled(runContext, unhandled);
+            }
         }
         finally
         {
-            context.IsExiting = true;
-            if (JoinWaitsForMutexes && context.OwnedMutexes.Count > 0)
-            {
-                runContext.BeforeObjectOperation(context.Thread, MemoryOpType.MemoryWrite);
-                context.HasStopped = true;
-                runContext.AbandonMutexes(context);
-                completed?.Invoke();
-            }
-            else
-            {
-                completed?.Invoke();
-                runContext.AbandonMutexes(context);
-            }
-            runContext.ThreadCompleted(context);
+            Complete(runContext, context, completed);
         }
     }
 
+    private static void Complete(RunContext runContext, ThreadContext context, Action? completed)
+    {
+        context.IsExiting = true;
+        if (JoinWaitsForMutexes && context.OwnedMutexes.Count > 0)
+        {
+            runContext.BeforeObjectOperation(context.Thread, MemoryOpType.MemoryWrite);
+            context.HasStopped = true;
+            runContext.AbandonMutexes(context);
+            completed?.Invoke();
+        }
+        else
+        {
+            completed?.Invoke();
+            runContext.AbandonMutexes(context);
+        }
+        runContext.ThreadCompleted(context);
+    }
+
     internal static void RunControlledBody(RunContext runContext, ThreadContext context,
-        ManualResetEventSlim started, Action body, Action? completed) =>
+        ThreadSignal started, Action body, Action? completed) =>
         RunControlledBody(runContext, context, started, waitForItsTurn =>
         {
             waitForItsTurn();
@@ -103,6 +130,7 @@ internal static class ControlledThreadLifecycle
     /// <summary>Returns whether the thread has ended in time.</summary>
     internal static bool Join(RunContext runContext, object thread, Func<bool> isCompleted, int millisecondsTimeout)
     {
+        using var call = RunContext.BeginCall();
         using var limit = runContext.LimitWait(millisecondsTimeout);
         if (!isCompleted() && millisecondsTimeout != Timeout.Infinite)
         {

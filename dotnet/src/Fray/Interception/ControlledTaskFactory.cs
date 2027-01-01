@@ -28,9 +28,9 @@ public static class ControlledTaskFactory
         {
             return factory.StartNew(action!, cancellationToken, creationOptions, scheduler);
         }
-        var code = new TaskCode(scheduler, CarrierScheduler.ForTasks);
-        return code.Of(factory.StartNew(() => code.Run(action), cancellationToken, code.Adapt(creationOptions),
-            code.Scheduler));
+        return TaskCode.Create(scheduler, CarrierScheduler.ForTasks, antecedent: null, code =>
+            factory.StartNew(() => code.Run(action), cancellationToken,
+                code.Adapt(creationOptions), code.Scheduler));
     }
 
     public static Task StartNew(TaskFactory factory, Action<object?> action, object? state) =>
@@ -51,9 +51,9 @@ public static class ControlledTaskFactory
         {
             return factory.StartNew(action!, state, cancellationToken, creationOptions, scheduler);
         }
-        var code = new TaskCode(scheduler, CarrierScheduler.ForTasks);
-        return code.Of(factory.StartNew(s => code.Run(() => LibraryCode.Call(action, s)), state, cancellationToken,
-            code.Adapt(creationOptions), code.Scheduler));
+        return TaskCode.Create(scheduler, CarrierScheduler.ForTasks, antecedent: null, code =>
+            factory.StartNew(s => code.Run(() => LibraryCode.Call(action, s)), state, cancellationToken,
+                code.Adapt(creationOptions), code.Scheduler));
     }
 
     public static Task<TResult> StartNew<TResult>(TaskFactory factory, Func<TResult> function) =>
@@ -74,9 +74,9 @@ public static class ControlledTaskFactory
         {
             return factory.StartNew(function!, cancellationToken, creationOptions, scheduler);
         }
-        var code = new TaskCode(scheduler, CarrierScheduler.ForTasks);
-        return code.Of(factory.StartNew(() => code.Run(function), cancellationToken, code.Adapt(creationOptions),
-            code.Scheduler));
+        return TaskCode.Create(scheduler, CarrierScheduler.ForTasks, antecedent: null, code =>
+            factory.StartNew(() => code.Run(function), cancellationToken,
+                code.Adapt(creationOptions), code.Scheduler));
     }
 
     public static Task<TResult> StartNew<TResult>(TaskFactory factory, Func<object?, TResult> function,
@@ -98,9 +98,9 @@ public static class ControlledTaskFactory
         {
             return factory.StartNew(function!, state, cancellationToken, creationOptions, scheduler);
         }
-        var code = new TaskCode(scheduler, CarrierScheduler.ForTasks);
-        return code.Of(factory.StartNew(s => code.Run(() => LibraryCode.Call(function, s)), state, cancellationToken,
-            code.Adapt(creationOptions), code.Scheduler));
+        return TaskCode.Create(scheduler, CarrierScheduler.ForTasks, antecedent: null, code =>
+            factory.StartNew(s => code.Run(() => LibraryCode.Call(function, s)), state, cancellationToken,
+                code.Adapt(creationOptions), code.Scheduler));
     }
 
     public static Task<TResult> StartNew<TResult>(TaskFactory<TResult> factory, Func<TResult> function) =>

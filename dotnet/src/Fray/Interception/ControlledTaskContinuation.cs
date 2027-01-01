@@ -1,3 +1,5 @@
+using Fray.Core;
+
 namespace Fray.Interception;
 
 /// <summary>
@@ -30,9 +32,9 @@ public static class ControlledTaskContinuation
         {
             return task.ContinueWith(continuationAction!, cancellationToken, continuationOptions, scheduler);
         }
-        var code = new TaskCode(scheduler, CarrierScheduler.ForContinuations, task);
-        return code.Of(ControlledTask.Controlled(task).ContinueWith(
-            _ => code.Run(() => LibraryCode.Call(continuationAction, task)), cancellationToken,
+        return TaskCode.Create(scheduler, CarrierScheduler.ForContinuations, task, code =>
+            ControlledTask.Controlled(task).ContinueWith(
+                _ => code.Run(() => LibraryCode.Call(continuationAction, task)), cancellationToken,
                 code.Adapt(continuationOptions), code.Scheduler));
     }
 
@@ -59,9 +61,9 @@ public static class ControlledTaskContinuation
         {
             return task.ContinueWith(continuationAction!, state, cancellationToken, continuationOptions, scheduler);
         }
-        var code = new TaskCode(scheduler, CarrierScheduler.ForContinuations, task);
-        return code.Of(ControlledTask.Controlled(task).ContinueWith(
-            (_, s) => code.Run(() => LibraryCode.Call(continuationAction, task, s)), state, cancellationToken,
+        return TaskCode.Create(scheduler, CarrierScheduler.ForContinuations, task, code =>
+            ControlledTask.Controlled(task).ContinueWith(
+                (_, s) => code.Run(() => LibraryCode.Call(continuationAction, task, s)), state, cancellationToken,
                 code.Adapt(continuationOptions), code.Scheduler));
     }
 
@@ -87,9 +89,9 @@ public static class ControlledTaskContinuation
         {
             return task.ContinueWith(continuationFunction!, cancellationToken, continuationOptions, scheduler);
         }
-        var code = new TaskCode(scheduler, CarrierScheduler.ForContinuations, task);
-        return code.Of(ControlledTask.Controlled(task).ContinueWith(
-            _ => code.Run(() => LibraryCode.Call(continuationFunction, task)), cancellationToken,
+        return TaskCode.Create(scheduler, CarrierScheduler.ForContinuations, task, code =>
+            ControlledTask.Controlled(task).ContinueWith(
+                _ => code.Run(() => LibraryCode.Call(continuationFunction, task)), cancellationToken,
                 code.Adapt(continuationOptions), code.Scheduler));
     }
 
@@ -118,9 +120,9 @@ public static class ControlledTaskContinuation
         {
             return task.ContinueWith(continuationFunction!, state, cancellationToken, continuationOptions, scheduler);
         }
-        var code = new TaskCode(scheduler, CarrierScheduler.ForContinuations, task);
-        return code.Of(ControlledTask.Controlled(task).ContinueWith(
-            (_, s) => code.Run(() => LibraryCode.Call(continuationFunction, task, s)), state, cancellationToken,
+        return TaskCode.Create(scheduler, CarrierScheduler.ForContinuations, task, code =>
+            ControlledTask.Controlled(task).ContinueWith(
+                (_, s) => code.Run(() => LibraryCode.Call(continuationFunction, task, s)), state, cancellationToken,
                 code.Adapt(continuationOptions), code.Scheduler));
     }
 
@@ -146,9 +148,9 @@ public static class ControlledTaskContinuation
         {
             return task.ContinueWith(continuationAction!, cancellationToken, continuationOptions, scheduler);
         }
-        var code = new TaskCode(scheduler, CarrierScheduler.ForContinuations, task);
-        return code.Of(ControlledTask.Controlled(task).ContinueWith(
-            _ => code.Run(() => LibraryCode.Call(continuationAction, task)), cancellationToken,
+        return TaskCode.Create(scheduler, CarrierScheduler.ForContinuations, task, code =>
+            ControlledTask.Controlled(task).ContinueWith(
+                _ => code.Run(() => LibraryCode.Call(continuationAction, task)), cancellationToken,
                 code.Adapt(continuationOptions), code.Scheduler));
     }
 
@@ -177,9 +179,9 @@ public static class ControlledTaskContinuation
         {
             return task.ContinueWith(continuationAction!, state, cancellationToken, continuationOptions, scheduler);
         }
-        var code = new TaskCode(scheduler, CarrierScheduler.ForContinuations, task);
-        return code.Of(ControlledTask.Controlled(task).ContinueWith(
-            (_, s) => code.Run(() => LibraryCode.Call(continuationAction, task, s)), state, cancellationToken,
+        return TaskCode.Create(scheduler, CarrierScheduler.ForContinuations, task, code =>
+            ControlledTask.Controlled(task).ContinueWith(
+                (_, s) => code.Run(() => LibraryCode.Call(continuationAction, task, s)), state, cancellationToken,
                 code.Adapt(continuationOptions), code.Scheduler));
     }
 
@@ -207,9 +209,9 @@ public static class ControlledTaskContinuation
         {
             return task.ContinueWith(continuationFunction!, cancellationToken, continuationOptions, scheduler);
         }
-        var code = new TaskCode(scheduler, CarrierScheduler.ForContinuations, task);
-        return code.Of(ControlledTask.Controlled(task).ContinueWith(
-            _ => code.Run(() => LibraryCode.Call(continuationFunction, task)), cancellationToken,
+        return TaskCode.Create(scheduler, CarrierScheduler.ForContinuations, task, code =>
+            ControlledTask.Controlled(task).ContinueWith(
+                _ => code.Run(() => LibraryCode.Call(continuationFunction, task)), cancellationToken,
                 code.Adapt(continuationOptions), code.Scheduler));
     }
 
@@ -240,9 +242,9 @@ public static class ControlledTaskContinuation
         {
             return task.ContinueWith(continuationFunction!, state, cancellationToken, continuationOptions, scheduler);
         }
-        var code = new TaskCode(scheduler, CarrierScheduler.ForContinuations, task);
-        return code.Of(ControlledTask.Controlled(task).ContinueWith(
-            (_, s) => code.Run(() => LibraryCode.Call(continuationFunction, task, s)), state, cancellationToken,
+        return TaskCode.Create(scheduler, CarrierScheduler.ForContinuations, task, code =>
+            ControlledTask.Controlled(task).ContinueWith(
+                (_, s) => code.Run(() => LibraryCode.Call(continuationFunction, task, s)), state, cancellationToken,
                 code.Adapt(continuationOptions), code.Scheduler));
     }
 }
@@ -253,15 +255,21 @@ public static class ControlledTaskExtensions
 {
     // .NET reacts to the end of both tasks.
 
-    public static Task Unwrap(Task<Task> task) =>
-        InnerOf(task, ControlledTask.KeepOffThreadPool, TaskExtensions.Unwrap) is { } inner
+    public static Task Unwrap(Task<Task> task)
+    {
+        using var call = RunContext.BeginCall();
+        return InnerOf(task, ControlledTask.KeepOffThreadPool, TaskExtensions.Unwrap) is { } inner
             ? ControlledTask.Track(inner.Unwrap())
             : task.Unwrap();
+    }
 
-    public static Task<TResult> Unwrap<TResult>(Task<Task<TResult>> task) =>
-        InnerOf(task, ControlledTask.KeepOffThreadPool, TaskExtensions.Unwrap) is { } inner
+    public static Task<TResult> Unwrap<TResult>(Task<Task<TResult>> task)
+    {
+        using var call = RunContext.BeginCall();
+        return InnerOf(task, ControlledTask.KeepOffThreadPool, TaskExtensions.Unwrap) is { } inner
             ? ControlledTask.Track(inner.Unwrap())
             : task.Unwrap();
+    }
 
     /// <summary>Null if there is no need to wait for the inner task.</summary>
     /// <param name="unwrap">For a task that has failed.</param>

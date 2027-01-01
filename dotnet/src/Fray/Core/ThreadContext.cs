@@ -14,9 +14,13 @@ namespace Fray.Core;
 /// </summary>
 public sealed class ThreadContext
 {
-    // Counting handoff signal: an Unblock may arrive just before the thread
-    // parks itself, so a plain event is not enough (mirrors core's Sync).
-    private readonly SemaphoreSlim _signal = new(0);
+    private readonly ThreadSignal _signal = new();
+
+    /// <summary>How often it was the turn of the thread since it was parked.</summary>
+    private int _turns;
+
+    /// <summary>What the parked thread has to do for others.</summary>
+    private Action? _request;
 
     public RunContext RunContext { get; }
     public Thread Thread { get; }
@@ -93,7 +97,8 @@ public sealed class ThreadContext
     private void OnProgress()
     {
         _wasReady = false;
-        WaitsForTurnSince = RunContext.Decisions;
+        // While the others are away, it does not get its turn for its own sake, so this does not count at all.
+        WaitsForTurnSince = StandsIn ? WaitsForTurnSince + 1 : RunContext.Decisions;
         if (StaticConstructorDepth == 0)
         {
             Turns.Add(RunContext.Step);
@@ -128,6 +133,9 @@ public sealed class ThreadContext
     /// what it needs, it still waits for the same turn.
     /// </summary>
     internal int WaitsForTurnSince { get; private set; }
+
+    /// <summary>Whether it has its turn only because nobody else can run while others are away (see <see cref="Absences"/>).</summary>
+    internal bool StandsIn { get; set; }
 
     /// <summary>
     /// Since which step the thread has not waited for anything but locks, and whatever else others have taken from it
@@ -166,6 +174,23 @@ public sealed class ThreadContext
 
     /// <summary>What the thread has seen on the clock (see <see cref="ShownTime"/>).</summary>
     internal long LatestLook { get; set; } = -1;
+
+    /// <summary>What the thread has looked at in vain since its last step, although that is no scheduling point.</summary>
+    private readonly HashSet<object> _vainLooks = new(ReferenceEqualityComparer.Instance);
+    private int _stepOfVainLooks;
+
+    /// <summary>
+    /// To be called after such a look. Returns whether this was not the first one since the last step, as in a loop.
+    /// </summary>
+    internal bool LooksInVainAgain(object resource)
+    {
+        if (_stepOfVainLooks != RunContext.Step)
+        {
+            _stepOfVainLooks = RunContext.Step;
+            _vainLooks.Clear();
+        }
+        return !_vainLooks.Add(resource);
+    }
 
     /// <summary>In how many nested static constructors the thread is (see <see cref="StaticConstructorHooks"/>).</summary>
     internal int StaticConstructorDepth { get; set; }
@@ -213,14 +238,36 @@ public sealed class ThreadContext
     /// </summary>
     internal List<object> LocksOfNet { get; } = new();
 
-    /// <summary>Whether other threads may only run if this one waits.</summary>
-    internal bool MustNotBeInterrupted => StaticConstructorDepth > 0 || MayHoldUnknownLock == true || LocksOfNet.Count > 0;
+    /// <summary>
+    /// Whether other threads may only run if this one waits. If it comes back in the middle of a static constructor after
+    /// others have gone on without it, they do not have to stop: a replay may come back at the same step, but without one.
+    /// </summary>
+    internal bool MustNotBeInterrupted =>
+        (StaticConstructorDepth > 0 && !Presence.IsBack) || MayHoldUnknownLock == true || LocksOfNet.Count > 0;
 
     /// <summary>
     /// Set once Fray unwinds this thread. Whatever its code throws afterwards is
     /// a side effect of the abort, not a finding.
     /// </summary>
     internal bool IsAborted { get; set; }
+
+    /// <summary>Whether its code waits somewhere without Fray.</summary>
+    internal Presence Presence { get; }
+
+    /// <summary>
+    /// The calls of libraries that the thread was in at its latest step while others were away: they have to end before the
+    /// others can get a lock that one of the libraries may have.
+    /// </summary>
+    internal LibraryCalls? LibraryCalls { get; set; }
+
+    /// <summary>How many threads had ever been away when it had its first turn since then.</summary>
+    internal int AbsencesSeen { get; set; }
+
+    /// <summary>
+    /// Whether the parked thread is in such a call, which cannot change before its next turn. Null as long as nobody has
+    /// asked.
+    /// </summary>
+    internal bool? IsCalledByLibrary { get; set; }
 
     public HashSet<Acquirable> AcquiredResources { get; } = new();
 
@@ -250,6 +297,7 @@ public sealed class ThreadContext
         Index = index;
         ParentIndex = parentIndex;
         PendingOperation = new ThreadStartOperation(parentIndex);
+        Presence = new Presence(this);
     }
 
     public bool Schedulable() => State is FrayThreadState.Runnable or FrayThreadState.Running;
@@ -261,21 +309,40 @@ public sealed class ThreadContext
         using var engineScope = FrayRuntime.EnterEngine();
         while (true)
         {
+            Interlocked.Exchange(ref _request, null)?.Invoke();
+            // Its turn may have come before it got here.
+            if (Volatile.Read(ref _turns) > 0)
+            {
+                Interlocked.Decrement(ref _turns);
+                return;
+            }
             try
             {
                 _signal.Wait();
-                return;
             }
             catch (ThreadInterruptedException)
             {
-                // It still is not its turn. After the time limit of a test, its own code does this as well.
-                UncontrolledCode.Current?.OnForeignInterrupt();
+                // It still is not its turn.
+                RealWait.OnInterrupt();
             }
         }
     }
 
     /// <summary>Allows the (parked) thread to resume.</summary>
-    public void Unblock() => _signal.Release();
+    public void Unblock()
+    {
+        Interlocked.Increment(ref _turns);
+        _signal.Give();
+    }
+
+    /// <summary>
+    /// Lets the parked thread do something that must not throw. Only the thread itself can take a look at its stack, for example.
+    /// </summary>
+    internal void RunWhileParked(Action request)
+    {
+        Volatile.Write(ref _request, request);
+        _signal.Give();
+    }
 
     /// <summary>
     /// Throws <see cref="ThreadInterruptedException"/> when an interrupt is
@@ -297,6 +364,19 @@ public sealed class ThreadContext
         {
             WaitWasInterrupted = false;
             CheckInterrupt();
+        }
+    }
+
+    /// <summary>The thread may never come to its end. The process has to end all the same.</summary>
+    internal void LetProcessEnd()
+    {
+        try
+        {
+            Thread.IsBackground = true;
+        }
+        catch (ThreadStateException)
+        {
+            // It has come to its end after all.
         }
     }
 

@@ -79,7 +79,8 @@ public static class ControlledPeriodicTimer
             {
                 _ticksForReal = false;
                 Interlocked.MemoryBarrier();
-                SpinWait.SpinUntil(() => Volatile.Read(ref _realTicks) == 0, MaxTickMs);
+                using var engineScope = FrayRuntime.EnterEngine();
+                RealWait.Uninterrupted(() => SpinWait.SpinUntil(() => Volatile.Read(ref _realTicks) == 0, MaxTickMs));
             }
         }
     }
@@ -121,14 +122,25 @@ public static class ControlledPeriodicTimer
 
         public Completer Completer => Completer.Source;
 
-        public Task StartAwaiting() => ControlledTask.Track(ValueTaskSources.CompletionOf(_tick));
+        public Task StartAwaiting()
+        {
+            using var call = RunContext.BeginCall();
+            return ControlledTask.Track(ValueTaskSources.CompletionOf(_tick));
+        }
 
-        public bool GetResult(short token) => _tick.Result;
+        public bool GetResult(short token)
+        {
+            using var call = RunContext.BeginCall();
+            return _tick.Result;
+        }
 
-        public ValueTaskSourceStatus GetStatus(short token) =>
-            !_tick.IsCompleted ? ValueTaskSourceStatus.Pending
-            : _tick.IsCanceled ? ValueTaskSourceStatus.Canceled
-            : ValueTaskSourceStatus.Succeeded;
+        public ValueTaskSourceStatus GetStatus(short token)
+        {
+            using var call = RunContext.BeginCall();
+            return !_tick.IsCompleted ? ValueTaskSourceStatus.Pending
+                : _tick.IsCanceled ? ValueTaskSourceStatus.Canceled
+                : ValueTaskSourceStatus.Succeeded;
+        }
 
         public void OnCompleted(Action<object?> continuation, object? state, short token,
             ValueTaskSourceOnCompletedFlags flags) =>
@@ -165,6 +177,7 @@ public static class ControlledPeriodicTimer
     public static ValueTask<bool> WaitForNextTickAsync(PeriodicTimer timer, CancellationToken cancellationToken)
     {
         CancellationTokenHooks.OnToken(cancellationToken);
+        using var call = RunContext.BeginCall();
         if (!BeforeOperation(timer, MemoryOpType.MemoryWrite, out var runContext, out var time))
         {
             return TaskHooks.OnValueTaskWithResult(timer.WaitForNextTickAsync(cancellationToken));
@@ -176,6 +189,7 @@ public static class ControlledPeriodicTimer
 
     public static TimeSpan GetPeriod(PeriodicTimer timer)
     {
+        using var call = RunContext.BeginCall();
         if (BeforeOperation(timer, MemoryOpType.MemoryRead, out var runContext, out _))
         {
             runContext.Polled(false);

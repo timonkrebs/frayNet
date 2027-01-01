@@ -732,7 +732,8 @@ public static class TimerTargets
     public static void EveryTickMatters()
     {
         const int count = 1_100;
-        using var ticks = new SemaphoreSlim(0);
+        // The last callback can still be running at the end, so nobody disposes of it.
+        var ticks = new SemaphoreSlim(0);
         using var timer = new Timer(_ => ticks.Release(), null, 0, 1);
         async Task WorkAsync()
         {

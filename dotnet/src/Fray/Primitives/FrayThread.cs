@@ -13,7 +13,7 @@ public sealed class FrayThread
 
     private readonly Action _body;
     private readonly Thread _thread;
-    private readonly ManualResetEventSlim _started = new(false);
+    private readonly ThreadSignal _started = new();
     private RunContext? _runContext;
     private ThreadContext? _context;
     private volatile bool _completed;
@@ -44,12 +44,13 @@ public sealed class FrayThread
             _thread.Start();
             return;
         }
+        using var call = RunContext.BeginCall();
         _runContext = runContext;
         _context = runContext.ThreadCreate(_thread, Name);
+        using var engineScope = FrayRuntime.EnterEngine();
         _thread.Start();
-        // Rendezvous: the child registered itself and parked; mirrors the
-        // threadStart/threadStartDone synchronization of the JVM runtime.
-        _started.Wait();
+        // Mirrors the threadStart/threadStartDone synchronization of the JVM runtime.
+        ControlledThreadLifecycle.WaitForStart(_started);
     }
 
     private void RunBody()

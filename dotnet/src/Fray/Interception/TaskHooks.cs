@@ -11,7 +11,7 @@ public static class TaskHooks
     // backed by one, nobody but Fray may use it.
 
     public static TTask? OnTask<TTask>(TTask? task) where TTask : Task =>
-        task != null && FrayRuntime.ControlledContext() is { } runContext && !ControlledTask.IsTracked(task)
+        task != null && FrayRuntime.ControlledContext() is { } runContext
             ? runContext.ForeignTasks.OnReturn(task)
             : task;
 

@@ -50,7 +50,7 @@ public static class TimersTimerTargets
         {
             TicksOnce(new Timer(1), start);
         }
-        TicksOnce(new Heartbeat(), _ => { });
+        TicksOnce(new Heartbeat(), timer => ((Heartbeat)timer).Begin());
     }
 
     private static void TicksOnce(Timer timer, Action<Timer> start)
@@ -84,6 +84,10 @@ public static class TimersTimerTargets
         public Heartbeat() : base(1)
         {
             AutoReset = false;
+        }
+
+        public void Begin()
+        {
             Start();
             Stop();
             base.Enabled = true;

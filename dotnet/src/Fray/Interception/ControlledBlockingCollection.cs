@@ -33,21 +33,28 @@ public static class ControlledBlockingCollection
         long blockedUntil, CancellationToken cancellationToken = default)
     {
         var thread = FrayRuntime.CurrentThreadContext!;
-        var models = collections.Select(collection => GetModel(runContext, collection)).ToList();
-        models.ForEach(model => model.Waiting.Add(thread));
+        List<Model> models;
+        using (RunContext.BeginCall())
+        {
+            models = collections.Select(collection => GetModel(runContext, collection)).ToList();
+            models.ForEach(model => model.Waiting.Add(thread));
+        }
         try
         {
+            // The code of the collections can belong to the test.
             return runContext.WaitUntil(collections[0], ResourceType.BlockingCollection, attempt, blockedUntil,
-                cancellationToken);
+                cancellationToken, callsTest: true);
         }
         finally
         {
+            using var call = RunContext.BeginCall();
             models.ForEach(model => model.Waiting.Remove(thread));
         }
     }
 
     private static void WakeWaiting(RunContext runContext, object collection)
     {
+        using var call = RunContext.BeginCall();
         foreach (var thread in GetModel(runContext, collection).Waiting)
         {
             runContext.Wake(thread);
@@ -190,9 +197,12 @@ public static class ControlledBlockingCollection
 
     private static int Add<T>(RunContext runContext, BlockingCollection<T>[] collections, Func<int> add)
     {
-        foreach (var collection in collections)
+        using (RunContext.BeginCall())
         {
-            GetModel(runContext, collection).Adding++;
+            foreach (var collection in collections)
+            {
+                GetModel(runContext, collection).Adding++;
+            }
         }
         try
         {
@@ -200,6 +210,7 @@ public static class ControlledBlockingCollection
         }
         finally
         {
+            using var call = RunContext.BeginCall();
             foreach (var collection in collections)
             {
                 var model = GetModel(runContext, collection);
@@ -222,6 +233,7 @@ public static class ControlledBlockingCollection
             });
             return;
         }
+        using var call = RunContext.BeginCall();
         runContext.BeforeObjectOperation(collection, MemoryOpType.MemoryWrite);
         var model = GetModel(runContext, collection);
         runContext.WaitUntil(model, ResourceType.BlockingCollection, () => model.Adding == 0);
@@ -372,7 +384,7 @@ public static class ControlledBlockingCollection
     public static IEnumerable<T> GetConsumingEnumerable<T>(BlockingCollection<T> collection,
         CancellationToken cancellationToken)
     {
-        if (collection.IsCompleted)
+        if (IsCompletedAlready(collection))
         {
             yield break;
         }
@@ -380,6 +392,12 @@ public static class ControlledBlockingCollection
         {
             yield return item;
         }
+    }
+
+    private static bool IsCompletedAlready<T>(BlockingCollection<T> collection)
+    {
+        using var call = RunContext.BeginCall();
+        return collection.IsCompleted;
     }
 
     // -----------------------------------------------------------------

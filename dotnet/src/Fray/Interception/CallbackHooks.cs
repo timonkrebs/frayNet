@@ -9,8 +9,9 @@ namespace Fray.Interception;
 /// Surrounds methods of rewritten assemblies that .NET calls to compare, hash or
 /// print objects. It may hold a lock Fray does not know meanwhile: that of a
 /// <c>ConcurrentDictionary</c> or of the console, for example. If Fray switched
-/// threads in there, any other thread that needs the lock would block for real and
-/// hang the test. A thread is then only interrupted if it has to wait itself.
+/// threads in there, any other thread that needs the lock would block for real. That
+/// takes time to notice, and would happen in many tests for no reason. So a thread is
+/// then only interrupted if it has to wait itself.
 /// </summary>
 public static class CallbackHooks
 {
@@ -88,13 +89,19 @@ public static class CallbackHooks
     /// Whether anybody but the rewritten assemblies has called the current code of the test, whatever that is, and may hold
     /// a lock. Whoever has called the test itself does not count.
     /// </summary>
-    internal static bool IsCalledByLibrary()
+    internal static bool IsCalledByLibrary() => FindLibrary(new StackTrace(fNeedFileInfo: false).GetFrames()) >= 0;
+
+    /// <summary>
+    /// The same for the current code of another stack trace. Returns the innermost method that is not part of the rewritten
+    /// assemblies and may hold a lock, or -1.
+    /// </summary>
+    internal static int FindLibrary(StackFrame[] frames)
     {
-        var found = false;
+        var library = -1;
         Type? called = null; // The code of the test that the next frame has called.
-        foreach (var frame in new StackTrace(fNeedFileInfo: false).GetFrames())
+        for (var i = 0; i < frames.Length; i++)
         {
-            if (frame.GetMethod()?.DeclaringType is not { } type)
+            if (frames[i].GetMethod()?.DeclaringType is not { } type)
             {
                 continue;
             }
@@ -102,25 +109,28 @@ public static class CallbackHooks
             {
                 if (type == typeof(FrayTestRunner) || type.DeclaringType == typeof(FrayTestRunner))
                 {
-                    return false;
+                    return -1;
                 }
                 called = null;
             }
             else if (!IsRewritten(type.Assembly))
             {
-                found |= MayHoldLock(type) || (called != null && IsLibraryMissing(type, called));
+                if (library < 0 && (MayHoldLock(type) || (called != null && IsLibraryMissing(type, called))))
+                {
+                    library = i;
+                }
                 called = null;
             }
-            else if (found)
+            else if (library >= 0)
             {
-                return true;
+                return library;
             }
             else
             {
                 called = type;
             }
         }
-        return found;
+        return library;
     }
 
     /// <summary>

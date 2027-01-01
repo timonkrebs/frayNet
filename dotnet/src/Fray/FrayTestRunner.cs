@@ -103,8 +103,9 @@ public static class FrayTestRunner
     public const string ScheduleFileName = "schedule.json";
     public const string ErrorFileName = "error.txt";
 
-    // Fray controls one execution at a time (the runtime is ambient).
-    private static readonly object Gate = new();
+    // Fray controls one execution at a time (the runtime is ambient). This is no lock: whoever waits here must not look like
+    // a thread of the test that waits for a lock (see Lookout).
+    private static readonly SemaphoreSlim Gate = new(1, 1);
 
     public static FrayResult Run(Action body) => Run(body, new FrayConfiguration());
 
@@ -120,20 +121,19 @@ public static class FrayTestRunner
             // The enclosing run holds the gate until this thread is done.
             throw new InvalidOperationException("A Fray run cannot be started from within another Fray run.");
         }
-        lock (Gate)
+        Gate.Wait();
+        try
         {
             // SURW samples by racing-operation call site, so it needs the
             // stack hashes just like timeline coverage does.
             Core.Operations.RacingOperation.ResolveStackTraceHashes =
                 config.TrackTimelineCoverage || config.Scheduler == SchedulerKind.Surw;
-            try
-            {
-                return RunInternal(body, config);
-            }
-            finally
-            {
-                Core.Operations.RacingOperation.ResolveStackTraceHashes = false;
-            }
+            return RunInternal(body, config);
+        }
+        finally
+        {
+            Core.Operations.RacingOperation.ResolveStackTraceHashes = false;
+            Gate.Release();
         }
     }
 
@@ -168,6 +168,7 @@ public static class FrayTestRunner
         // Shared by all iterations, because a thread may take a while to start.
         var uncontrolled = new UncontrolledCode(config.AllowUncontrolledThreads);
         var patience = new Patience(config);
+        var lookout = new Lookout(config.IterationTimeoutMs);
 
         for (var iteration = 0; iteration < iterations; iteration++)
         {
@@ -196,7 +197,10 @@ public static class FrayTestRunner
                 observers.Add(coverage);
             }
 
-            var context = new RunContext(config, scheduler, randomness, observers, patience);
+            var context = new RunContext(config, scheduler, randomness, observers, patience, lookout)
+            {
+                Verifier = verifier,
+            };
             Exception? harnessError = null;
             var iterationThread = new Thread(() =>
             {
@@ -242,13 +246,22 @@ public static class FrayTestRunner
             iterationThread.Start();
             executedIterations = iteration + 1;
 
-            if (!HasEnded(iterationThread, config.IterationTimeoutMs))
+            bool hasEnded;
+            try
             {
-                FrayRuntime.Uninstall(context);
+                hasEnded = lookout.WaitForEnd(iterationThread, context);
+            }
+            catch
+            {
+                LeaveBehind(context);
+                throw;
+            }
+            if (!hasEnded)
+            {
                 LeaveBehind(context);
                 var hang = new FrayInternalException(
                     $"Iteration {iteration} did not finish within {config.IterationTimeoutMs}ms. " +
-                    "This usually means a controlled thread blocked outside of Fray's primitives.\n" +
+                    "Either it takes more time than that, or a thread waits for something in code that Fray does not control.\n" +
                     uncontrolled.Explain(null) + (uncontrolled.HasThreads ? "" : UncontrolledCode.RewritingHint()));
                 // Prefer a bug the engine already found over the watchdog error.
                 bugFound = context.BugFound ?? hang;
@@ -258,6 +271,7 @@ public static class FrayTestRunner
             }
             if (harnessError != null)
             {
+                LeaveBehind(context);
                 bugFound = new FrayInternalException($"Fray harness error: {harnessError}");
                 errorReport = bugFound.Message;
                 break;
@@ -326,33 +340,14 @@ public static class FrayTestRunner
         };
     }
 
-    /// <summary>A debugger may stop the test for as long as somebody wants to look at it.</summary>
-    private static bool HasEnded(Thread thread, int timeoutMs)
-    {
-        while (!thread.Join(timeoutMs))
-        {
-            if (!Debugger.IsAttached)
-            {
-                return false;
-            }
-        }
-        return true;
-    }
-
     /// <summary>The threads of an iteration that has not ended may never do so. The process has to end all the same.</summary>
     private static void LeaveBehind(RunContext context)
     {
+        FrayRuntime.Uninstall(context);
         // Some may still be going on, and start others.
         for (var i = 0; i < context.RegisteredThreads.Count; i++)
         {
-            try
-            {
-                context.RegisteredThreads[i].Thread.IsBackground = true;
-            }
-            catch (ThreadStateException)
-            {
-                // This one has ended.
-            }
+            context.RegisteredThreads[i].LetProcessEnd();
         }
     }
 

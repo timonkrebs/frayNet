@@ -29,6 +29,7 @@ public static class ControlledTimersTimer
 
     public static void SetEnabled(EventTimer timer, bool value)
     {
+        using var call = RunContext.BeginCall();
         if (!BeforeOperation(timer, MemoryOpType.MemoryWrite, out var runContext))
         {
             timer.Enabled = value;
@@ -50,6 +51,7 @@ public static class ControlledTimersTimer
 
     public static void EndInit(EventTimer timer)
     {
+        using var call = RunContext.BeginCall();
         if (BeforeOperation(timer, MemoryOpType.MemoryWrite, out var runContext))
         {
             // Now it starts, if somebody has asked for that in the meantime.
@@ -63,18 +65,21 @@ public static class ControlledTimersTimer
 
     public static void BeginInit(EventTimer timer)
     {
+        using var call = RunContext.BeginCall();
         BeforeEnd(timer);
         timer.BeginInit();
     }
 
     public static void Close(EventTimer timer)
     {
+        using var call = RunContext.BeginCall();
         BeforeEnd(timer);
         timer.Close();
     }
 
     internal static void BeforeEnd(EventTimer timer)
     {
+        using var call = RunContext.BeginCall();
         if (BeforeOperation(timer, MemoryOpType.MemoryWrite, out var runContext))
         {
             StopTicks(runContext, timer);
@@ -120,6 +125,7 @@ public static class ControlledTimersTimer
 
     public static void SetInterval(EventTimer timer, double value)
     {
+        using var call = RunContext.BeginCall();
         if (BeforeOperation(timer, MemoryOpType.MemoryWrite, out var runContext))
         {
             Change(runContext, timer, () => timer.Interval = value);
@@ -138,6 +144,7 @@ public static class ControlledTimersTimer
 
     public static void SetAutoReset(EventTimer timer, bool value)
     {
+        using var call = RunContext.BeginCall();
         if (BeforeOperation(timer, MemoryOpType.MemoryWrite, out var runContext) && timer.AutoReset != value)
         {
             Change(runContext, timer, () => timer.AutoReset = value);
@@ -150,12 +157,14 @@ public static class ControlledTimersTimer
 
     public static void AddElapsed(EventTimer timer, ElapsedEventHandler value)
     {
+        using var call = RunContext.BeginCall();
         BeforeOperation(timer, MemoryOpType.MemoryWrite, out _);
         timer.Elapsed += value;
     }
 
     public static void RemoveElapsed(EventTimer timer, ElapsedEventHandler value)
     {
+        using var call = RunContext.BeginCall();
         BeforeOperation(timer, MemoryOpType.MemoryWrite, out _);
         timer.Elapsed -= value;
     }
@@ -215,13 +224,16 @@ public static class ControlledTimersTimer
 
     /// <summary>
     /// Lets .NET raise the event. It looks at the real clock for <see cref="ElapsedEventArgs.SignalTime"/>, so
-    /// the first one that gets to know the event corrects that.
+    /// the first one that gets to know the event corrects that. Until then, others do not go on.
     /// </summary>
     private static void Tick(EventTimer timer, object? state)
     {
+        // Such an object belongs to the test, and .NET asks it first.
+        using var beforeEvent = new Preparation(timer.SynchronizingObject == null);
         ref var handler = ref HandlerOf(timer);
         if (ModelClock.Peek() is not { } moment || handler is not { } original)
         {
+            beforeEvent.Dispose();
             CallbackOf(timer)(state);
             return;
         }
@@ -231,6 +243,7 @@ public static class ControlledTimersTimer
         {
             SignalTimeOf(args) = signalTime;
             Restore();
+            beforeEvent.Dispose();
         }), original);
         handler = corrected;
         try
@@ -240,6 +253,7 @@ public static class ControlledTimersTimer
         finally
         {
             // Nobody has stopped the timer or asked for the event if this did not happen.
+            FrayRuntime.OnReturn();
             Restore();
         }
 
@@ -253,6 +267,20 @@ public static class ControlledTimersTimer
         }
     }
 
+    /// <summary>What Fray does before the test does something. It is over as soon as anybody disposes of it.</summary>
+    private sealed class Preparation : IDisposable
+    {
+        private RunContext.Call? _call;
+
+        public Preparation(bool isForFrayOnly) => _call = isForFrayOnly ? RunContext.BeginCall() : null;
+
+        public void Dispose()
+        {
+            _call?.Dispose();
+            _call = null;
+        }
+    }
+
     /// <summary>The same as in .NET.</summary>
     private static (long DueTime, long Period) TimesOf(EventTimer timer)
     {
@@ -262,6 +290,7 @@ public static class ControlledTimersTimer
 
     private static void BeforeReading(EventTimer timer)
     {
+        using var call = RunContext.BeginCall();
         if (BeforeOperation(timer, MemoryOpType.MemoryRead, out var runContext))
         {
             // A loop can wait until the timer has ticked for the last time, for example.

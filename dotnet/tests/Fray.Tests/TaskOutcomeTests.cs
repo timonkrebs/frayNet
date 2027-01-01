@@ -30,6 +30,8 @@ public class TaskOutcomeTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("AwaiterTargets", "WaitsForEveryKindOfTask")]
     [InlineData("AwaiterTargets", "ThrowsTheOriginalException")]
     [InlineData("AwaiterTargets", "ForcedYield")]
+    [InlineData("AwaiterTargets", "AsksEveryKindOfAwaiter")]
+    [InlineData("AwaiterTargets", "AsksSeveralAwaiters")]
     [InlineData("AwaiterTargets", "AnInterruptEndsTheWait")]
     public void BehavesLikeInDotNet(string type, string method)
     {
@@ -38,6 +40,36 @@ public class TaskOutcomeTests : IClassFixture<RewrittenAssemblyFixture>
         Assert.Equal(0, result.AbortedIterations);
 
         WithoutFray.Run(Target(type, method));
+    }
+
+    /// <summary>
+    /// Every <c>await</c> asks whether the task has completed before it waits, so this takes no step. In a loop, it does.
+    /// </summary>
+    [Theory]
+    [InlineData("once", 0)]
+    [InlineData("twice", 1)]
+    [InlineData("two of them", 0)]
+    [InlineData("before and after a step", 1)]
+    [InlineData("with await", 1)]
+    public void CountsTheStepsOfAnAwaiter(string how, int steps)
+    {
+        var target = _fixture.Assembly.GetType("Fray.TargetCode.AwaiterTargets")!.GetMethod("AsksAnAwaiter")!
+            .CreateDelegate<Action<string>>();
+        Assert.Equal(steps, Steps.Count(() => target(how)));
+    }
+
+    /// <summary>After some looks in vain, a loop lets others go first, whatever the scheduler prefers.</summary>
+    [Theory]
+    [InlineData("AsksEveryKindOfAwaiter")]
+    [InlineData("AsksSeveralAwaiters")]
+    public void LoopsOverAwaitersEndSoon(string method)
+    {
+        foreach (var scheduler in Enum.GetValues<SchedulerKind>())
+        {
+            var configuration = new FrayConfiguration { Iterations = 20, Seed = 42, Scheduler = scheduler };
+            Assert.All(Steps.CountEach(Target("AwaiterTargets", method), configuration),
+                steps => Assert.InRange(steps, 10, 1_000));
+        }
     }
 
     [Theory]

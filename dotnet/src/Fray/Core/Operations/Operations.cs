@@ -542,6 +542,20 @@ internal sealed class HandleWaitBlocked : BlockedOperation
     }
 }
 
+/// <summary>Blocked in code that Fray does not know, such as that of a library (see <see cref="Absences"/>).</summary>
+internal sealed class LibraryWaitBlocked : BlockedOperation
+{
+    public LibraryWaitBlocked() : base(new ResourceInfo(0, ResourceType.Unknown), NotTimed) { }
+
+    /// <summary>Most likely, it waits for that.</summary>
+    internal override bool IsForLock => true;
+
+    public override void Unblock(ThreadContext thread, InterruptionType type)
+    {
+        // Only its own code can come back.
+    }
+}
+
 /// <summary>Blocked in <see cref="RunContext.WaitUntil"/>.</summary>
 internal sealed class WaitBlocked : BlockedOperation
 {

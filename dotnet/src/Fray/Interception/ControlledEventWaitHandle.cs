@@ -15,6 +15,7 @@ public static class ControlledEventWaitHandle
 
     public static bool Set(EventWaitHandle eventHandle)
     {
+        using var call = RunContext.BeginCall();
         if (ControlledWaitHandle.Use(eventHandle) is not [EventHandleContext model])
         {
             return UncontrolledCode.Signal(() => eventHandle.Set());
@@ -25,6 +26,7 @@ public static class ControlledEventWaitHandle
 
     public static bool Reset(EventWaitHandle eventHandle)
     {
+        using var call = RunContext.BeginCall();
         if (ControlledWaitHandle.Use(eventHandle) is not [EventHandleContext model])
         {
             return eventHandle.Reset();

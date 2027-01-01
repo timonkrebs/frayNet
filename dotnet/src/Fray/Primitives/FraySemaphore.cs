@@ -70,6 +70,7 @@ public sealed class FraySemaphore
                 return true;
             }
         }
+        using var call = RunContext.BeginCall();
         runContext.BeforeObjectOperation(this, MemoryOpType.MemoryWrite);
         return runContext.Polled(GetModel(runContext).TryAcquire(permits));
     }
@@ -86,6 +87,7 @@ public sealed class FraySemaphore
             }
             return;
         }
+        using var call = RunContext.BeginCall();
         runContext.BeforeObjectOperation(this, MemoryOpType.MemoryWrite);
         GetModel(runContext).Permits += permits;
         runContext.Wake(this);
@@ -103,6 +105,7 @@ public sealed class FraySemaphore
                     return _permits;
                 }
             }
+            using var call = RunContext.BeginCall();
             runContext.BeforeObjectOperation(this, MemoryOpType.MemoryRead);
             // A loop may wait for any value.
             runContext.Polled(false);
