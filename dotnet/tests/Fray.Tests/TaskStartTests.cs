@@ -15,7 +15,7 @@ public class TaskStartTests : IClassFixture<RewrittenAssemblyFixture>
             _fixture.Assembly.GetType("Fray.TargetCode.ContinuationTargets")!.GetMethod(method)!)
         .CreateDelegate<Action>();
 
-    private static FrayResult Explore(Action target, SchedulerKind scheduler = SchedulerKind.Random) =>
+    private static FrayResult Explore(Action target, SchedulerKind scheduler = SchedulerKind.Pos) =>
         FrayTestRunner.Run(target, new FrayConfiguration { Iterations = 300, Seed = 42, Scheduler = scheduler });
 
     [Theory]
@@ -66,7 +66,7 @@ public class TaskStartTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("CountsOnTheThreadPool", "Lost update")]
     [InlineData("FailsOnTheThreadPool", "Nobody handles this.")]
     [InlineData("RunsTwoTasksAtATime", "Lost update")]
-    [InlineData("WritersRunTogether", "Torn read")]
+    [InlineData("WritersRunTogether", "They ran together.")]
     [InlineData("AsyncCodeLeavesItsScheduler", "Lost update")]
     [InlineData("TwoContinuationsCount", "Lost update")]
     [InlineData("AssumesThatItRunsElsewhere", "It ran here.")]

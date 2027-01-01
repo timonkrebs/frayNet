@@ -78,6 +78,21 @@ public class SpinWaitTests : IClassFixture<RewrittenAssemblyFixture>
         WithoutFray.RunWithTimeouts(target);
     }
 
+    /// <summary><c>[FrayFact]</c> relies on this when it reports an endless loop with one of these schedulers.</summary>
+    [Theory]
+    [InlineData(SchedulerKind.Random)]
+    [InlineData(SchedulerKind.Pos)]
+    public void WhoeverWorksGetsALargeShare(SchedulerKind scheduler)
+    {
+        // An equal one would be a quarter.
+        var result = FrayTestRunner.Run(Target("WaitForAFieldDuringALotOfWork"), new FrayConfiguration
+        {
+            Iterations = 30, Seed = 42, Scheduler = scheduler, MaxScheduledSteps = 2_000 * 6, ReportLivelocks = true,
+        });
+        Assert.True(result.BugFound == null, result.ErrorReport);
+        Assert.Equal(0, result.AbortedIterations);
+    }
+
     /// <summary>This scheduler explores nothing, but prefers the thread that waits.</summary>
     [Theory]
     [InlineData("ReactsInTheMeantime", "It has reacted.")]

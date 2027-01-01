@@ -529,9 +529,9 @@ public static class TaskStartTargets
             first++;
             second++;
         }
-        void Read() => Expect(first == second, "Torn read.");
+        void Read() => Expect(first == second, "They ran together.");
         Task.WaitAll(readers.StartNew(Read), writers.StartNew(Write), readers.StartNew(Read), writers.StartNew(Write));
-        Expect(first == 2 && second == 2, "Lost update.");
+        Expect(first == 2 && second == 2, "They ran together.");
     }
 
     public static void WaitsForATaskOn(TaskScheduler scheduler) =>

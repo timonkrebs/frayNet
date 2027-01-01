@@ -3,8 +3,8 @@
 > **This fork hosts Fray.NET, a C# port of Fray for .NET** — the same
 > controlled-concurrency engine (Random/PCT/POS/SURW schedulers, deterministic
 > replay, deadlock detection) with IL rewriting so plain `Thread`/`lock`/
-> `Task`/`async` code can be tested unmodified, plus an xUnit `[FrayFact]`
-> integration. See [`dotnet/`](dotnet/README.md). The JVM implementation below
+> `Task`/`async` code can be tested unmodified, plus an xUnit integration
+> (`[FrayFact]` and `[FrayTheory]`). See [`dotnet/`](dotnet/README.md). The JVM implementation below
 > is upstream [cmu-pasta/fray](https://github.com/cmu-pasta/fray).
 
 [![Build](https://github.com/cmu-pasta/fray/actions/workflows/build-and-test.yml/badge.svg)](https://github.com/cmu-pasta/fray/actions/workflows/build-and-test.yml)

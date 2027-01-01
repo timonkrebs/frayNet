@@ -6,8 +6,39 @@ using Xunit;
 
 namespace Fray.Tests;
 
-public class SchedulerTests
+public class SchedulerTests : IClassFixture<RewrittenAssemblyFixture>
 {
+    private readonly RewrittenAssemblyFixture _fixture;
+
+    public SchedulerTests(RewrittenAssemblyFixture fixture) => _fixture = fixture;
+
+    [Theory]
+    [InlineData("WaitsForAnItem")]
+    [InlineData("WaitsForALock")]
+    [InlineData("WaitsForAPulse")]
+    [InlineData("WaitsForAnInterrupt")]
+    [InlineData("UsesASemaphore")]
+    public void NoSchedulerAlwaysPrefersTheSameThread(string method)
+    {
+        var target = _fixture.Assembly.GetType("Fray.TargetCode.SchedulerTargets")!.GetMethod(method)!
+            .CreateDelegate<Func<string>>();
+        foreach (var scheduler in new[] { SchedulerKind.Random, SchedulerKind.Pct, SchedulerKind.Pos, SchedulerKind.Surw })
+        {
+            var ends = new List<string>();
+            var result = FrayTestRunner.Run(() => ends.Add(target()), new FrayConfiguration
+            {
+                Iterations = 300,
+                Seed = 42,
+                Scheduler = scheduler,
+                // They would hide what the scheduler does.
+                AllowSpuriousWakeups = false,
+            });
+            Assert.True(result.BugFound == null, $"{scheduler}: {result.ErrorReport}");
+            var isInTime = ends.Count(end => end == "in time");
+            Assert.True(isInTime > 0 && isInTime < ends.Count, $"{scheduler}: {isInTime} of {ends.Count} are in time.");
+        }
+    }
+
     [Fact]
     public void SurwSchedulerRoundTripsThroughJson()
     {

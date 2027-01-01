@@ -96,6 +96,17 @@ public class FrayFactOutcomeTests
         await Passes(nameof(FrayFactTargets.AllowedPlainThread));
     }
 
+    /// <summary>It is no bug if somebody forgets to rewrite the code.</summary>
+    [Fact]
+    public async Task AsyncTestFailsUnlessItIsRewritten()
+    {
+        var failure = await Fails(nameof(FrayFactTargets.PlainAsyncCode));
+        Assert.StartsWith("Fray cannot check this test.", failure.Messages[0]);
+        Assert.Contains("the assembly Fray.Tests was not rewritten with fray-rewrite.", failure.Messages[0]);
+
+        await Passes(nameof(FrayFactTargets.AllowedPlainAsyncCode));
+    }
+
     [Fact]
     public async Task CollectionRaceFailsUnlessItIsAllowed()
     {
@@ -339,6 +350,12 @@ internal class FrayFactTargets
 
     [FrayFact(Iterations = 1, AllowUncontrolledThreads = true)]
     public void AllowedPlainThread() => PlainThread();
+
+    [FrayFact(Iterations = 1)]
+    public async Task PlainAsyncCode() => await Task.Delay(1);
+
+    [FrayFact(Iterations = 1, AllowUncontrolledThreads = true)]
+    public Task AllowedPlainAsyncCode() => PlainAsyncCode();
 
     [FrayFact(Iterations = 100, Seed = 1)]
     public void CollectionRace()

@@ -15,7 +15,7 @@ public class WaitHandleTests : IClassFixture<RewrittenAssemblyFixture>
     private T Target<T>(string method) where T : Delegate =>
         _fixture.Assembly.GetType("Fray.TargetCode.WaitHandleTargets")!.GetMethod(method)!.CreateDelegate<T>();
 
-    private static FrayResult Explore(Action target, SchedulerKind scheduler = SchedulerKind.Random) =>
+    private static FrayResult Explore(Action target, SchedulerKind scheduler = SchedulerKind.Pos) =>
         FrayTestRunner.Run(target, new FrayConfiguration { Iterations = 300, Seed = 42, Scheduler = scheduler });
 
     /// <summary>Others may have to wait for as long as a thread has the mutex, but no longer.</summary>

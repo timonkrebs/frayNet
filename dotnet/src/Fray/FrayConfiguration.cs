@@ -52,8 +52,9 @@ public sealed class FrayConfiguration
     /// <summary>
     /// Report an iteration that exceeds <see cref="MaxScheduledSteps"/> as a bug,
     /// unless a thread waits for a timeout that could still end it. Most conclusive
-    /// with <see cref="SchedulerKind.Random"/>: with the others, the very thread that a
-    /// correct spin-wait is waiting for may have to wait for thousands of steps itself.
+    /// with <see cref="SchedulerKind.Pos"/> and <see cref="SchedulerKind.Random"/>: with the
+    /// others, the very thread that a correct spin-wait is waiting for may have to wait for
+    /// thousands of steps itself.
     /// </summary>
     public bool ReportLivelocks { get; set; }
 
