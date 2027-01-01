@@ -20,13 +20,16 @@ internal sealed class TasksInOrder<TTask> : IAsyncEnumerable<TTask> where TTask 
             if (task == null)
             {
                 Task.WhenEach(new Task[] { null! }); // Throws.
+                return;
             }
+            using var call = RunContext.BeginCall();
             _remaining++;
-            if (!task!.IsCompleted)
+            var controlled = ControlledTask.Controlled(task);
+            if (!controlled.IsCompleted)
             {
-                runContext.BeforeObjectOperation(task, MemoryOpType.MemoryRead);
+                runContext.BeforeObjectOperation(controlled, MemoryOpType.MemoryRead);
             }
-            if (task.IsCompleted)
+            if (controlled.IsCompleted)
             {
                 _completed.Enqueue(task);
             }

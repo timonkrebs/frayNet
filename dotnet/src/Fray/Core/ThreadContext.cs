@@ -173,6 +173,23 @@ public sealed class ThreadContext
     /// <summary>What the thread has seen on the clock (see <see cref="ShownTime"/>).</summary>
     internal long LatestLook { get; set; } = -1;
 
+    /// <summary>What the thread has looked at in vain since its last step, although that is no scheduling point.</summary>
+    private readonly HashSet<object> _vainLooks = new(ReferenceEqualityComparer.Instance);
+    private int _stepOfVainLooks;
+
+    /// <summary>
+    /// To be called after such a look. Returns whether this was not the first one since the last step, as in a loop.
+    /// </summary>
+    internal bool LooksInVainAgain(object resource)
+    {
+        if (_stepOfVainLooks != RunContext.Step)
+        {
+            _stepOfVainLooks = RunContext.Step;
+            _vainLooks.Clear();
+        }
+        return !_vainLooks.Add(resource);
+    }
+
     /// <summary>In how many nested static constructors the thread is (see <see cref="StaticConstructorHooks"/>).</summary>
     internal int StaticConstructorDepth { get; set; }
 

@@ -174,7 +174,7 @@ internal sealed class ControlFlow
     /// <summary>The method only returns there until the task that it waits for has completed.</summary>
     private bool IsAwait(Instruction start) =>
         // It has just asked whether the task has. Further on, it may wait for another one.
-        Reach(new[] { start }, i => IsSuspension(i) || IsCallOf(i, "get_IsCompleted")
+        Reach(new[] { start }, i => IsSuspension(i) || IsCallOf(i, "get_IsCompleted") || IsCallOf(i, "GetIsCompleted")
             ? Enumerable.Empty<Instruction>()
             : Successors(i).Take(1)).Any(IsSuspension);
 

@@ -122,14 +122,25 @@ public static class ControlledPeriodicTimer
 
         public Completer Completer => Completer.Source;
 
-        public Task StartAwaiting() => ControlledTask.Track(ValueTaskSources.CompletionOf(_tick));
+        public Task StartAwaiting()
+        {
+            using var call = RunContext.BeginCall();
+            return ControlledTask.Track(ValueTaskSources.CompletionOf(_tick));
+        }
 
-        public bool GetResult(short token) => _tick.Result;
+        public bool GetResult(short token)
+        {
+            using var call = RunContext.BeginCall();
+            return _tick.Result;
+        }
 
-        public ValueTaskSourceStatus GetStatus(short token) =>
-            !_tick.IsCompleted ? ValueTaskSourceStatus.Pending
-            : _tick.IsCanceled ? ValueTaskSourceStatus.Canceled
-            : ValueTaskSourceStatus.Succeeded;
+        public ValueTaskSourceStatus GetStatus(short token)
+        {
+            using var call = RunContext.BeginCall();
+            return !_tick.IsCompleted ? ValueTaskSourceStatus.Pending
+                : _tick.IsCanceled ? ValueTaskSourceStatus.Canceled
+                : ValueTaskSourceStatus.Succeeded;
+        }
 
         public void OnCompleted(Action<object?> continuation, object? state, short token,
             ValueTaskSourceOnCompletedFlags flags) =>
@@ -178,6 +189,7 @@ public static class ControlledPeriodicTimer
 
     public static TimeSpan GetPeriod(PeriodicTimer timer)
     {
+        using var call = RunContext.BeginCall();
         if (BeforeOperation(timer, MemoryOpType.MemoryRead, out var runContext, out _))
         {
             runContext.Polled(false);

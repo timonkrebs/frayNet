@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using Fray.Core;
+using Fray.Core.Operations;
 
 namespace Fray.Interception;
 
@@ -19,74 +20,50 @@ public static class ControlledAwaiter
 {
     public static void GetResult(ref TaskAwaiter awaiter)
     {
-        if (!awaiter.IsCompleted)
-        {
-            WaitFor(ref awaiter);
-        }
+        WaitFor(ref awaiter);
         awaiter.GetResult();
     }
 
     public static TResult GetResult<TResult>(ref TaskAwaiter<TResult> awaiter)
     {
-        if (!awaiter.IsCompleted)
-        {
-            WaitFor(ref awaiter);
-        }
+        WaitFor(ref awaiter);
         return awaiter.GetResult();
     }
 
     public static void GetResult(ref ConfiguredTaskAwaitable.ConfiguredTaskAwaiter awaiter)
     {
-        if (!awaiter.IsCompleted)
-        {
-            WaitFor(ref awaiter);
-        }
+        WaitFor(ref awaiter);
         awaiter.GetResult();
     }
 
     public static TResult GetResult<TResult>(ref ConfiguredTaskAwaitable<TResult>.ConfiguredTaskAwaiter awaiter)
     {
-        if (!awaiter.IsCompleted)
-        {
-            WaitFor(ref awaiter);
-        }
+        WaitFor(ref awaiter);
         return awaiter.GetResult();
     }
 
     public static void GetResult(ref ValueTaskAwaiter awaiter)
     {
-        if (!awaiter.IsCompleted)
-        {
-            WaitFor(ref awaiter);
-        }
+        WaitFor(ref awaiter);
         awaiter.GetResult();
     }
 
     public static TResult GetResult<TResult>(ref ValueTaskAwaiter<TResult> awaiter)
     {
-        if (!awaiter.IsCompleted)
-        {
-            WaitFor(ref awaiter);
-        }
+        WaitFor(ref awaiter);
         return awaiter.GetResult();
     }
 
     public static void GetResult(ref ConfiguredValueTaskAwaitable.ConfiguredValueTaskAwaiter awaiter)
     {
-        if (!awaiter.IsCompleted)
-        {
-            WaitFor(ref awaiter);
-        }
+        WaitFor(ref awaiter);
         awaiter.GetResult();
     }
 
     public static TResult GetResult<TResult>(
         ref ConfiguredValueTaskAwaitable<TResult>.ConfiguredValueTaskAwaiter awaiter)
     {
-        if (!awaiter.IsCompleted)
-        {
-            WaitFor(ref awaiter);
-        }
+        WaitFor(ref awaiter);
         return awaiter.GetResult();
     }
 
@@ -96,13 +73,85 @@ public static class ControlledAwaiter
     /// </summary>
     private static void WaitFor<TAwaiter>(ref TAwaiter awaiter)
     {
-        // With ConfigureAwaitOptions.ForceYielding an awaiter always claims
-        // that its task has not completed.
-        if (FrayRuntime.ControlledContext() is { } runContext &&
-            ControlledAsync.GetAwaitedTask(ref awaiter) is { IsCompleted: false } task)
+        // An awaiter can claim that its task has not completed (see ConfigureAwaitOptions.ForceYielding).
+        if (FrayRuntime.ControlledContext() is { } runContext && ControlledAsync.GetAwaited(ref awaiter) is Task task)
         {
             ControlledTask.JoinSilently(runContext, task);
         }
+    }
+
+    // -----------------------------------------------------------------
+    // IsCompleted, which comes first in every await. This is no scheduling point: if others
+    // complete the task only now, the await notices that later (see Resumption.After).
+    // -----------------------------------------------------------------
+
+    public static bool GetIsCompleted(ref TaskAwaiter awaiter)
+    {
+        using var call = RunContext.BeginCall();
+        return awaiter.IsCompleted || (LooksAgain(ref awaiter) && awaiter.IsCompleted);
+    }
+
+    public static bool GetIsCompleted<TResult>(ref TaskAwaiter<TResult> awaiter)
+    {
+        using var call = RunContext.BeginCall();
+        return awaiter.IsCompleted || (LooksAgain(ref awaiter) && awaiter.IsCompleted);
+    }
+
+    public static bool GetIsCompleted(ref ConfiguredTaskAwaitable.ConfiguredTaskAwaiter awaiter)
+    {
+        using var call = RunContext.BeginCall();
+        return awaiter.IsCompleted || (LooksAgain(ref awaiter) && awaiter.IsCompleted);
+    }
+
+    public static bool GetIsCompleted<TResult>(ref ConfiguredTaskAwaitable<TResult>.ConfiguredTaskAwaiter awaiter)
+    {
+        using var call = RunContext.BeginCall();
+        return awaiter.IsCompleted || (LooksAgain(ref awaiter) && awaiter.IsCompleted);
+    }
+
+    public static bool GetIsCompleted(ref ValueTaskAwaiter awaiter)
+    {
+        using var call = BeginLook(ref awaiter);
+        return awaiter.IsCompleted || (LooksAgain(ref awaiter) && awaiter.IsCompleted);
+    }
+
+    public static bool GetIsCompleted<TResult>(ref ValueTaskAwaiter<TResult> awaiter)
+    {
+        using var call = BeginLook(ref awaiter);
+        return awaiter.IsCompleted || (LooksAgain(ref awaiter) && awaiter.IsCompleted);
+    }
+
+    public static bool GetIsCompleted(ref ConfiguredValueTaskAwaitable.ConfiguredValueTaskAwaiter awaiter)
+    {
+        using var call = BeginLook(ref awaiter);
+        return awaiter.IsCompleted || (LooksAgain(ref awaiter) && awaiter.IsCompleted);
+    }
+
+    public static bool GetIsCompleted<TResult>(
+        ref ConfiguredValueTaskAwaitable<TResult>.ConfiguredValueTaskAwaiter awaiter)
+    {
+        using var call = BeginLook(ref awaiter);
+        return awaiter.IsCompleted || (LooksAgain(ref awaiter) && awaiter.IsCompleted);
+    }
+
+    /// <summary>If there is no task behind a value task, its source runs code of the test or of a library.</summary>
+    private static RunContext.Call BeginLook<TAwaiter>(ref TAwaiter awaiter) =>
+        FrayRuntime.ControlledContext() != null && ControlledAsync.GetAwaited(ref awaiter) is Task ? RunContext.BeginCall() : default;
+
+    /// <summary>
+    /// Whether the thread has already looked at the same task in vain since its last step. Then it probably does so in a loop,
+    /// and this is a scheduling point.
+    /// </summary>
+    private static bool LooksAgain<TAwaiter>(ref TAwaiter awaiter)
+    {
+        if (FrayRuntime.ControlledContext() is not { } runContext || ControlledAsync.GetAwaited(ref awaiter) is not { } awaited ||
+            !FrayRuntime.CurrentThreadContext!.LooksInVainAgain(awaited))
+        {
+            return false;
+        }
+        runContext.BeforeObjectOperation(awaited, MemoryOpType.MemoryRead);
+        runContext.Polled(awaited is Task { IsCompleted: true });
+        return true;
     }
 
     // -----------------------------------------------------------------

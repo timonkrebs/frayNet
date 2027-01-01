@@ -34,6 +34,7 @@ public static class ControlledTask
     /// <summary>For tasks that threads under Fray's control complete.</summary>
     internal static TTask Track<TTask>(TTask task, bool hidesScheduler = false) where TTask : Task
     {
+        using var call = RunContext.BeginCall();
         if (hidesScheduler)
         {
             GetEntry(task).AddedOptions |= TaskCreationOptions.HideScheduler;
@@ -64,13 +65,18 @@ public static class ControlledTask
 
     /// <summary>
     /// What to look at, and to wait for, instead of the task: the same one, unless it comes from
-    /// code that was not rewritten (see <see cref="ForeignTasks"/>).
+    /// code that was not rewritten (see <see cref="ForeignTasks"/>). Whoever looks at it afterwards has to do all of that
+    /// within one <see cref="RunContext.BeginCall()"/>. Otherwise, others can complete the task in between.
     /// </summary>
     [return: NotNullIfNotNull(nameof(task))]
     internal static TTask? Controlled<TTask>(TTask? task) where TTask : Task
     {
-        if (task == null || FrayRuntime.ControlledContext() is not { ForeignTasks: var foreignTasks } ||
-            (task.IsCompleted && !foreignTasks.HasAny) || IsTracked(task))
+        if (task == null || FrayRuntime.ControlledContext() is not { ForeignTasks: var foreignTasks })
+        {
+            return task;
+        }
+        using var call = RunContext.BeginCall();
+        if ((task.IsCompleted && !foreignTasks.HasAny) || IsTracked(task))
         {
             return task;
         }
@@ -82,11 +88,15 @@ public static class ControlledTask
     /// <param name="complete">Returns whether it has completed the task.</param>
     internal static bool Complete(Task task, Func<bool> complete)
     {
-        if (FrayRuntime.ControlledContext() is not { } runContext || task.IsCompleted)
+        if (FrayRuntime.ControlledContext() is not { } runContext)
         {
             return complete();
         }
         using var call = RunContext.BeginCall();
+        if (task.IsCompleted)
+        {
+            return complete();
+        }
         PrepareCompletion(runContext, task);
         // Whatever waits for the task may go on in there.
         var isFirst = LibraryCode.Call(complete);
@@ -100,9 +110,13 @@ public static class ControlledTask
     /// </summary>
     internal static void BeforeCompletion(Task task)
     {
-        if (IsTracked(task) && FrayRuntime.ControlledContext() is { } runContext)
+        if (FrayRuntime.ControlledContext() is not { } runContext)
         {
-            using var call = RunContext.BeginCall();
+            return;
+        }
+        using var call = RunContext.BeginCall();
+        if (IsTracked(task))
+        {
             runContext.BeforeObjectOperation(task, MemoryOpType.MemoryWrite);
             PrepareCompletion(runContext, task);
         }
@@ -163,6 +177,7 @@ public static class ControlledTask
     /// </summary>
     internal static void BeforeContinuation(Task task)
     {
+        using var call = RunContext.BeginCall();
         if (!task.IsCompleted)
         {
             FrayRuntime.ControlledContext()?.BeforeObjectOperation(task, MemoryOpType.MemoryRead);
@@ -179,18 +194,20 @@ public static class ControlledTask
     /// <summary>Returns whether the task has completed in time.</summary>
     private static bool Join(RunContext runContext, Task task, long blockedUntil, CancellationToken cancellationToken)
     {
+        using var call = RunContext.BeginCall();
         task = Controlled(task);
-        if (!task.IsCompleted)
+        if (task.IsCompleted)
         {
-            if (blockedUntil != BlockedOperation.NotTimed || cancellationToken.CanBeCanceled)
-            {
-                // It depends on the others whether the task completes in time.
-                runContext.BeforeObjectOperation(task, MemoryOpType.MemoryRead);
-            }
-            else
-            {
-                RunInline(task);
-            }
+            return true;
+        }
+        if (blockedUntil != BlockedOperation.NotTimed || cancellationToken.CanBeCanceled)
+        {
+            // It depends on the others whether the task completes in time.
+            runContext.BeforeObjectOperation(task, MemoryOpType.MemoryRead);
+        }
+        else
+        {
+            RunInline(task);
         }
         return Await(runContext, task, ResourceType.Task, blockedUntil, cancellationToken);
     }
@@ -238,6 +255,7 @@ public static class ControlledTask
     /// </summary>
     internal static Task KeepOffThreadPool(Task task)
     {
+        using var call = RunContext.BeginCall();
         var controlled = Controlled(task);
         if (controlled.IsCompleted || !RunsOthersElsewhere(task))
         {
@@ -251,6 +269,7 @@ public static class ControlledTask
     /// <inheritdoc cref="KeepOffThreadPool(Task)"/>
     internal static Task<TResult> KeepOffThreadPool<TResult>(Task<TResult> task)
     {
+        using var call = RunContext.BeginCall();
         var controlled = Controlled(task);
         if (controlled.IsCompleted || !RunsOthersElsewhere(task))
         {
@@ -290,6 +309,7 @@ public static class ControlledTask
             }
             reaction();
         }
+        using var call = RunContext.BeginCall();
         var controlled = Controlled(task);
         var isTooLate = controlled.IsCompleted;
         Hook.Add(controlled, () =>
@@ -330,28 +350,38 @@ public static class ControlledTask
 
     public static Task Run(Func<Task?> function, CancellationToken cancellationToken)
     {
-        if (FrayRuntime.ControlledContext() == null || function == null || cancellationToken.IsCancellationRequested)
+        if (FrayRuntime.ControlledContext() == null || function == null)
         {
             return Task.Run(function!, cancellationToken);
         }
-        var code = new TaskCode(TaskScheduler.Default, CarrierScheduler.ForTasks);
-        return code.Of(Task.Factory.StartNew(
-            () => RunAsync(code, function, FromException<object>) is { } task ? KeepOffThreadPool(task) : null!,
-            cancellationToken, code.Adapt(TaskCreationOptions.DenyChildAttach), code.Scheduler).Unwrap());
+        using var call = RunContext.BeginCall();
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.Run(function, cancellationToken);
+        }
+        return TaskCode.Create(TaskScheduler.Default, CarrierScheduler.ForTasks, antecedent: null, code =>
+            Task.Factory.StartNew(
+                () => RunAsync(code, function, FromException<object>) is { } task ? KeepOffThreadPool(task) : null!,
+                cancellationToken, code.Adapt(TaskCreationOptions.DenyChildAttach), code.Scheduler).Unwrap());
     }
 
     public static Task<TResult> Run<TResult>(Func<Task<TResult>?> function) => Run(function, CancellationToken.None);
 
     public static Task<TResult> Run<TResult>(Func<Task<TResult>?> function, CancellationToken cancellationToken)
     {
-        if (FrayRuntime.ControlledContext() == null || function == null || cancellationToken.IsCancellationRequested)
+        if (FrayRuntime.ControlledContext() == null || function == null)
         {
             return Task.Run(function!, cancellationToken);
         }
-        var code = new TaskCode(TaskScheduler.Default, CarrierScheduler.ForTasks);
-        return code.Of(Task.Factory.StartNew(
-            () => RunAsync(code, function, FromException<TResult>) is { } task ? KeepOffThreadPool(task) : null!,
-            cancellationToken, code.Adapt(TaskCreationOptions.DenyChildAttach), code.Scheduler).Unwrap());
+        using var call = RunContext.BeginCall();
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.Run(function, cancellationToken);
+        }
+        return TaskCode.Create(TaskScheduler.Default, CarrierScheduler.ForTasks, antecedent: null, code =>
+            Task.Factory.StartNew(
+                () => RunAsync(code, function, FromException<TResult>) is { } task ? KeepOffThreadPool(task) : null!,
+                cancellationToken, code.Adapt(TaskCreationOptions.DenyChildAttach), code.Scheduler).Unwrap());
     }
 
     /// <summary>Runs an async delegate up to the point where it has to wait.</summary>
@@ -367,6 +397,7 @@ public static class ControlledTask
         {
             task = fromException(e);
         }
+        using var call = RunContext.BeginCall();
         if (task is not { IsCompleted: false })
         {
             code.HasEnded();
@@ -555,6 +586,7 @@ public static class ControlledTask
         {
             return task.Wait(millisecondsTimeout, cancellationToken);
         }
+        using var call = RunContext.BeginCall();
         task = Controlled(task);
         using var limit = runContext.LimitWait(millisecondsTimeout);
         if (millisecondsTimeout == 0)
@@ -589,9 +621,13 @@ public static class ControlledTask
 
     public static bool WaitAll(Task[] tasks, int millisecondsTimeout, CancellationToken cancellationToken)
     {
+        if (FrayRuntime.ControlledContext() is not { } runContext)
+        {
+            return Task.WaitAll(tasks, millisecondsTimeout, cancellationToken);
+        }
+        using var call = RunContext.BeginCall();
         tasks = ControlledAll(tasks)!;
-        if (FrayRuntime.ControlledContext() is { } runContext && HasToWait(tasks) &&
-            millisecondsTimeout >= Timeout.Infinite)
+        if (HasToWait(tasks) && millisecondsTimeout >= Timeout.Infinite)
         {
             using var limit = runContext.LimitWait(millisecondsTimeout);
             var blockedUntil = limit.Deadline;
@@ -640,9 +676,15 @@ public static class ControlledTask
 
     public static int WaitAny(Task[] tasks, int millisecondsTimeout, CancellationToken cancellationToken)
     {
+        if (FrayRuntime.ControlledContext() == null)
+        {
+            return Task.WaitAny(tasks, millisecondsTimeout, cancellationToken);
+        }
+        using var call = RunContext.BeginCall();
         tasks = ControlledAll(tasks)!;
         if (cancellationToken.IsCancellationRequested || ControlledTaskCombinators.FirstOf(tasks) is not { } first)
         {
+            // .NET rejects this at once.
             return Task.WaitAny(tasks, millisecondsTimeout, cancellationToken);
         }
         return Wait(first, millisecondsTimeout, cancellationToken) ? Array.IndexOf(tasks, first.Result) : -1;
@@ -665,11 +707,14 @@ public static class ControlledTask
         WaitAsync(task, timeout, TimeProvider.System, cancellationToken);
 
     public static Task WaitAsync(Task task, TimeSpan timeout, TimeProvider timeProvider,
-        CancellationToken cancellationToken) =>
-        HasToWait(task, timeout, cancellationToken, out var runContext)
-            ? Track(KeepOffThreadPool(task).WaitAsync(timeout, CarrierTime.InsteadOf(timeProvider, runContext),
-                cancellationToken))
+        CancellationToken cancellationToken)
+    {
+        using var call = RunContext.BeginCall();
+        return HasToWait(task, timeout, cancellationToken, out var runContext)
+            ? Track(CarrierTime.Use(timeProvider, runContext, KeepOffThreadPool(task), (controlled, time) =>
+                controlled.WaitAsync(timeout, time, cancellationToken)))
             : task.WaitAsync(timeout, timeProvider, cancellationToken);
+    }
 
     public static Task<TResult> WaitAsync<TResult>(Task<TResult> task, CancellationToken cancellationToken) =>
         WaitAsync(task, Timeout.InfiniteTimeSpan, TimeProvider.System, cancellationToken);
@@ -685,11 +730,14 @@ public static class ControlledTask
         WaitAsync(task, timeout, TimeProvider.System, cancellationToken);
 
     public static Task<TResult> WaitAsync<TResult>(Task<TResult> task, TimeSpan timeout, TimeProvider timeProvider,
-        CancellationToken cancellationToken) =>
-        HasToWait(task, timeout, cancellationToken, out var runContext)
-            ? Track(KeepOffThreadPool(task).WaitAsync(timeout, CarrierTime.InsteadOf(timeProvider, runContext),
-                cancellationToken))
+        CancellationToken cancellationToken)
+    {
+        using var call = RunContext.BeginCall();
+        return HasToWait(task, timeout, cancellationToken, out var runContext)
+            ? Track(CarrierTime.Use(timeProvider, runContext, KeepOffThreadPool(task), (controlled, time) =>
+                controlled.WaitAsync(timeout, time, cancellationToken)))
             : task.WaitAsync(timeout, timeProvider, cancellationToken);
+    }
 
     /// <summary>If not, .NET returns the task itself.</summary>
     private static bool HasToWait(Task task, TimeSpan timeout, CancellationToken cancellationToken,
@@ -714,8 +762,12 @@ public static class ControlledTask
 
         private CarrierTime(RunContext runContext) => _runContext = runContext;
 
-        public static TimeProvider InsteadOf(TimeProvider timeProvider, RunContext runContext) =>
-            ControlledTimeProvider.IsSystem(timeProvider) ? new CarrierTime(runContext) : timeProvider;
+        /// <summary>Calls the method with this instead of the <see cref="TimeProvider.System"/>. Any other one is not up to Fray.</summary>
+        public static TTask Use<TTask>(TimeProvider timeProvider, RunContext runContext, TTask task,
+            Func<TTask, TimeProvider, TTask> method) where TTask : Task =>
+            ControlledTimeProvider.IsSystem(timeProvider)
+                ? method(task, new CarrierTime(runContext))
+                : LibraryCode.Call(method, task, timeProvider);
 
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
@@ -746,23 +798,29 @@ public static class ControlledTask
     // Looking at a task
     // -----------------------------------------------------------------
 
-    public static bool GetIsCompleted(Task task) => LookAt(task).IsCompleted;
+    public static bool GetIsCompleted(Task task) => LookAt(task, static task => task.IsCompleted);
 
-    public static bool GetIsCompletedSuccessfully(Task task) => LookAt(task).IsCompletedSuccessfully;
+    public static bool GetIsCompletedSuccessfully(Task task) => LookAt(task, static task => task.IsCompletedSuccessfully);
 
-    public static bool GetIsFaulted(Task task) => LookAt(task).IsFaulted;
+    public static bool GetIsFaulted(Task task) => LookAt(task, static task => task.IsFaulted);
 
-    public static bool GetIsCanceled(Task task) => LookAt(task).IsCanceled;
+    public static bool GetIsCanceled(Task task) => LookAt(task, static task => task.IsCanceled);
 
-    public static TaskStatus GetStatus(Task task) => LookAt(task).Status;
+    public static TaskStatus GetStatus(Task task) => LookAt(task, static task => task.Status);
 
-    public static AggregateException? GetException(Task task) => LookAt(task).Exception;
+    public static AggregateException? GetException(Task task) => LookAt(task, static task => task.Exception);
+
+    private static TResult LookAt<TResult>(Task task, Func<Task, TResult> look)
+    {
+        using var call = RunContext.BeginCall();
+        return look(LookAt(task));
+    }
 
     /// <summary>
     /// A scheduling point unless the task has completed. Until then, a loop can look again and
-    /// again. Returns what to look at.
+    /// again. Returns what to look at, as long as nobody else can do anything.
     /// </summary>
-    internal static Task LookAt(Task task)
+    private static Task LookAt(Task task)
     {
         task = Controlled(task);
         if (!task.IsCompleted && FrayRuntime.ControlledContext() is { } runContext)

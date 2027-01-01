@@ -26,6 +26,7 @@ public static class ControlledTaskCreation
         {
             return new Task(action!, cancellationToken, creationOptions);
         }
+        using var call = RunContext.BeginCall();
         var code = new TaskCode();
         return code.Of(new Task(() => code.Run(action), cancellationToken, creationOptions));
     }
@@ -46,6 +47,7 @@ public static class ControlledTaskCreation
         {
             return new Task(action!, state, cancellationToken, creationOptions);
         }
+        using var call = RunContext.BeginCall();
         var code = new TaskCode();
         return code.Of(new Task(s => code.Run(() => LibraryCode.Call(action, s)), state, cancellationToken,
             creationOptions));
@@ -55,16 +57,22 @@ public static class ControlledTaskCreation
 
     public static void Start(Task task, TaskScheduler scheduler)
     {
-        if (FrayRuntime.ControlledContext() is { } runContext)
+        if (FrayRuntime.ControlledContext() is not { } runContext)
         {
-            BeforeStart(runContext, task);
-            if (scheduler == TaskScheduler.Default)
-            {
-                scheduler = CarrierScheduler.ForTasks;
-                ControlledTask.HideScheduler(task);
-            }
+            task.Start(scheduler!);
+            return;
         }
-        task.Start(scheduler!);
+        using var call = RunContext.BeginCall();
+        BeforeStart(runContext, task);
+        if (scheduler == TaskScheduler.Default)
+        {
+            ControlledTask.HideScheduler(task);
+            task.Start(CarrierScheduler.ForTasks);
+        }
+        else
+        {
+            LibraryCode.Call(task.Start, scheduler!);
+        }
     }
 
     public static void RunSynchronously(Task task) => RunSynchronously(task, TaskScheduler.Current);
@@ -76,8 +84,9 @@ public static class ControlledTaskCreation
             task.RunSynchronously(scheduler!);
             return;
         }
+        using var call = RunContext.BeginCall();
         BeforeStart(runContext, task);
-        RunSynchronously(task, scheduler, waitForCompletion: false);
+        LibraryCode.Call(() => RunSynchronously(task, scheduler, waitForCompletion: false));
         // The scheduler may not run it here, and it may have children.
         ControlledTask.JoinSilently(runContext, task);
     }
@@ -117,6 +126,7 @@ public static class ControlledTaskWithResultCreation
         {
             return new Task<TResult>(function!, cancellationToken, creationOptions);
         }
+        using var call = RunContext.BeginCall();
         var code = new TaskCode();
         return code.Of(new Task<TResult>(() => code.Run(function), cancellationToken, creationOptions));
     }
@@ -139,6 +149,7 @@ public static class ControlledTaskWithResultCreation
         {
             return new Task<TResult>(function!, state, cancellationToken, creationOptions);
         }
+        using var call = RunContext.BeginCall();
         var code = new TaskCode();
         return code.Of(new Task<TResult>(s => code.Run(() => LibraryCode.Call(function, s)), state, cancellationToken,
             creationOptions));

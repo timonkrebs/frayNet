@@ -86,8 +86,12 @@ internal sealed class ForeignTasks
     public TTask OnReturn<TTask>(TTask task) where TTask : Task
     {
         using var call = RunContext.BeginCall();
+        if (ControlledTask.IsTracked(task) || _all.TryGetValue(task, out _))
+        {
+            return task;
+        }
         var method = TaskDependencies.FindStateMachine(task.GetType());
-        if (_all.TryGetValue(task, out _) || (method != null && !UncontrolledCode.IsLibrary(method)))
+        if (method != null && !UncontrolledCode.IsLibrary(method))
         {
             return task;
         }
@@ -233,13 +237,9 @@ internal sealed class ForeignTasks
         {
             if (isRegistered && FrayRuntime.ContextOfCallback() == _runContext)
             {
-                bool holdsNoLock;
-                using (RunContext.BeginCall())
-                {
-                    _pending.Remove(foreign);
-                    holdsNoLock = IsEndOfAsyncMethod(foreign.Original);
-                }
-                if (holdsNoLock)
+                using var call = RunContext.BeginCall();
+                _pending.Remove(foreign);
+                if (IsEndOfAsyncMethod(foreign.Original))
                 {
                     LibraryCode.Call(foreign.CompleteStandIn);
                     return;

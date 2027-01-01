@@ -18,8 +18,13 @@ public static class ControlledTaskCompletionSource
 
     private static bool TryComplete(Task task, Func<bool> tryComplete)
     {
+        if (FrayRuntime.ControlledContext() is not { } runContext)
+        {
+            return tryComplete();
+        }
+        using var call = RunContext.BeginCall();
         // Another thread may complete it, too.
-        FrayRuntime.ControlledContext()?.BeforeObjectOperation(task, MemoryOpType.MemoryWrite);
+        runContext.BeforeObjectOperation(task, MemoryOpType.MemoryWrite);
         return ControlledTask.Complete(task, tryComplete);
     }
 

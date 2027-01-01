@@ -20,20 +20,26 @@ public static class ControlledTaskCombinators
 
     public static Task WhenAll(IEnumerable<Task> tasks) => WhenAll(tasks?.ToArray()!);
 
-    public static Task WhenAll(params Task[] tasks) =>
-        FrayRuntime.ControlledContext() == null || !ControlledTask.HasToWait(ControlledTask.ControlledAll(tasks))
+    public static Task WhenAll(params Task[] tasks)
+    {
+        using var call = RunContext.BeginCall();
+        return FrayRuntime.ControlledContext() == null || !ControlledTask.HasToWait(ControlledTask.ControlledAll(tasks))
             ? Task.WhenAll(tasks)
             : ControlledTask.Track(Task.WhenAll(Array.ConvertAll(tasks, ControlledTask.KeepOffThreadPool)));
+    }
 
     /// <inheritdoc cref="WhenAll(ReadOnlySpan{Task})"/>
     public static Task<TResult[]> WhenAll<TResult>(ReadOnlySpan<Task<TResult>> tasks) => WhenAll(tasks.ToArray());
 
     public static Task<TResult[]> WhenAll<TResult>(IEnumerable<Task<TResult>> tasks) => WhenAll(tasks?.ToArray()!);
 
-    public static Task<TResult[]> WhenAll<TResult>(params Task<TResult>[] tasks) =>
-        FrayRuntime.ControlledContext() == null || !ControlledTask.HasToWait(ControlledTask.ControlledAll(tasks))
+    public static Task<TResult[]> WhenAll<TResult>(params Task<TResult>[] tasks)
+    {
+        using var call = RunContext.BeginCall();
+        return FrayRuntime.ControlledContext() == null || !ControlledTask.HasToWait(ControlledTask.ControlledAll(tasks))
             ? Task.WhenAll(tasks)
             : ControlledTask.Track(Task.WhenAll(Array.ConvertAll(tasks, ControlledTask.KeepOffThreadPool)));
+    }
 
     // -----------------------------------------------------------------
     // WhenAny
@@ -87,6 +93,7 @@ public static class ControlledTaskCombinators
         {
             return null;
         }
+        using var call = RunContext.BeginCall();
         // The test can change its array in the meantime.
         tasks = tasks.ToArray();
         ControlledTask.OnAnyOf(runContext, tasks);

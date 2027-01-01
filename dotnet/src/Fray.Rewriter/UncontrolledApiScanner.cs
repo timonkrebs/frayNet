@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using Fray.Interception;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
 
@@ -187,7 +188,7 @@ internal sealed class UncontrolledApiScanner
             return;
         }
         var type = WithoutArity(target.DeclaringType.GetElementType().FullName);
-        if (IsAwaiter(type))
+        if (IsAwaiter(type) || type == typeof(ControlledAwaiter).FullName)
         {
             InspectAwaiter(method, instruction, type, target.Name);
             return;
@@ -277,15 +278,15 @@ internal sealed class UncontrolledApiScanner
         switch (member)
         {
             // What Fray controls is redirected already, and the result of Task.Yield() is always there.
-            case "GetResult" when type != CompilerServices + "YieldAwaitable/YieldAwaiter":
+            case "GetResult" when IsAwaiter(type) && type != CompilerServices + "YieldAwaitable/YieldAwaiter":
                 Report(UncontrolledApiKind.Unsupported, "GetAwaiter().GetResult()", DisplayName(method), method,
                     instruction);
                 break;
-            case "get_IsCompleted" when !isAwait:
+            case "get_IsCompleted" or nameof(ControlledAwaiter.GetIsCompleted) when !isAwait:
                 Report(UncontrolledApiKind.NoSchedulingPoint, "GetAwaiter().IsCompleted", DisplayName(method), method,
                     instruction);
                 break;
-            case "OnCompleted" or "UnsafeOnCompleted":
+            case "OnCompleted" or "UnsafeOnCompleted" when IsAwaiter(type):
                 Report(UncontrolledApiKind.Unsupported, "GetAwaiter().OnCompleted()", DisplayName(method), method,
                     instruction);
                 break;

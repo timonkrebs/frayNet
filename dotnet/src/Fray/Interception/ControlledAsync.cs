@@ -354,20 +354,32 @@ public static class ControlledAsync
             value.GetType().GetField("_continueOnCapturedContext", fields)?.GetValue(value) is false;
     }
 
-    private static readonly ConcurrentDictionary<Type, FieldInfo?> AwaitedTaskFields = new();
-    private static readonly ConcurrentDictionary<Type, FieldInfo?> AwaitedValueTaskFields = new();
     private static readonly ConcurrentDictionary<Type, FieldInfo?> ValueTaskBackingFields = new();
 
-    /// <summary>The task whose completion an awaiter is waiting for, if there is one.</summary>
-    internal static Task? GetAwaitedTask<TAwaiter>(ref TAwaiter awaiter) =>
-        TryFindAwaited(ref awaiter, out var awaited) ? awaited as Task : null;
+    /// <summary>Where an awaiter of .NET keeps what it waits for.</summary>
+    private static class FieldsOf<TAwaiter>
+    {
+        private static readonly FieldInfo[] All =
+            typeof(TAwaiter).GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
 
-    /// <summary>Whether it is an awaiter of .NET, so that Fray knows what it waits for.</summary>
-    /// <param name="awaited">
-    /// What has to complete first: a <see cref="Task"/>, an <see cref="IPendingValueTask"/> or an
+        public static readonly FieldInfo? Task =
+            Array.Find(All, field => typeof(Task).IsAssignableFrom(field.FieldType));
+
+        public static readonly FieldInfo? ValueTask =
+            Array.Find(All, field => field.FieldType == typeof(ValueTask) ||
+                (field.FieldType.IsGenericType && field.FieldType.GetGenericTypeDefinition() == typeof(ValueTask<>)));
+    }
+
+    /// <summary>
+    /// What has to complete before an awaiter of .NET can go on: a <see cref="Task"/>, an <see cref="IPendingValueTask"/> or an
     /// <see cref="System.Threading.Tasks.Sources.IValueTaskSource"/> of the test. Null means that the
     /// result is already there, as with <see cref="Task.Yield"/>.
-    /// </param>
+    /// </summary>
+    internal static object? GetAwaited<TAwaiter>(ref TAwaiter awaiter) =>
+        TryFindAwaited(ref awaiter, out var awaited) ? awaited : null;
+
+    /// <summary>Whether it is an awaiter of .NET, so that Fray knows what it waits for.</summary>
+    /// <param name="awaited">See <see cref="GetAwaited"/>.</param>
     private static bool TryFindAwaited<TAwaiter>(ref TAwaiter awaiter, out object? awaited)
     {
         awaited = null;
@@ -379,23 +391,16 @@ public static class ControlledAsync
         {
             return true;
         }
-        awaited = ExtractAwaitedTask(ref awaiter);
+        awaited = FieldsOf<TAwaiter>.Task?.GetValue(awaiter);
         if (awaited != null)
         {
             return true;
         }
         // (Configured)ValueTaskAwaiter: unwrap the ValueTask's backing object.
-        var valueTaskField = AwaitedValueTaskFields.GetOrAdd(typeof(TAwaiter), type =>
-            type.GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)
-                .FirstOrDefault(f => f.FieldType == typeof(ValueTask) ||
-                                     (f.FieldType.IsGenericType &&
-                                      f.FieldType.GetGenericTypeDefinition() == typeof(ValueTask<>))));
-        if (valueTaskField == null)
+        if (FieldsOf<TAwaiter>.ValueTask?.GetValue(awaiter) is not { } boxedValueTask)
         {
             return false;
         }
-        object boxedAwaiter = awaiter!;
-        var boxedValueTask = valueTaskField.GetValue(boxedAwaiter)!;
         var backing = GetValueTaskBacking(boxedValueTask);
         awaited = backing is null or Task ? backing : ValueTaskSources.Find(boxedValueTask, backing);
         return true;
@@ -407,19 +412,5 @@ public static class ControlledAsync
         var field = ValueTaskBackingFields.GetOrAdd(boxedValueTask.GetType(), type =>
             type.GetField("_obj", BindingFlags.Instance | BindingFlags.NonPublic));
         return field?.GetValue(boxedValueTask);
-    }
-
-    /// <summary>Pulls the awaited <see cref="Task"/> out of a (Configured)TaskAwaiter.</summary>
-    private static Task? ExtractAwaitedTask<TAwaiter>(ref TAwaiter awaiter)
-    {
-        var field = AwaitedTaskFields.GetOrAdd(typeof(TAwaiter), type =>
-            type.GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)
-                .FirstOrDefault(f => typeof(Task).IsAssignableFrom(f.FieldType)));
-        if (field == null)
-        {
-            return null;
-        }
-        object boxed = awaiter!;
-        return (Task?)field.GetValue(boxed);
     }
 }
