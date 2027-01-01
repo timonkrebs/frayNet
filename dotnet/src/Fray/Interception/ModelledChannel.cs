@@ -171,7 +171,6 @@ internal sealed class ModelledChannel<T> : Channel<T>
         queue.Add(operation);
         operation.Cancellation = CancellationCallbacks.React(FrayRuntime.ControlledContext()!, cancellationToken, () =>
         {
-            using var call = RunContext.BeginCall();
             // Another thread may complete it at the same time.
             BeforeOperation();
             queue.Remove(operation);

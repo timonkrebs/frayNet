@@ -517,7 +517,8 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
                 original = log.ToList();
                 time = isReplay ? millisecondsOfReplay : milliseconds;
             });
-            Assert.Equal(original, log);
+            // Fray does not know the log, so the order in there can differ.
+            Assert.Equal(original!.Order(), log.Order());
         }
     }
 
@@ -595,15 +596,18 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
     /// Another one is unwound meanwhile, and releases the lock for which the first one had to wait before. This must not
     /// matter to it anymore.
     /// </summary>
-    [Fact]
-    public void AThreadCanWaitInALibraryAfterADeadlock()
+    [Theory]
+    [InlineData("Monitor")]
+    [InlineData("ReadLock")]
+    [InlineData("WriteLock")]
+    public void AThreadCanWaitInALibraryAfterADeadlock(string kind)
     {
-        var target = Target<Action<Action>>("DeadlockWithACleanUp");
+        var target = Target<Action<Action<int>, Action<int>, Action<int>, Action<int>, Action>>("DeadlockWithACleanUp");
         using var signal = new SemaphoreSlim(0);
         var count = 0;
         Thread? waiting = null;
         var couldBeChosen = false;
-        var result = FrayTestRunner.Run(() => target(() =>
+        void CleanUp()
         {
             if (Interlocked.Increment(ref count) % 2 == 0)
             {
@@ -614,14 +618,34 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
             signal.Wait();
             Thread.Sleep(3);
             Volatile.Write(ref waiting, null);
-        }), new FrayConfiguration
+        }
+        var result = FrayTestRunner.Run(() =>
+        {
+            var monitors = new[] { new object(), new object() };
+            var locks = new[] { new FrayReaderWriterLock(), new FrayReaderWriterLock() };
+            if (kind == "Monitor")
+            {
+                target(i => FrayMonitor.Enter(monitors[i]), i => FrayMonitor.Exit(monitors[i]),
+                    i => FrayMonitor.Enter(monitors[i]), i => FrayMonitor.Exit(monitors[i]), CleanUp);
+            }
+            else if (kind == "WriteLock")
+            {
+                target(i => locks[i].EnterWriteLock(), i => locks[i].ExitWriteLock(),
+                    i => locks[i].EnterWriteLock(), i => locks[i].ExitWriteLock(), CleanUp);
+            }
+            else
+            {
+                target(i => locks[i].EnterWriteLock(), i => locks[i].ExitWriteLock(),
+                    i => locks[i].EnterReadLock(), i => locks[i].ExitReadLock(), CleanUp);
+            }
+        }, new FrayConfiguration
         {
             Iterations = 150,
             SchedulerFactory = randomness => new WatchedScheduler(randomness, enabled =>
                 couldBeChosen |= enabled.Any(thread => thread.Thread == Volatile.Read(ref waiting))),
             Seed = 17,
             ExploreMode = true,
-            IterationTimeoutMs = 20_000,
+            IterationTimeoutMs = 10_000,
         });
         Assert.True(result.BugFound is DeadlockException, $"{result.BugFound}");
         Assert.Equal(150, result.Iterations);

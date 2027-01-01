@@ -445,6 +445,7 @@ public static class ControlledTask
 
     private static Task Delay(RunContext runContext, long milliseconds, CancellationToken cancellationToken)
     {
+        using var call = RunContext.BeginCall();
         if (cancellationToken.IsCancellationRequested)
         {
             return Task.FromCanceled(cancellationToken);
@@ -453,14 +454,12 @@ public static class ControlledTask
         {
             return Task.CompletedTask;
         }
-        using var call = RunContext.BeginCall();
         var completion = new TaskCompletionSource();
         Track(completion.Task);
         ModelTimer? timer = null;
         var use = UseOf(runContext, completion.Task);
         var cancellation = CancellationCallbacks.React(runContext, cancellationToken, () =>
         {
-            using var call = RunContext.BeginCall();
             BeforeCompletion(completion.Task);
             if (completion.Task.IsCompleted)
             {

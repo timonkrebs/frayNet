@@ -502,7 +502,10 @@ internal static class CancellationCallbacks
         return callback.Registration;
     }
 
-    /// <summary>For Fray itself: calls <paramref name="reaction"/> on the thread that cancels the token.</summary>
+    /// <summary>
+    /// For Fray itself: calls <paramref name="reaction"/> on the thread that cancels the token. Others do not go on in the
+    /// middle of it.
+    /// </summary>
     public static CancellationTokenRegistration React(RunContext runContext, CancellationToken token, Action reaction)
     {
         if (!token.CanBeCanceled)
@@ -513,6 +516,7 @@ internal static class CancellationCallbacks
         var watcher = UncontrolledCode.Current;
         return token.UnsafeRegister(_ =>
         {
+            using var call = RunContext.BeginCall();
             if (FrayRuntime.ContextOfCallback() == runContext)
             {
                 reaction();
@@ -579,10 +583,20 @@ internal static class CancellationCallbacks
         using var call = RunContext.BeginCall();
         if (FindRunning(runContext, registration) is not { } callback)
         {
-            return TaskHooks.OnValueTask(LibraryCode.DisposeAsync(registration));
+            return TaskHooks.OnValueTask(WaitForEndInDotNet(registration));
         }
         callback.End ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         return new ValueTask(ControlledTask.Track(callback.End.Task));
+    }
+
+    /// <summary>
+    /// A thread of .NET looks again and again whether the callback has ended. It does not run any code of the test, so it does
+    /// not get the context of the test.
+    /// </summary>
+    private static ValueTask WaitForEndInDotNet(CancellationTokenRegistration registration)
+    {
+        using var flow = ExecutionContext.IsFlowSuppressed() ? (AsyncFlowControl?)null : ExecutionContext.SuppressFlow();
+        return registration.DisposeAsync();
     }
 
     public static WaitHandle GetWaitHandle(CancellationToken token)

@@ -942,34 +942,34 @@ public static class LibraryLockTargets
         Run(() => log.Run(() => string.Concat("Customer with ", customer)), () => customer.Change(log));
     }
 
-    /// <param name="cleanUp">Both threads do this after the deadlock, before they leave the lock that they have.</param>
-    public static void DeadlockWithACleanUp(Action cleanUp)
+    /// <summary>After the deadlock, both threads clean up before they release the lock that they have.</summary>
+    /// <param name="enter">Gets one of two locks.</param>
+    /// <param name="enterOther">The same for the other one, maybe only to read.</param>
+    public static void DeadlockWithACleanUp(Action<int> enter, Action<int> exit, Action<int> enterOther, Action<int> exitOther,
+        Action cleanUp)
     {
-        object first = new(), second = new();
-        void Use(object one, object other)
+        void Use(int one, int other)
         {
-            // Not even a field can be read after a deadlock.
-            var action = cleanUp;
+            // Then, not even a field can be read.
+            var (release, action) = (exit, cleanUp);
             var hasBoth = false;
-            lock (one)
+            enter(one);
+            try
             {
-                try
+                enterOther(other);
+                hasBoth = true;
+                exitOther(other);
+            }
+            finally
+            {
+                if (!hasBoth)
                 {
-                    lock (other)
-                    {
-                        hasBoth = true;
-                    }
+                    action();
                 }
-                finally
-                {
-                    if (!hasBoth)
-                    {
-                        action();
-                    }
-                }
+                release(one);
             }
         }
-        Run(() => Use(first, second), () => Use(second, first));
+        Run(() => Use(0, 1), () => Use(1, 0));
     }
 
     public static void DeadlockOfTwoLibraries()

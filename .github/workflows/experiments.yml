@@ -646,10 +646,13 @@ jobs:
       matrix:
         os: [ubuntu-latest]
         version: [8, 10, 11]
-        tests: [like, replay]
+        tests: [like, replay, all]
         places: [100, 400, 1500]
         exclude:
+          - {tests: like, places: 400}
+          - {tests: like, places: 1500}
           - {tests: replay, places: 100}
+          - {tests: all, places: 100}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v6

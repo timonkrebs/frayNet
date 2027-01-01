@@ -18,7 +18,7 @@ internal static class RandomNumbers
             : null;
 
     /// <summary>For everything that all threads share, such as <see cref="Random.Shared"/>.</summary>
-    internal static Random? Shared => Of(SharedRandom.Instance);
+    internal static Random? Shared => CurrentRun == null ? null : SharedRandom.Instance;
 
     /// <summary>
     /// What <paramref name="source"/> gets its numbers from in this iteration. It may have been there
