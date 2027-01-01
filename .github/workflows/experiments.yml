@@ -62,7 +62,7 @@ jobs:
       - name: Measure
         shell: bash
         run: experiments/blocked.sh 200 8 10 11
-  # Do the tests for locks of libraries pass again and again, whatever the timers of the system are like?
+  # Do the tests for locks of libraries pass again and again, no matter how busy the machine is and what its timers are like?
   library:
     if: contains(github.event.head_commit.message, 'the library experiment')
     name: library (${{ matrix.os }}, ${{ matrix.architecture || 'native' }})

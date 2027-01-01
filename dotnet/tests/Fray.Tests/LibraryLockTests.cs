@@ -642,11 +642,11 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
     [Fact]
     public void AReplayAlsoRepeatsTheStateOfAThread()
     {
-        var stateDuringACall = Target<Func<Action, ThreadState>>("StateDuringACall");
+        var stateDuringACall = Target<Func<Action, Action, ThreadState>>("StateDuringACall");
         Action<int> spend = Thread.Sleep;
         FindsAndReplays(() =>
         {
-            if (stateDuringACall(() => spend(150)) == ThreadState.WaitSleepJoin)
+            if (stateDuringACall(() => spend(150), () => { }) == ThreadState.WaitSleepJoin)
             {
                 throw new InvalidOperationException("The library waits.");
             }
