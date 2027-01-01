@@ -1482,11 +1482,12 @@ public sealed class RunContext
 
     /// <summary>
     /// In a replay: others have gone on without the current thread before it has got here, but this time, it did not have
-    /// to wait.
+    /// to wait. The steps of a static constructor do not count, because the original execution may not have run it.
     /// </summary>
     private static void LeaveBeforeStep(ThreadContext currentThread)
     {
-        if (currentThread is { Presence.IsLeaving: true, State: FrayThreadState.Runnable, PendingOperation: var operation })
+        if (currentThread is { Presence.IsLeaving: true, State: FrayThreadState.Runnable, PendingOperation: var operation } &&
+            currentThread.StaticConstructorDepth == 0)
         {
             currentThread.Presence.Leave();
             currentThread.PendingOperation = operation;

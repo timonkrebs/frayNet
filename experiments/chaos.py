@@ -89,7 +89,10 @@ def edit(p,*pairs):
 if mode=='patch':
     open(R+'/src/Fray/Core/Chaos.cs','w',encoding='utf-8').write(CHAOS)
     edit('FrayRuntime.cs',('        threadContext.Presence.Arrive();\n        return active;','        threadContext.Presence.Arrive();\n        Chaos.Delay();\n        return active;'))
-    edit('Core/ThreadContext.cs',('        Interlocked.Increment(ref _turns);\n        _signal.Release();','        Chaos.Verify(Interlocked.Increment(ref _turns) == 1, $"Thread {Index} has two turns.");\n        _signal.Release();'))
+    edit('Core/ThreadContext.cs',('        Interlocked.Increment(ref _turns);\n        _signal.Give();','        Chaos.Verify(Interlocked.Increment(ref _turns) == 1, $"Thread {Index} has two turns.");\n        _signal.Give();'))
+    edit('Core/ThreadSignal.cs',('            _event!.Set();','            Chaos.Delay();\n            _event!.Set();'),
+     ('            _event ??= new AutoResetEvent(false);','            Chaos.Delay();\n            _event ??= new AutoResetEvent(false);'),
+     ('        // Whoever gives the signal once more','        Chaos.Delay();\n        // Whoever gives the signal once more'))
     edit('Core/RunContext.cs',('        nextThread.IsCalledByLibrary = null;\n        _runningThread = nextThread;\n','        Chaos.Verify(!Absences.Contains(nextThread), $"Thread {nextThread.Index} is away, and cannot have its turn.");\n        nextThread.IsCalledByLibrary = null;\n        _runningThread = nextThread;\n'),
      ('        var currentThread = _registeredThreads[_currentThreadIndex];\n        VerifyOrReport(','        var currentThread = _registeredThreads[_currentThreadIndex];\n        Chaos.Verify(currentThread.Thread == Thread.CurrentThread, $"{Thread.CurrentThread.Name} goes on although it is the turn of thread {currentThread.Index}.");\n        VerifyOrReport('))
     edit('Core/RunContext.cs',('            presence.ArriveInFray();','            Chaos.Delay();\n            presence.ArriveInFray();\n            Chaos.Delay();'),
@@ -117,7 +120,7 @@ NOT=['MemoryTests.TheSameSeedLeadsToTheSameOrder','RandomTests.TheSameSeedLeadsT
  'CollectionTests.TheReportShowsWhereBothThreadsAre','AsyncStreamTests.FindsWhatGoesWrongWithoutAnException','ReplayTests.SeedOfAnUnseededRunRepeatsIt','ClockTests.PollingLetsTimePass',
  'TaskOutcomeTests.CountsTheStepsOfAnAwaiter','MemoryTests.VariablesOfAnAsyncMethodNeedNoSchedulingPoints','CollectionTests.TheReportShowsNoCodeOfFray',
  'PunctualityTests.WhoeverHasWaitedForASignalIsNotUrgent','SpinWaitTests.WaitersLookAgainAfterEveryStepOfOthers','FrayFactOutcomeTests.TestThatNeverGetsToItsEndFails',
- 'LibraryLockTests.FindsDeadlocksWithALibrary','LibraryLockTests.ASlowCallUnderALockIsNoDeadlock']
+ 'LibraryLockTests.FindsDeadlocksWithALibrary','LibraryLockTests.NobodyGoesOnWithoutAThreadThatWorks','LibraryLockTests.AReplayDoesNotDependOnStaticConstructorsNextToALock','LibraryLockTests.ASlowCallUnderALockIsNoDeadlock']
 V,MIN,N=sys.argv[3],float(sys.argv[4]),sys.argv[5]; F='|'.join('FullyQualifiedName~'+n for n in (sys.argv[6] if len(sys.argv)>6 else 'like').replace('all','Fray.Tests').replace('like','BehavesLikeInDotNet|LibraryLockTests').replace('replay','EveryFailureReplaysExactly|FailuresReplayExactly|RepeatsWho|BugsCanBeReplayed|RacesCanBeReplayed|CallbackTests.Replays|RewrittenLostUpdate|SavedFailing|ReportWithoutSaved|DeadlockReplays|RepeatsWhatItHasFound|RepeatsHowFast|LibraryLockTests').split('|'))
 OUT=os.environ.get('OUT',os.path.dirname(os.path.abspath(__file__))+'/out/chaos'); os.makedirs(OUT,exist_ok=True); start=time.time(); end=start+60*MIN
 dll=f'{R}/tests/Fray.Tests/bin/Release/net{V}.0/Fray.Tests.dll'; env={**os.environ,'CHAOS':N,'TZ':'Asia/Kathmandu'}

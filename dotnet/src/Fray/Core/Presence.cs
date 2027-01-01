@@ -288,7 +288,9 @@ internal sealed class Presence
     public void BeginTurn(int? visitsUntilAbsence)
     {
         _visitsUntilAbsence = visitsUntilAbsence ?? int.MaxValue;
-        _visitsOfTurn = 0;
+        // If it is back, its code has already got to Fray. So it makes no difference if it came back somewhere else before,
+        // in a static constructor that the original execution did not run.
+        _visitsOfTurn = IsBack && Thread.StaticConstructorDepth == 0 ? 1 : 0;
         Volatile.Write(ref _state, StateInTurn);
     }
 

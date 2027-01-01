@@ -972,6 +972,82 @@ public static class LibraryLockTargets
     public static void AStaticConstructorComesFirst<T>(Action call) =>
         SomebodyTriesTheLocksDuringACall(() => Expect(!Preparation<T>.IsLocked, "Nobody has locked it."), call);
 
+    // The same with steps.
+    private static class Preparations<T>
+    {
+        private static int _count;
+
+        static Preparations()
+        {
+            for (var i = 0; i < 3; i++)
+            {
+                Interlocked.Increment(ref _count);
+                AsksFray();
+            }
+        }
+
+        /// <summary>This is no step, in contrast to a look at a field.</summary>
+        public static void Need()
+        {
+        }
+    }
+
+    /// <summary>
+    /// Always fails. One of the threads may have to wait for the lock of a library, and for another one right afterwards. Before
+    /// or between them, it needs something that has a static constructor.
+    /// </summary>
+    /// <typeparam name="T">If it is another one, the constructor runs again.</typeparam>
+    /// <param name="comesFirst">Whether this is before both locks.</param>
+    /// <param name="report">Gets the numbers of a thread. Everybody draws them from the same ones, but this is no step.</param>
+    public static void AStaticConstructorRunsNextToALock<T>(bool comesFirst, Action<string> report)
+    {
+        void DrawNumbers()
+        {
+            var log = report;
+            for (var i = 0; i < 3; i++)
+            {
+                log($"second: {Random.Shared.Next()}");
+                Thread.Yield();
+            }
+        }
+
+        object Create()
+        {
+            DrawNumbers();
+            return new object();
+        }
+
+        var inner = new Singleton<object>(Create);
+        var outer = new Singleton<object>(() =>
+        {
+            _ = inner.Value;
+            return Create();
+        });
+        Run(() =>
+        {
+            // Nobody else can go on between this and the last number, unless the thread has to wait for a lock.
+            var (first, second, isFirst, log) = (inner, outer, comesFirst, report);
+            if (isFirst)
+            {
+                Preparations<T>.Need();
+            }
+            var number = Random.Shared.Next();
+            _ = first.Value;
+            if (!isFirst)
+            {
+                Preparations<T>.Need();
+            }
+            var nextNumber = Random.Shared.Next();
+            _ = second.Value;
+            log($"first: {number}, {nextNumber}, {Random.Shared.Next()}");
+        }, () =>
+        {
+            _ = outer.Value;
+            DrawNumbers();
+        });
+        Expect(false, "This always happens.");
+    }
+
     // Is initialized under the lock, but only once per process.
     private static class Step
     {

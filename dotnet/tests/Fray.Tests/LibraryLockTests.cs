@@ -633,6 +633,73 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
         }
     }
 
+    /// <summary>It can also be that only the replay runs one. Nobody may go on any earlier or later because of that.</summary>
+    [Theory]
+    [InlineData(SchedulerKind.Random)]
+    [InlineData(SchedulerKind.Pct)]
+    [InlineData(SchedulerKind.Pos)]
+    [InlineData(SchedulerKind.Surw)]
+    public void AReplayDoesNotDependOnStaticConstructorsNextToALock(SchedulerKind scheduler)
+    {
+        var target = _fixture.Assembly.GetType("Fray.TargetCode.LibraryLockTargets")!
+            .GetMethod("AStaticConstructorRunsNextToALock")!;
+        // The constructor has not run yet for any of them.
+        var types = new Queue<Type>(typeof(object).Assembly.GetExportedTypes()
+            .Where(type => type is { IsClass: true, IsAbstract: false, IsGenericType: false })
+            .Select(type => type.MakeArrayType((int)scheduler + 1)));
+        var known = types.Dequeue();
+        var log = new List<string>();
+        var reports = Directory.CreateTempSubdirectory("fray-");
+
+        FrayResult Run(Type type, bool comesFirst, FrayConfiguration configuration)
+        {
+            log.Clear();
+            var targetFor = target.MakeGenericMethod(type).CreateDelegate<Action<bool, Action<string>>>();
+            return FrayTestRunner.Run(() => targetFor(comesFirst, message =>
+            {
+                lock (log)
+                {
+                    log.Add(message);
+                }
+            }), configuration);
+        }
+
+        void RunsAndReplays(Type type, Type typeOfReplay, bool comesFirst, int seed)
+        {
+            var original = Run(type, comesFirst,
+                new FrayConfiguration { Iterations = 1, Seed = seed, Scheduler = scheduler, ReportDirectory = reports.FullName });
+            Assert.Equal("This always happens.", original.BugFound?.Message);
+            var originalLog = log.ToList();
+
+            var replay = Run(typeOfReplay, comesFirst, FrayConfiguration.Replay(original.ReportPath!));
+
+            var which = $"seed {seed}, {type.Name} and {typeOfReplay.Name}, {(comesFirst ? "before" : "between")} the locks";
+            Assert.True(replay.ReplayDivergence == null, $"{which}: {replay.ReplayDivergence}");
+            Assert.Equal("This always happens.", replay.BugFound?.Message);
+            // Fray does not know the log, so the order in there can differ.
+            Assert.True(originalLog.Order().SequenceEqual(log.Order()),
+                $"{which}: {string.Join("; ", originalLog)} and {string.Join("; ", log)}");
+        }
+
+        try
+        {
+            foreach (var comesFirst in new[] { true, false })
+            {
+                Run(known, comesFirst, new FrayConfiguration { Iterations = 1, Seed = 1 });
+                for (var seed = 0; seed < 20; seed++)
+                {
+                    RunsAndReplays(known, types.Dequeue(), comesFirst, seed);
+                    RunsAndReplays(types.Dequeue(), known, comesFirst, seed);
+                    RunsAndReplays(types.Dequeue(), types.Dequeue(), comesFirst, seed);
+                }
+            }
+        }
+        finally
+        {
+            reports.Delete(recursive: true);
+        }
+    }
+
     [Fact]
     public void AReplayAlsoRepeatsWhatIsNoStep()
     {

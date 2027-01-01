@@ -238,8 +238,12 @@ public sealed class ThreadContext
     /// </summary>
     internal List<object> LocksOfNet { get; } = new();
 
-    /// <summary>Whether other threads may only run if this one waits.</summary>
-    internal bool MustNotBeInterrupted => StaticConstructorDepth > 0 || MayHoldUnknownLock == true || LocksOfNet.Count > 0;
+    /// <summary>
+    /// Whether other threads may only run if this one waits. If it comes back in the middle of a static constructor after
+    /// others have gone on without it, they do not have to stop: a replay may come back at the same step, but without one.
+    /// </summary>
+    internal bool MustNotBeInterrupted =>
+        (StaticConstructorDepth > 0 && !Presence.IsBack) || MayHoldUnknownLock == true || LocksOfNet.Count > 0;
 
     /// <summary>
     /// Set once Fray unwinds this thread. Whatever its code throws afterwards is
