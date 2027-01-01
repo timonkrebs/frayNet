@@ -58,6 +58,12 @@ public sealed class RewriteResult
 /// </summary>
 public static class AssemblyRewriter
 {
+    /// <summary>
+    /// Packages that call the test on threads of their own, and that hide from these whom they work for. If nobody rewrites
+    /// them, Fray cannot even notice at run time that it does not control this code.
+    /// </summary>
+    private static readonly IReadOnlySet<string> PackagesThatHide = new HashSet<string> { "Microsoft.AspNetCore.TestHost" };
+
     /// <exception cref="RewriteException">The assembly cannot be rewritten.</exception>
     public static RewriteResult Rewrite(RewriterOptions options)
     {
@@ -103,15 +109,18 @@ public static class AssemblyRewriter
     /// <summary>
     /// The assemblies used by the one at <paramref name="path"/> that were built
     /// from source as well but have not been rewritten. Fray does not see their
-    /// threads, locks and fields.
+    /// threads, locks and fields. The same goes for <see cref="PackagesThatHide"/>.
     /// </summary>
     public static IReadOnlyList<string> FindForgottenReferences(string path)
     {
         using var assembly = AssemblyFile.Read(path);
         var directory = Path.GetDirectoryName(Path.GetFullPath(path))!;
+        var ownAssemblies = OwnAssemblies.In(directory);
         return assembly.MainModule.AssemblyReferences
-            .Select(reference => Path.Combine(directory, reference.Name + ".dll"))
-            .Where(OwnAssemblies.In(directory).Contains)
+            .Select(reference => (reference.Name, File: Path.Combine(directory, reference.Name + ".dll")))
+            .Where(reference => ownAssemblies.Contains(reference.File) ||
+                (PackagesThatHide.Contains(reference.Name) && File.Exists(reference.File)))
+            .Select(reference => reference.File)
             .Where(file =>
             {
                 using var reference = AssemblyFile.Read(file);

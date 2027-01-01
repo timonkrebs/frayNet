@@ -58,6 +58,13 @@ come to an end is cut off, see [Endless loops](#endless-loops). The result
 carries the failing schedule; `FrayConfiguration.Replay(path)` re-runs
 it deterministically for debugging.
 
+The scheduler decides which thread goes on. The default one, `Random`, picks any of them
+at every step, so they all get on at about the same speed. That is good for short tests.
+But if a thread starts a hundred steps after another one, it hardly ever catches up
+with it, and Fray misses the bugs that need this. `Pos` and `Pct` keep threads waiting for
+longer. So long tests should use one of them, and more than the default of 100 iterations:
+`[FrayFact(Iterations = 1000, Scheduler = SchedulerKind.Pos)]`.
+
 ## Layout
 
 ```
@@ -166,7 +173,7 @@ They appear as warnings of the build:
 | ------- | ------- |
 | `FRAY001` | Blocks for real or runs code on other threads, such as `AsParallel`, `BackgroundWorker` or `Dispatcher.Invoke`. Tests that use it can take long, fail for no reason or miss bugs. |
 | `FRAY002` | Works, but Fray does not switch threads there, such as `IAsyncResult.IsCompleted`. Bugs around it can be missed, and a loop that waits for a change can take long. |
-| `FRAY003` | One of your assemblies is used but has not been rewritten. This only happens if you name single assemblies instead of a directory. |
+| `FRAY003` | One of your assemblies is used but has not been rewritten. This only happens if you name single assemblies instead of a directory. Or the tests use the `TestServer` of ASP.NET Core without [rewriting](#tasks-of-libraries) it. |
 
 To turn one off, add it to `NoWarn` in the test project. To let it fail the build,
 add it to `MSBuildWarningsAsErrors`.
@@ -177,7 +184,8 @@ methods that are compiled with it, and reports them as `AsyncHelpers`.
 At run time, a test fails if any of its code runs on a thread that Fray does not
 control, and names your assemblies that were not rewritten. Set
 `AllowUncontrolledThreads` if such threads do not matter for the test, for
-example the one of a logger.
+example the one of a logger. Fray cannot notice such a thread if a library hides the
+`ExecutionContext` of the test from it, like `ThreadPool.UnsafeQueueUserWorkItem` does.
 
 Fray does not notice signals from such threads, for example when a callback of a
 library sets an event or cancels a `CancellationTokenSource`. A test that waits for one
@@ -252,9 +260,14 @@ Some things to keep in mind:
 - A replay is only exact if files and the network do the same again, no matter how
   fast. Every iteration should use files of its own, or leave them like it has found them.
 - Code of your own that a library calls on one of its own threads is not controlled, and
-  makes the test fail as described above. Examples are the request handlers behind the
-  `TestServer` of ASP.NET Core, or what a library like Polly repeats after a delay.
-  Rewriting the library as well can help: for Polly, add `Polly.Core.dll` to the command above.
+  makes the test fail as described above. An example is what a library like Polly repeats
+  after a delay. Rewriting the library as well can help: for Polly, add `Polly.Core.dll` to
+  the command above.
+- The `TestServer` of ASP.NET Core calls the handlers of requests like that as well, but
+  Fray cannot notice it. It then finds bugs in them only by chance, and cannot replay them.
+  So add `Microsoft.AspNetCore.TestHost.dll` to the command above. These tests are long, so
+  they also need `SchedulerKind.Pos` and more iterations. A `WebApplicationFactory` starts
+  your program on one more thread, so tests that use it fail as described above.
 - An `IValueTaskSource`, an awaiter or an async method of an assembly of *yours* that was
   not rewritten fails with a `NotSupportedException`: Fray would miss the bugs in there.
 
