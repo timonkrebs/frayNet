@@ -58,6 +58,13 @@ come to an end is cut off, see [Endless loops](#endless-loops). The result
 carries the failing schedule; `FrayConfiguration.Replay(path)` re-runs
 it deterministically for debugging.
 
+The scheduler decides which thread goes on. The default one, `Random`, picks any of them
+at every step, so they all get on at about the same speed. That is good for short tests.
+But if a thread starts a hundred steps after another one, it hardly ever catches up
+with it, and Fray misses the bugs that need this. `Pos` and `Pct` keep threads waiting for
+longer. So long tests should use one of them, and more than the default of 100 iterations:
+`[FrayFact(Iterations = 1000, Scheduler = SchedulerKind.Pos)]`.
+
 ## Layout
 
 ```
@@ -257,9 +264,10 @@ Some things to keep in mind:
   after a delay. Rewriting the library as well can help: for Polly, add `Polly.Core.dll` to
   the command above.
 - The `TestServer` of ASP.NET Core calls the handlers of requests like that as well, but
-  Fray cannot notice it, misses bugs in them, and cannot replay those that it finds. So
-  add `Microsoft.AspNetCore.TestHost.dll` to the command above. A `WebApplicationFactory`
-  starts your program on one more thread, so tests that use it fail as described above.
+  Fray cannot notice it. It then finds bugs in them only by chance, and cannot replay them.
+  So add `Microsoft.AspNetCore.TestHost.dll` to the command above. These tests are long, so
+  they also need `SchedulerKind.Pos` and more iterations. A `WebApplicationFactory` starts
+  your program on one more thread, so tests that use it fail as described above.
 - An `IValueTaskSource`, an awaiter or an async method of an assembly of *yours* that was
   not rewritten fails with a `NotSupportedException`: Fray would miss the bugs in there.
 
