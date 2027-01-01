@@ -166,7 +166,7 @@ They appear as warnings of the build:
 | ------- | ------- |
 | `FRAY001` | Blocks for real or runs code on other threads, such as `AsParallel`, `BackgroundWorker` or `Dispatcher.Invoke`. Tests that use it can take long, fail for no reason or miss bugs. |
 | `FRAY002` | Works, but Fray does not switch threads there, such as `IAsyncResult.IsCompleted`. Bugs around it can be missed, and a loop that waits for a change can take long. |
-| `FRAY003` | One of your assemblies is used but has not been rewritten. This only happens if you name single assemblies instead of a directory. |
+| `FRAY003` | One of your assemblies is used but has not been rewritten. This only happens if you name single assemblies instead of a directory. Or the tests use the `TestServer` of ASP.NET Core without [rewriting](#tasks-of-libraries) it. |
 
 To turn one off, add it to `NoWarn` in the test project. To let it fail the build,
 add it to `MSBuildWarningsAsErrors`.
@@ -177,7 +177,8 @@ methods that are compiled with it, and reports them as `AsyncHelpers`.
 At run time, a test fails if any of its code runs on a thread that Fray does not
 control, and names your assemblies that were not rewritten. Set
 `AllowUncontrolledThreads` if such threads do not matter for the test, for
-example the one of a logger.
+example the one of a logger. Fray cannot notice such a thread if a library hides the
+`ExecutionContext` of the test from it, like `ThreadPool.UnsafeQueueUserWorkItem` does.
 
 Fray does not notice signals from such threads, for example when a callback of a
 library sets an event or cancels a `CancellationTokenSource`. A test that waits for one
@@ -238,7 +239,8 @@ as well.
   with a deadlock whose report names the task.
 - If a library passes a token on to your code that it cancels after some time, as an
   `HttpClient` does because of its `Timeout`, that happens in Fray's time. Timeouts that you
-  cannot see take real time.
+  cannot see take real time. While a library with such a timeout waits for your code,
+  every timeout of the test elapses first, no matter how long it is.
 
 Some things to keep in mind:
 
@@ -251,9 +253,13 @@ Some things to keep in mind:
 - A replay is only exact if files and the network do the same again, no matter how
   fast. Every iteration should use files of its own, or leave them like it has found them.
 - Code of your own that a library calls on one of its own threads is not controlled, and
-  makes the test fail as described above. Examples are the request handlers behind the
-  `TestServer` of ASP.NET Core, or what a library like Polly repeats after a delay.
-  Rewriting the library as well can help: for Polly, add `Polly.Core.dll` to the command above.
+  makes the test fail as described above. An example is what a library like Polly repeats
+  after a delay. Rewriting the library as well can help: for Polly, add `Polly.Core.dll` to
+  the command above.
+- The `TestServer` of ASP.NET Core calls the handlers of requests like that as well, but
+  Fray cannot notice it, misses bugs in them, and cannot replay those that it finds. So
+  add `Microsoft.AspNetCore.TestHost.dll` to the command above. A `WebApplicationFactory`
+  starts your program on one more thread, so tests that use it fail as described above.
 - An `IValueTaskSource`, an awaiter or an async method of an assembly of *yours* that was
   not rewritten fails with a `NotSupportedException`: Fray would miss the bugs in there.
 

@@ -153,7 +153,7 @@ public static class RewriterCommand
             foreach (var reference in AssemblyRewriter.FindForgottenReferences(input))
             {
                 output.WriteLine($"{input}: warning FRAY003: {Path.GetFileName(reference)} is used here but has not " +
-                    "been rewritten. Fray does not see its threads, locks and fields.");
+                    "been rewritten. Fray does not see its threads, locks and fields. Add it to the command.");
             }
         }
         return exitCode;

@@ -471,6 +471,22 @@ public sealed class RewriterFileTests : IDisposable
         Assert.DoesNotContain("FRAY003", RunCommand("--in-place", library, dependency).Output);
     }
 
+    /// <summary>It is a package, but nothing would tell at run time that Fray does not control what it calls.</summary>
+    [Fact]
+    public void CommandWarnsAboutTheTestServerOfAspNet()
+    {
+        var (library, server) = CreateLibraryWithDependency("Microsoft.AspNetCore.TestHost");
+        Assert.Contains("FRAY003: Microsoft.AspNetCore.TestHost.dll is used here but has not been rewritten.",
+            RunCommand("--in-place", library).Output);
+
+        Assert.DoesNotContain("FRAY003", RunCommand("--in-place", library, server).Output);
+
+        File.Delete(server);
+        var (exitCode, output, _) = RunCommand("--in-place", library);
+        Assert.Equal(0, exitCode);
+        Assert.DoesNotContain("FRAY003", output);
+    }
+
     [Fact]
     public void CommandRewritesTheOwnAssembliesOfADirectory()
     {

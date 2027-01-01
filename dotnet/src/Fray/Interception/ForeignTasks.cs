@@ -30,9 +30,6 @@ internal sealed class ForeignTasks
     /// <summary>After that, a task will probably never complete.</summary>
     public const int LongWaitMs = 5000;
 
-    /// <summary>How long to wait before a deadlock is reported, if only the test itself seems to hold up the tasks.</summary>
-    private const int LastWaitMs = 500;
-
     /// <summary>An upper limit for the steps until Fray looks at a task for the first time.</summary>
     private const int MaxStepsToFirstLook = 1000;
 
@@ -56,14 +53,16 @@ internal sealed class ForeignTasks
     private readonly List<(Thread Thread, HashSet<object> Tasks)> _heldUp = new();
 
     private readonly Elsewhere _elsewhere;
+    private readonly Lookout _lookout;
     private readonly Patience _patience;
     private double _patienceLeftMs;
 
-    public ForeignTasks(RunContext runContext, Patience patience, Elsewhere elsewhere)
+    public ForeignTasks(RunContext runContext, Patience patience, Lookout lookout, Elsewhere elsewhere)
     {
         _runContext = runContext;
         _patience = patience;
         _patienceLeftMs = patience.Milliseconds;
+        _lookout = lookout;
         _elsewhere = elsewhere;
     }
 
@@ -334,7 +333,7 @@ internal sealed class ForeignTasks
         else if (milliseconds == null)
         {
             // A library can have a timeout for whatever the test does not do.
-            Wait(AnyHasCompleted, LastWaitMs);
+            Wait(AnyHasCompleted, LongWaitMs);
         }
         else if (independent.Count > 0)
         {
@@ -403,16 +402,18 @@ internal sealed class ForeignTasks
 
     /// <summary>
     /// Returns whether the condition is met in time. If anybody comes back who has waited without Fray, there is no reason to
-    /// wait any longer.
+    /// wait any longer. And the execution must not run out of time before it can tell what it has waited for.
     /// </summary>
     private bool Wait(Func<bool> condition, long milliseconds) =>
-        _elsewhere.Wait(() => condition() || _runContext.Absences.AnyIsBack, milliseconds) && condition();
+        _elsewhere.Wait(() => condition() || _runContext.Absences.AnyIsBack, Math.Min(milliseconds, _lookout.RemainingMs)) &&
+        condition();
 
-    /// <summary>For reports: what the test waits for although it does not hold it up itself.</summary>
-    public List<string> FindOverdue()
+    /// <summary>For reports: what the test waits for.</summary>
+    /// <param name="waitsForTest">Whether the test holds it up itself.</param>
+    public List<string> FindOverdue(bool waitsForTest)
     {
         var dependent = FindDependentOnTest();
-        return _pending.Where(foreign => foreign.IsWanted && !dependent.Contains(foreign.Original))
+        return _pending.Where(foreign => foreign.IsWanted && dependent.Contains(foreign.Original) == waitsForTest)
             .Select(foreign => TaskDependencies.NameOf(foreign.Source ?? foreign.Original)).Distinct().ToList();
     }
 
