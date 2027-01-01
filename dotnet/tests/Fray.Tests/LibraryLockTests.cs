@@ -231,10 +231,12 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
     }
 
     /// <summary>Does not wait in between.</summary>
-    private static void Work(int milliseconds)
+    private static void Work(int milliseconds) => WorkUntil(() => false, milliseconds);
+
+    private static void WorkUntil(Func<bool> condition, int timeoutMs)
     {
         var start = Stopwatch.GetTimestamp();
-        while (Stopwatch.GetElapsedTime(start).TotalMilliseconds < milliseconds)
+        while (Stopwatch.GetElapsedTime(start).TotalMilliseconds < timeoutMs && !condition())
         {
             Thread.SpinWait(100);
         }
@@ -244,17 +246,23 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
     [Fact]
     public void AThreadHasTheStateOfItsLibrary()
     {
-        var stateDuringACall = Target<Func<Action, ThreadState>>("StateDuringACall");
-        IEnumerable<ThreadState> StatesDuring(Action call)
+        var stateDuringACall = Target<Func<Action, Action, ThreadState>>("StateDuringACall");
+        // The call is not over before somebody has looked.
+        IEnumerable<ThreadState> StatesDuring(Action<SemaphoreSlim> call)
         {
             var states = new List<ThreadState>();
-            var result = Explore(() => states.Add(stateDuringACall(call)), iterations: 10, timeoutMs: 2_000);
+            var result = Explore(() =>
+            {
+                using var hasLooked = new SemaphoreSlim(0);
+                states.Add(stateDuringACall(() => call(hasLooked), () => hasLooked.Release()));
+            }, iterations: 10, timeoutMs: 5_000);
             Assert.True(result.BugFound == null, result.ErrorReport);
             return states.Distinct().Order();
         }
 
-        Assert.Equal(new[] { ThreadState.Running }, StatesDuring(() => Work(400)));
-        Assert.Equal(new[] { ThreadState.Running, ThreadState.WaitSleepJoin }, StatesDuring(() => Thread.Sleep(400)));
+        Assert.Equal(new[] { ThreadState.Running },
+            StatesDuring(hasLooked => WorkUntil(() => hasLooked.CurrentCount > 0, timeoutMs: 10_000)));
+        Assert.Equal(new[] { ThreadState.Running, ThreadState.WaitSleepJoin }, StatesDuring(hasLooked => hasLooked.Wait()));
     }
 
     /// <summary>Whoever waits without a lock could also just wait for something that takes a moment, such as a file.</summary>
@@ -943,7 +951,7 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
         var former = LetManyThreadsEnd();
         var target = Target<Action<Action>>("ASlowCallUnderALock");
         FrayResult result;
-        var hasAnybodyElseWaited = false;
+        long waits;
         var attempts = 0;
         do
         {
@@ -951,16 +959,8 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
             var hasAnybodyWaited = false;
             result = FrayTestRunner.Run(() => target(() =>
             {
-                var beforeCall = Monitor.LockContentionCount;
-                hasAnybodyWaited = beforeCall > before;
-                try
-                {
-                    Thread.Sleep(3_000);
-                }
-                finally
-                {
-                    hasAnybodyElseWaited = Monitor.LockContentionCount > beforeCall;
-                }
+                hasAnybodyWaited = Monitor.LockContentionCount > before;
+                Thread.Sleep(3_000);
             }), new FrayConfiguration
             {
                 Iterations = 1,
@@ -968,9 +968,10 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
                 IterationTimeoutMs = 8_000,
             });
             Assert.True(hasAnybodyWaited);
+            waits = Monitor.LockContentionCount - before;
             attempts++;
         }
-        while (result.BugFound != null && hasAnybodyElseWaited && attempts < 5); // For example, another test.
+        while (result.BugFound != null && waits > 1 && attempts < 5); // Somebody else has waited as well, such as another test.
         GC.KeepAlive(former);
         Assert.True(result.BugFound == null, result.ErrorReport);
     }

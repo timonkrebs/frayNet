@@ -843,7 +843,8 @@ public static class LibraryLockTargets
     }
 
     /// <summary>What somebody else sees at any time.</summary>
-    public static ThreadState StateDuringACall(Action call)
+    /// <param name="onLooked">Is called as soon as somebody has looked.</param>
+    public static ThreadState StateDuringACall(Action call, Action onLooked)
     {
         using var isReady = new ManualResetEventSlim();
         var thread = new Thread(() =>
@@ -854,6 +855,7 @@ public static class LibraryLockTargets
         thread.Start();
         isReady.Wait();
         var state = thread.ThreadState;
+        onLooked();
         thread.Join();
         return state;
     }

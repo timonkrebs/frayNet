@@ -71,9 +71,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, windows-11-arm, macos-latest]
+        # With "os", the second one would change the first one instead of being one of its own.
         include:
+          - {os: windows-latest}
           - {os: windows-latest, architecture: x86}
+          - {os: windows-11-arm}
+          - {os: macos-latest}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v6
@@ -103,9 +106,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, windows-11-arm, macos-latest, ubuntu-24.04-arm]
         include:
+          - {os: windows-latest}
           - {os: windows-latest, architecture: x86}
+          - {os: windows-11-arm}
+          - {os: macos-latest}
+          - {os: ubuntu-24.04-arm}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v6
