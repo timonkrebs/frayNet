@@ -387,7 +387,7 @@ public sealed class RunContext
     /// <summary>
     /// The main thread is about to do something that has to be done after the test itself, such as to dispose what it has
     /// used, even if the test has failed. As in .NET, the others are still there. Only if something else has gone wrong,
-    /// they have to end before, because they would stand in the way.
+    /// they have to end before, because they would stand in the way. This may take as many steps as the test itself.
     /// </summary>
     internal void BeginCleanUp()
     {
@@ -401,10 +401,7 @@ public sealed class RunContext
             context.Unwinding = null;
         }
         _isCleaningUp = true;
-        if (BugFound != null || StepLimitReached)
-        {
-            _maxSteps = MaxStepsFromHere;
-        }
+        _maxSteps = MaxStepsFromHere;
     }
 
     private long MaxStepsFromHere => Config.MaxScheduledSteps >= 1 ? (long)Step + Config.MaxScheduledSteps : long.MaxValue;

@@ -1,3 +1,5 @@
+using Fray.Core.Scheduling;
+using Fray.TargetLibrary;
 using Fray.Xunit;
 using Xunit;
 
@@ -81,6 +83,20 @@ public class CleanUpTests : IAsyncLifetime, IDisposable
             }));
     }
 
+    /// <summary>In .NET, nobody would ever get the lock again.</summary>
+    [FrayFact]
+    public void AnotherThreadKeepsTheLock()
+    {
+        var thread = new Thread(() =>
+        {
+            Monitor.Enter(_gate);
+            new ManualResetEventSlim().Wait();
+            Monitor.Exit(_gate);
+        });
+        thread.Start();
+        thread.Join();
+    }
+
     [FrayFact(MaxScheduledSteps = 500)]
     public void Loops()
     {
@@ -107,6 +123,10 @@ public class CleanUpTests : IAsyncLifetime, IDisposable
         thread.Join();
     }
 
+    /// <summary>Nobody can say whether it would end at some point.</summary>
+    [FrayFact(MaxScheduledSteps = 500, Scheduler = SchedulerKind.Pct, Iterations = 1)]
+    public void AnotherThreadLoopsWithPct() => AnotherThreadLoops();
+
     private int _count;
 
     public async Task DisposeAsync()
@@ -127,6 +147,81 @@ public class CleanUpTests : IAsyncLifetime, IDisposable
         _worker.Join();
         Journal.Add("Dispose");
     }
+}
+
+/// <summary>A test can be cut off anywhere, even in the last thing that it does.</summary>
+public class CutOffTests : IDisposable
+{
+    public const int StepLimit = 20;
+
+    public static IEnumerable<object[]> Steps => Enumerable.Range(0, StepLimit).Select(steps => new object[] { steps });
+
+    [FrayTheory(Iterations = 1, MaxScheduledSteps = StepLimit, Scheduler = SchedulerKind.Fifo), MemberData(nameof(Steps))]
+    public void ALibraryCompletesATask(int steps)
+    {
+        var promise = new Promise();
+        _ = WaitForAsync(promise);
+        for (var i = 0; i < steps; i++)
+        {
+            Thread.Yield();
+        }
+        promise.Keep();
+    }
+
+    private static async Task WaitForAsync(Promise promise)
+    {
+        await promise.Task;
+        Thread.Yield();
+    }
+
+    public void Dispose()
+    {
+        Thread.Yield();
+        Journal.Add("Dispose");
+    }
+}
+
+/// <summary>Nobody has told the thread to stop.</summary>
+public class CleanUpWaitsForAThreadTests : IDisposable
+{
+    private readonly Thread _worker = new(() => new ManualResetEventSlim().Wait());
+
+    [FrayFact]
+    public void StartsAThread() => _worker.Start();
+
+    public void Dispose()
+    {
+        _worker.Join();
+        Journal.Add("Dispose");
+    }
+}
+
+/// <summary>There is no instance then that somebody could dispose of.</summary>
+public class ConstructorFailsTests : IAsyncLifetime, IDisposable
+{
+    private static int _instances;
+
+    public ConstructorFailsTests()
+    {
+        Journal.Add("constructor");
+        if (++_instances % 2 == 0)
+        {
+            throw new InvalidOperationException(CleanUpTests.Failure);
+        }
+    }
+
+    public Task InitializeAsync() => Task.CompletedTask;
+
+    [FrayFact(Iterations = 3)]
+    public void OnlyWorksOnce() => Journal.Add("test");
+
+    public Task DisposeAsync()
+    {
+        Journal.Add("DisposeAsync");
+        return Task.CompletedTask;
+    }
+
+    public void Dispose() => Journal.Add("Dispose");
 }
 
 /// <summary>In .NET, the clean-up would never end either.</summary>

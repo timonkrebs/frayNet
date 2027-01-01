@@ -88,6 +88,15 @@ public class FrayFactOutcomeTests
     }
 
     [Fact]
+    public async Task TimeoutLimitsTheTimeOfAnIteration()
+    {
+        var failure = await Fails(nameof(FrayFactTargets.WaitsForSomethingReal));
+        FrayFactTargets.Something.Set();
+
+        Assert.Contains($"did not finish within {FrayFactTargets.TimeLimit}ms", failure.Messages[0]);
+    }
+
+    [Fact]
     public async Task UncontrolledThreadFailsUnlessItIsAllowed()
     {
         var failure = await Fails(nameof(FrayFactTargets.PlainThread));
@@ -338,6 +347,14 @@ internal class FrayFactTargets
             SpinWaitForATimeout();
         }
     }
+
+    public const int TimeLimit = 300;
+
+    public static readonly ManualResetEventSlim Something = new();
+
+    // This assembly is not rewritten.
+    [FrayFact(Iterations = 1, Timeout = TimeLimit)]
+    public void WaitsForSomethingReal() => Something.Wait();
 
     [FrayFact(Iterations = 1)]
     public void PlainThread()

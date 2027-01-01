@@ -15,6 +15,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Fray.Xunit\Fray.Xunit.csproj" />
+    <ProjectReference Include="..\Fray.TargetLibrary\Fray.TargetLibrary.csproj" />
   </ItemGroup>
 
 </Project>

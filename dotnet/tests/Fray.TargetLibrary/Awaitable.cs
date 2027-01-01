@@ -24,3 +24,13 @@ public sealed class Awaitable : INotifyCompletion
     {
     }
 }
+
+/// <summary>Completes a task itself.</summary>
+public sealed class Promise
+{
+    private readonly TaskCompletionSource _source = new();
+
+    public Task Task => _source.Task;
+
+    public void Keep() => _source.SetResult();
+}

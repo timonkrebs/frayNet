@@ -50,8 +50,10 @@ public class XunitTests
     [InlineData(nameof(CleanUpTests.WaitsForever), "Deadlock", false)]
     [InlineData(nameof(CleanUpTests.WaitsForeverAsynchronously), "Deadlock", false)]
     [InlineData(nameof(CleanUpTests.OthersWaitForever), "Deadlock", false)]
+    [InlineData(nameof(CleanUpTests.AnotherThreadKeepsTheLock), "Deadlock", false)]
     [InlineData(nameof(CleanUpTests.Loops), "500 scheduling steps", false)]
     [InlineData(nameof(CleanUpTests.AnotherThreadLoops), "500 scheduling steps", false)]
+    [InlineData(nameof(CleanUpTests.AnotherThreadLoopsWithPct), "500 scheduling steps", false)]
     public void CleansUpAfterEveryFailure(string method, string message, bool othersGoOn)
     {
         for (var i = 0; i < 30; i++)
@@ -62,6 +64,35 @@ public class XunitTests
             var steps = new[] { "One second later: True", "DisposeAsync", "The worker has stopped.", "Dispose" };
             Assert.True(test.Steps.SequenceEqual(steps.Where(step => othersGoOn || !step.Contains("worker"))), $"{test}");
         }
+    }
+
+    [Fact]
+    public void CleansUpNoMatterWhereTheTestIsCutOff()
+    {
+        var tests = XunitRun.Of(typeof(CutOffTests)).Tests;
+
+        Assert.Equal(CutOffTests.StepLimit, tests.Count);
+        Assert.All(tests, test => Assert.True(test.Steps is ["Dispose"], $"{test}"));
+        Assert.Contains(tests, test => test.HasFailed);
+        Assert.Contains(tests, test => !test.HasFailed);
+    }
+
+    [Fact]
+    public void CleansUpToTheEndIfAThreadDoesNotStop()
+    {
+        var test = XunitRun.Of(typeof(CleanUpWaitsForAThreadTests)).Test;
+
+        Assert.True(test.HasFailed && test.Failures[0].Contains("Deadlock"), $"{test}");
+        Assert.Equal(["Dispose"], test.Steps);
+    }
+
+    [Fact]
+    public void DoesNotDisposeOfAnEarlierInstance()
+    {
+        var test = XunitRun.Of(typeof(ConstructorFailsTests)).Test;
+
+        Assert.True(test.HasFailed && test.Failures[0].Contains(CleanUpTests.Failure), $"{test}");
+        Assert.Equal(["constructor", "test", "DisposeAsync", "Dispose", "constructor"], test.Steps);
     }
 
     [Fact]
