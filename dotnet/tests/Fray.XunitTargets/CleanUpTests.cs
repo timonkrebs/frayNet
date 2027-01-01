@@ -140,8 +140,9 @@ public class CleanUpTests : IAsyncLifetime, IDisposable
 
     public void Dispose()
     {
-        lock (_gate)
+        if (!Monitor.TryEnter(_gate))
         {
+            Journal.Add("Somebody still has the lock.");
         }
         _stop.Release();
         _worker.Join();
@@ -161,6 +162,7 @@ public class CutOffTests : IDisposable
     {
         var promise = new Promise();
         _ = WaitForAsync(promise);
+        _ = promise.Task.ContinueWith(_ => Thread.Yield(), TaskContinuationOptions.ExecuteSynchronously);
         for (var i = 0; i < steps; i++)
         {
             Thread.Yield();
