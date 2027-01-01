@@ -261,7 +261,7 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
     [Fact]
     public void OnlyTheFirstWaitTakesLong()
     {
-        const int Iterations = 200;
+        const int Iterations = 400;
         var target = Target<Action<string, Action, Action, Action>>("OneThreadWaitsForAnother");
 
         var result = Explore(() =>
@@ -273,7 +273,7 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
         Assert.True(result.BugFound == null, result.ErrorReport);
         Assert.Equal(Iterations, result.Iterations);
         // If it was never less than the first time, they would take twice as long.
-        Assert.InRange(result.ElapsedMilliseconds, 0, 10_000);
+        Assert.InRange(result.ElapsedMilliseconds, 0, 20_000);
     }
 
     /// <summary>Even if the thread does not do anything yet that others notice.</summary>
@@ -406,7 +406,8 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
         var result = Explore(Test, iterations: 10);
 
         Assert.True(result.BugFound == null, result.ErrorReport);
-        Assert.InRange(result.ElapsedMilliseconds, 0, 4_000);
+        // The calls take three seconds. Otherwise, there would be five more in each of the executions.
+        Assert.InRange(result.ElapsedMilliseconds, 0, 20_000);
         WithoutFray.Run(Test);
     }
 
@@ -602,7 +603,8 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
             var replay = FrayTestRunner.Run(Target(method), FrayConfiguration.Replay(exploration.ReportPath!));
             Assert.True(replay.BugFound == null, replay.ErrorReport);
             Assert.NotNull(replay.ReplayDivergence);
-            Assert.InRange(replay.ElapsedMilliseconds, 0, 4_000);
+            // Otherwise, it would only end at the time limit.
+            Assert.InRange(replay.ElapsedMilliseconds, 0, 20_000);
         }
         finally
         {

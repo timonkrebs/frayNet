@@ -262,6 +262,10 @@ public static class BlockingCollectionTargets
                 {
                     result = $"added to {BlockingCollection<int>.AddToAny(collections, 2)}";
                 }
+                catch (Exception e) when (IsDisposed(e))
+                {
+                    result = nameof(ObjectDisposedException);
+                }
                 catch (Exception e) when (e is ArgumentException or InvalidOperationException)
                 {
                     result = e.GetType().Name;
@@ -270,6 +274,13 @@ public static class BlockingCollectionTargets
             somebodyElse);
         return result;
     }
+
+    /// <summary>
+    /// Once in some ten thousand times, .NET only notices that when it has already got null from the semaphore of the
+    /// collection instead of a handle to wait for.
+    /// </summary>
+    private static bool IsDisposed(Exception exception) =>
+        exception is ObjectDisposedException or ArgumentNullException { ParamName: "waitHandles[0]" or "waitHandles[1]" };
 
     public static string SomebodyCompletesTheCollection()
     {
@@ -333,13 +344,14 @@ public static class BlockingCollectionTargets
                 {
                     BlockingCollection<int>.AddToAny(new[] { items }, 1);
                 }
-                catch (ObjectDisposedException e)
+                catch (Exception e) when (IsDisposed(e))
                 {
                     // Without the type of the items. .NET can also name the handle of the semaphore that it is about
                     // to wait for.
-                    result = e.ObjectName == "Microsoft.Win32.SafeHandles.SafeWaitHandle"
+                    var name = (e as ObjectDisposedException)?.ObjectName;
+                    result = name is null or "Microsoft.Win32.SafeHandles.SafeWaitHandle"
                         ? typeof(SemaphoreSlim).FullName!
-                        : e.ObjectName.Split('`')[0];
+                        : name.Split('`')[0];
                 }
             },
             items.Dispose);
@@ -363,9 +375,9 @@ public static class BlockingCollectionTargets
                 {
                     result = "canceled";
                 }
-                catch (ObjectDisposedException e)
+                catch (Exception e) when (IsDisposed(e))
                 {
-                    result = e.GetType().Name;
+                    result = nameof(ObjectDisposedException);
                 }
             },
             somebodyElse);
