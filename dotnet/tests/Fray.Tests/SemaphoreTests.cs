@@ -29,6 +29,7 @@ public class SemaphoreTests : IClassFixture<RewrittenAssemblyFixture>
     [InlineData("WaitsEndOnceCanceled")]
     [InlineData("ACanceledTokenTakesNoPermit")]
     [InlineData("APermitIsNeverLost")]
+    [InlineData("AWaitThatHasGivenUpCannotBeCanceled")]
     [InlineData("RejectsWhatDotNetRejects")]
     [InlineData("TheLongestTimeSpanIsTooLong")]
     public void BehavesLikeInDotNet(string method)

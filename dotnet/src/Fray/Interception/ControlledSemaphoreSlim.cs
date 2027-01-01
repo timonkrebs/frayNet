@@ -189,10 +189,11 @@ public static class ControlledSemaphoreSlim
             ControlledCarrier.Start(runContext, () =>
             {
                 runContext.BeforeObjectOperation(semaphore, MemoryOpType.MemoryWrite);
-                // Until now, it could still get a permit.
+                // Until now, it could still get a permit, and the reason could still change.
                 var isInVain = model.AsyncWaits.Remove(wait);
+                var isCanceled = isInVain && cancellationToken.IsCancellationRequested;
                 ControlledTask.BeforeCompletion(task);
-                if (isInVain && cancellationToken.IsCancellationRequested)
+                if (isCanceled)
                 {
                     builder.SetException(new OperationCanceledException(cancellationToken));
                 }

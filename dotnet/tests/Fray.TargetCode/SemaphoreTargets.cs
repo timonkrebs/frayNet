@@ -286,6 +286,19 @@ public static class SemaphoreTargets
         Run().Wait();
     }
 
+    public static void AWaitThatHasGivenUpCannotBeCanceled()
+    {
+        using var semaphore = new SemaphoreSlim(0);
+        using var source = new CancellationTokenSource();
+        var waiting = semaphore.WaitAsync(10, source.Token);
+        Thread.Sleep(10);
+        semaphore.Release();
+        var hasGivenUp = semaphore.CurrentCount == 1;
+        source.Cancel();
+        var failure = FailureOf(waiting).Result;
+        Expect(!hasGivenUp || (failure == null && !waiting.Result), $"It has ended with {failure?.GetType().Name ?? "a permit"}.");
+    }
+
     /// <summary>A bug: the wait may still get the permit, as a cancellation only takes effect a moment later.</summary>
     public static void AssumesThatACanceledWaitGetsNothing()
     {
