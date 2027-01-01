@@ -99,7 +99,8 @@ public sealed class ThreadContext
     private void OnProgress()
     {
         _wasReady = false;
-        WaitsForTurnSince = RunContext.Decisions;
+        // While the others are away, it does not get its turn for its own sake, so this does not count at all.
+        WaitsForTurnSince = StandsIn ? WaitsForTurnSince + 1 : RunContext.Decisions;
         if (StaticConstructorDepth == 0)
         {
             Turns.Add(RunContext.Step);
@@ -134,6 +135,9 @@ public sealed class ThreadContext
     /// what it needs, it still waits for the same turn.
     /// </summary>
     internal int WaitsForTurnSince { get; private set; }
+
+    /// <summary>Whether it has its turn only because nobody else can run while others are away (see <see cref="Absences"/>).</summary>
+    internal bool StandsIn { get; set; }
 
     /// <summary>
     /// Since which step the thread has not waited for anything but locks, and whatever else others have taken from it

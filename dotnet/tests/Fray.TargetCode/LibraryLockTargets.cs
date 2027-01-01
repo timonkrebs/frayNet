@@ -644,6 +644,31 @@ public static class LibraryLockTargets
     // Slow
     // -----------------------------------------------------------------
 
+    /// <summary>The loop waits for the other thread from time to time. This one only gets somewhat further then.</summary>
+    public static void WaitsAgainAndAgain(Action wait, Action release)
+    {
+        var isOver = false;
+        var worker = new Thread(() =>
+        {
+            for (var i = 0; i < 200; i++)
+            {
+                Thread.MemoryBarrier(); // Others can go first.
+                release();
+            }
+            Volatile.Write(ref isOver, true);
+            release();
+        });
+        worker.Start();
+        for (var i = 1; !Volatile.Read(ref isOver); i++)
+        {
+            if (i % 500 == 0)
+            {
+                wait();
+            }
+        }
+        worker.Join();
+    }
+
     /// <param name="call">Takes some time in reality, like a library that waits for the answer of a server.</param>
     /// <param name="how">What the test does until then.</param>
     public static void SomebodyWaitsForASlowCall(Action call, string how)

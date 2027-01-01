@@ -1593,6 +1593,7 @@ public sealed class RunContext
             observer.OnNewSchedule(_runningThreads, nextThread);
         }
         _currentThreadIndex = nextThread.Index;
+        nextThread.StandsIn = enabledOperations.Count == 1 && Absences.HasAny;
         nextThread.State = FrayThreadState.Running;
         _fairness.OnStep(nextThread);
         _clock.MoveTo(nextThread.WakesAt);

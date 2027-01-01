@@ -34,7 +34,7 @@ internal static class Chaos
     }
     private static readonly ConcurrentQueue<string> Lost = new();
     public static void Begin() => Lost.Clear();
-    public static string Report() => string.Concat(Lost.TakeLast(12).Select(text => $"\\n-- A delay was too long here:\\n{text}\\n-- (end)"));
+    public static string Report() => string.Concat(Lost.TakeLast(12).Select(text => $"-- A delay was too long here:\\n{text}\\n-- (end)\\n"));
     private static string _original = "";
     /// <summary>Called after every execution. If delays have mattered, it notes down how the replay differs from the original.</summary>
     public static void OnEnd(RunContext context, Delegate body, string? divergence, IReadOnlyList<ScheduleRecording>? expected, List<ScheduleRecording> actual)
@@ -104,7 +104,7 @@ if mode=='patch':
     edit('Interception/ControlledCancellation.cs',('            CancellationCallbacks.SignalWaitHandle(runContext, source);\n        }\n','            CancellationCallbacks.SignalWaitHandle(runContext, source);\n            Chaos.IsBeforeCompletion = true;\n        }\n'))
     edit('FrayTestRunner.cs',('            replayDivergence ??= verifier?.Divergence;\n','            replayDivergence ??= verifier?.Divergence;\n            Chaos.OnEnd(context, body, verifier?.Divergence, replayRecordings, recorder.RecordingsAtError ?? recorder.Recordings.ToList());\n'))
     for t in ('Collection','UnsafeObject'):
-        edit(f'tests/Fray.Tests/{t}Tests.cs',('Assert.Equal(first.ErrorReport, second.ErrorReport);','Assert.Equal(Regex.Replace(first.ErrorReport!, @"\\n-- A delay.*?\\n-- \\(end\\)", "", RegexOptions.Singleline), Regex.Replace(second.ErrorReport!, @"\\n-- A delay.*?\\n-- \\(end\\)", "", RegexOptions.Singleline));'))
+        edit(f'tests/Fray.Tests/{t}Tests.cs',('Assert.Equal(first.ErrorReport, second.ErrorReport);','Assert.Equal(Regex.Replace(first.ErrorReport!, @"-- A delay.*?\\n-- \\(end\\)\\n", "", RegexOptions.Singleline), Regex.Replace(second.ErrorReport!, @"-- A delay.*?\\n-- \\(end\\)\\n", "", RegexOptions.Singleline));'))
     edit('Core/Lookout.cs',('        WithWork = new(maxMs: LimitTo(5000), minMs: LimitTo(500));\n','        WithWork = Chaos.IsOn ? new(Chaos.LimitMs, Chaos.LimitMs) : new(maxMs: LimitTo(5000), minMs: LimitTo(500));\n'),
      ('        WithSpinning = new(maxMs: LimitTo(500), minMs: LimitTo(100));','        WithSpinning = Chaos.IsOn ? new(Chaos.LimitMs / 2, Chaos.LimitMs / 2) : new(maxMs: LimitTo(500), minMs: LimitTo(100));'),
      ('execution.IsRecorded ? WithWork.MaxMilliseconds : ','execution.IsRecorded ? 5000 : '),

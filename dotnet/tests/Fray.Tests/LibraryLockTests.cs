@@ -394,6 +394,25 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
         Assert.True(result.BugFound == null, result.ErrorReport);
     }
 
+    /// <summary>
+    /// The scheduler prefers the thread that waits in the library. Others also get their turn while it is away, but that is
+    /// not enough.
+    /// </summary>
+    [Fact]
+    public void EverybodyGetsOnNextToALibrary()
+    {
+        var target = Target<Action<Action, Action>>("WaitsAgainAndAgain");
+        using var signal = new SemaphoreSlim(0);
+        var waits = 0;
+        var result = Explore(() => target(() =>
+        {
+            waits++;
+            signal.Wait();
+        }, () => signal.Release()), SchedulerKind.Fifo, iterations: 1);
+        Assert.True(result.BugFound == null, result.ErrorReport);
+        Assert.InRange(waits, 1, 80);
+    }
+
     /// <summary>The loop only takes more steps than it gets.</summary>
     [Fact]
     public void ALoopThatWaitsForALibraryIsNoLivelock()
