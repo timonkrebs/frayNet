@@ -106,15 +106,44 @@ public class TheoryTests
     }
 }
 
+/// <summary>xUnit disposes of the data after a theory.</summary>
 public class DisposableRowTests
 {
-    [FrayTheory(Iterations = 3), MemberData(nameof(Rows))]
-    public void EveryRowIsDisposedOf(Resource resource) => Journal.Add($"{resource} {(resource.IsDisposed ? "disposed" : "usable")}");
+    [FrayTheory(Iterations = 2), MemberData(nameof(NewRows))]
+    public void HasItsOwnObject(Resource resource) => Use(resource);
 
-    public static IEnumerable<object[]> Rows() => [[new Resource(1)], [new Resource(2)]];
+    public static IEnumerable<object[]> NewRows() => [[new Resource(1)], [new Resource(2)]];
 
-    public sealed class Resource(int number) : IDisposable
+    [FrayTheory(Iterations = 2), MemberData(nameof(SharedRows))]
+    public void SharesAnObject(Resource resource, int number) => Use(resource, number);
+
+    public static IEnumerable<object[]> SharedRows { get; } = CreateSharedRows();
+
+    private static IEnumerable<object[]> CreateSharedRows()
     {
+        var shared = new Resource(0);
+        return [[shared, 1], [shared, 2]];
+    }
+
+    [FrayTheory(Iterations = 2), InlineData(3)]
+    [MemberData(nameof(SerializableRows))]
+    public void HasItsOwnCopy(SerializableResource resource) => Use(resource);
+
+    public static IEnumerable<object[]> SerializableRows() => [[new SerializableResource { Number = 4 }]];
+
+    private static void Use(Resource resource, int? number = null)
+    {
+        if (resource.IsDisposed)
+        {
+            throw new ObjectDisposedException($"{resource}");
+        }
+        Journal.Add($"test {number} with {resource}");
+    }
+
+    public class Resource(int number) : IDisposable
+    {
+        public int Number { get; set; } = number;
+
         public bool IsDisposed { get; private set; }
 
         public void Dispose()
@@ -123,6 +152,46 @@ public class DisposableRowTests
             Journal.Add($"{this} disposed");
         }
 
-        public override string ToString() => $"resource {number}";
+        public override string ToString() => $"resource {Number}";
     }
+
+    public sealed class SerializableResource() : Resource(0), IXunitSerializable
+    {
+        public void Deserialize(IXunitSerializationInfo info) => Number = info.GetValue<int>("Number");
+
+        public void Serialize(IXunitSerializationInfo info) => info.AddValue("Number", Number);
+
+        public static implicit operator SerializableResource(int number) => new() { Number = number };
+    }
+}
+
+public class UnstableRowTests
+{
+    private static int _count;
+
+    [FrayTheory(Iterations = 3), MemberData(nameof(FewerEachTime))]
+    public void RowsDisappear(Queue<int> queue) => Journal.Add($"{queue.Peek()}");
+
+    public static IEnumerable<object[]> FewerEachTime()
+    {
+        _count++;
+        return Enumerable.Range(_count, Math.Max(0, 4 - _count)).Select(number => new object[] { new Queue<int>([number]) });
+    }
+}
+
+public class ReportingTheoryTests
+{
+    /// <summary>Relative to the working directory of the test process.</summary>
+    public const string Reports = "fraytheory-reports";
+
+    [FrayTheory(Iterations = 1, ReportDirectory = Reports), InlineData(1), InlineData(2), InlineData(3)]
+    public void SavesItsFailure(int number) => throw new InvalidOperationException($"{number} is wrong.");
+
+    [FrayTheory(Replay = $"{Reports}/Fray.XunitTargets.{nameof(ReportingTheoryTests)}.{nameof(ReplaysOneRow)}-row2/recording_0")]
+    [InlineData(1), InlineData(2), InlineData(3)]
+    public void ReplaysOneRow(int number) => SavesItsFailure(number);
+
+    /// <summary>Somebody has renamed or moved the recording.</summary>
+    [FrayTheory(Replay = $"{Reports}/another name"), InlineData(1), InlineData(2)]
+    public void ReplaysEveryRow(int number) => SavesItsFailure(number);
 }

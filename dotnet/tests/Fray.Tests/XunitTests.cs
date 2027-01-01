@@ -12,7 +12,11 @@ public class XunitTests
     private const int Iterations = 3;
 
     public static IEnumerable<object[]> Methods =>
-        from type in new[] { typeof(LifecycleTests), typeof(AsyncDisposableTests), typeof(AsynchronousConstructionTests), typeof(TheoryTests) }
+        from type in new[]
+        {
+            typeof(LifecycleTests), typeof(AsyncDisposableTests), typeof(AsynchronousConstructionTests), typeof(ReturnTypeTests),
+            typeof(TheoryTests),
+        }
         from method in type.GetMethods()
         where method.IsDefined(typeof(FactAttribute), inherit: false)
         from preEnumerate in method.IsDefined(typeof(TheoryAttribute), inherit: false) ? new[] { true, false } : [true]
@@ -78,6 +82,111 @@ public class XunitTests
 
         Assert.True(test.HasFailed && test.Failures[0].Contains(message), $"{test}");
         Assert.Equal("Dispose", test.Steps[^1]);
+    }
+
+    [Theory]
+    [InlineData(nameof(ValueTaskTests.ReturnsAValueTask))]
+    [InlineData(nameof(ValueTaskTests.ReturnsAValueTaskWithAResult))]
+    [InlineData(nameof(ValueTaskTests.ReturnsTheValueTaskOfAnObject))]
+    public void WaitsForValueTasks(string method)
+    {
+        var test = XunitRun.Of(typeof(ValueTaskTests), method).Test;
+
+        Assert.True(test.HasFailed && test.Failures[0].Contains(CleanUpTests.Failure), $"{test}");
+    }
+
+    /// <summary>Creating the row that an iteration needs also creates the other ones.</summary>
+    [Fact]
+    public void EveryIterationDisposesOfItsOwnRows()
+    {
+        var run = XunitRun.Of(typeof(DisposableRowTests), nameof(DisposableRowTests.HasItsOwnObject));
+
+        string[] disposal = ["resource 1 disposed", "resource 2 disposed"];
+        AssertSteps(run, ["test  with resource 1", .. disposal], ["test  with resource 2", .. disposal]);
+        // The objects that xUnit has got.
+        Assert.Equal(disposal, run.OtherSteps);
+    }
+
+    [Fact]
+    public void DoesNotDisposeOfWhatAllIterationsShare()
+    {
+        var run = XunitRun.Of(typeof(DisposableRowTests), nameof(DisposableRowTests.SharesAnObject));
+
+        AssertSteps(run, ["test 1 with resource 0"], ["test 2 with resource 0"]);
+        var expected = XunitRun.Of(typeof(DisposableRowTests), nameof(DisposableRowTests.SharesAnObject), withFray: false);
+        Assert.Equal(expected.OtherSteps, run.OtherSteps);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void EveryIterationDisposesOfItsCopy(bool preEnumerate)
+    {
+        var run = XunitRun.Of(typeof(DisposableRowTests), nameof(DisposableRowTests.HasItsOwnCopy), preEnumerate: preEnumerate);
+
+        AssertSteps(run, preEnumerate ? ["test  with resource 3"] : ["test  with resource 3", "resource 4 disposed"],
+            ["test  with resource 4", "resource 4 disposed"]);
+    }
+
+    /// <param name="run">A class whose tests have two iterations.</param>
+    /// <param name="steps">What every test does in each of them.</param>
+    private static void AssertSteps(XunitRun run, params string[][] steps)
+    {
+        var report = string.Join("\n", run.Tests);
+        Assert.True(run.Tests.Count == steps.Length && !run.Tests.Exists(test => test.HasFailed), report);
+        Assert.True(run.Tests.Zip(steps).All(pair => pair.First.Steps.SequenceEqual(pair.Second.Concat(pair.Second))), report);
+    }
+
+    [Fact]
+    public void FailsIfARowDisappears()
+    {
+        var run = XunitRun.Of(typeof(UnstableRowTests));
+
+        Assert.Equal(2, run.Tests.Count);
+        for (var i = 0; i < 2; i++)
+        {
+            Assert.True(run.Tests[i].HasFailed && run.Tests[i].Failures[0].Contains($"There was no row {i + 1}"), $"{run.Tests[i]}");
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void OnlyReplaysTheRowThatWasRecorded(bool preEnumerate)
+    {
+        const string reports = ReportingTheoryTests.Reports;
+        XunitRun Run(string method) => XunitRun.Of(typeof(ReportingTheoryTests), method, preEnumerate: preEnumerate);
+        try
+        {
+            var failures = Run(nameof(ReportingTheoryTests.SavesItsFailure)).Tests;
+            string FolderOf(int row) => $"{typeof(ReportingTheoryTests)}.{nameof(ReportingTheoryTests.SavesItsFailure)}-row{row}";
+            Assert.Equal(new[] { 1, 2, 3 }.Select(FolderOf), Directory.GetDirectories(reports).Select(Path.GetFileName).Order());
+            for (var row = 1; row <= 3; row++)
+            {
+                Assert.Contains(Path.GetFullPath(Path.Combine(reports, FolderOf(row), "recording_0")), ((ITestFailed)failures[row - 1].Result).Messages[0]);
+            }
+
+            // Usually, it is the same method.
+            Directory.Move(Path.Combine(reports, FolderOf(2)), Path.Combine(reports,
+                FolderOf(2).Replace(nameof(ReportingTheoryTests.SavesItsFailure), nameof(ReportingTheoryTests.ReplaysOneRow))));
+            var replays = Run(nameof(ReportingTheoryTests.ReplaysOneRow)).Tests;
+            Assert.Contains("2 is wrong.", replays[1].Failures[0]);
+            foreach (var other in new[] { replays[0], replays[2] })
+            {
+                Assert.Contains("-row2", Assert.IsAssignableFrom<ITestSkipped>(other.Result).Reason);
+            }
+
+            Directory.Move(Path.Combine(reports, FolderOf(3), "recording_0"), Path.Combine(reports, "another name"));
+            Assert.All(Run(nameof(ReportingTheoryTests.ReplaysEveryRow)).Tests,
+                (test, row) => Assert.Contains($"{row + 1} is wrong.", test.Failures[0]));
+        }
+        finally
+        {
+            if (Directory.Exists(reports))
+            {
+                Directory.Delete(reports, recursive: true);
+            }
+        }
     }
 
     private static void Compare(Type type, string method, bool preEnumerate = true, bool serialize = false, string? failing = null)

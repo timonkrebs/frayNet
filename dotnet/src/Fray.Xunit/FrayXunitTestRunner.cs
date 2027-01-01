@@ -17,21 +17,21 @@ internal sealed class FrayXunitTestRunner : XunitTestRunner
     private readonly FrayConfiguration _configuration;
 
     /// <summary>Null if all iterations can have the same arguments.</summary>
-    private readonly Func<object?[]>? _getRow;
+    private readonly DataRowSource? _getRow;
 
     private string? _note;
 
     // Of the current iteration.
     private object? _instance;
-    private object?[] _ownArguments = [];
     private bool _isInitialized;
     private readonly Stack<BeforeAfterTestAttribute> _toCallAfterwards = new();
+    private readonly List<IDisposable> _toDispose = new();
 
     public FrayXunitTestRunner(ITest test, IMessageBus messageBus, Type testClass,
         object[] constructorArguments, MethodInfo testMethod, object[] testMethodArguments,
         string? skipReason, IReadOnlyList<BeforeAfterTestAttribute> beforeAfterAttributes,
         ExceptionAggregator aggregator, CancellationTokenSource cancellationTokenSource,
-        FrayConfiguration configuration, Func<object?[]>? getRow)
+        FrayConfiguration configuration, DataRowSource? getRow)
         : base(test, messageBus, testClass, constructorArguments, testMethod, testMethodArguments,
             skipReason, beforeAfterAttributes, aggregator, cancellationTokenSource)
     {
@@ -72,20 +72,16 @@ internal sealed class FrayXunitTestRunner : XunitTestRunner
     private void RunTest()
     {
         _instance = null;
-        _ownArguments = [];
         _isInitialized = false;
         _toCallAfterwards.Clear();
+        _toDispose.Clear();
 
         // What counts is what the last iteration has written, which is the one that has failed.
         foreach (var output in ConstructorArguments.OfType<TestOutputHelper>())
         {
             output.Initialize(MessageBus, Test);
         }
-        var arguments = TestMethodArguments;
-        if (_getRow != null)
-        {
-            arguments = _ownArguments = DataRow.Convert(TestMethod, _getRow());
-        }
+        var arguments = _getRow == null ? TestMethodArguments : DataRow.Convert(TestMethod, _getRow(_toDispose));
         if (!TestMethod.IsStatic)
         {
             _instance = Activator.CreateInstance(TestClass, BindingFlags.DoNotWrapExceptions, null, ConstructorArguments, null);
@@ -100,7 +96,14 @@ internal sealed class FrayXunitTestRunner : XunitTestRunner
             attribute.Before(TestMethod);
             _toCallAfterwards.Push(attribute);
         }
-        FrayTestRunner.Wait(ToTask(TestMethod.Invoke(_instance, BindingFlags.DoNotWrapExceptions, null, arguments, null)));
+        var task = ToTask(TestMethod.Invoke(_instance, BindingFlags.DoNotWrapExceptions, null, arguments, null));
+        if (task is { Status: TaskStatus.Created })
+        {
+            // The same text as in xUnit. Otherwise, this would be a deadlock.
+            throw new InvalidOperationException(
+                "Test method returned a non-started Task (tasks must be started before being returned)");
+        }
+        FrayTestRunner.Wait(task);
     }
 
     private IEnumerable<Action> CleanUp()
@@ -117,9 +120,9 @@ internal sealed class FrayXunitTestRunner : XunitTestRunner
         {
             yield return disposable.Dispose;
         }
-        foreach (var argument in _ownArguments.OfType<IDisposable>())
+        foreach (var value in _toDispose)
         {
-            yield return argument.Dispose;
+            yield return value.Dispose;
         }
     }
 
@@ -138,7 +141,7 @@ internal sealed class FrayXunitTestRunner : XunitTestRunner
         if (type != typeof(void) && !typeof(Task).IsAssignableFrom(type) && type != typeof(ValueTask) && !IsValueTaskOfT(type))
         {
             throw new NotSupportedException(
-                $"Fray does not support tests that return {type.Name}. Return void, Task or ValueTask instead.");
+                $"Fray does not support tests that return {TypeNames.Of(type)}. Return void, Task or ValueTask instead.");
         }
     }
 

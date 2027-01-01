@@ -222,11 +222,9 @@ public static class UnsafeObjectTargets
             "StreamReader.ReadLine and StreamReader.ReadLine" => (() => reader.ReadLine(), () => reader.ReadLine()),
             "StreamReader.Peek and StreamReader.get_EndOfStream" => (() => reader.Peek(), () => _ = reader.EndOfStream),
             "StreamReader.ReadLine and MemoryStream.ReadByte" => (() => reader.ReadLine(), () => stream.ReadByte()),
-            "StreamReader.ReadToEnd and MemoryStream.set_Position" => (() =>
-            {
-                reader.Peek();
-                reader.ReadToEnd();
-            }, () => stream.Position = 0),
+            // The reader has something in its buffer by then.
+            "StreamReader.ReadToEnd and MemoryStream.set_Position" when reader.Peek() >= 0 =>
+                (() => reader.ReadToEnd(), () => stream.Position = 0),
             "StreamReader.Dispose and MemoryStream.Write" =>
                 (reader.Dispose, () => UnlessClosed(() => stream.Write(new byte[2]))),
             "StreamReader.ReadLineAsync and StreamReader.ReadToEndAsync" =>

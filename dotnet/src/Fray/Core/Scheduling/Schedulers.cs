@@ -155,17 +155,18 @@ public sealed class PctScheduler : IScheduler
 /// <summary>
 /// Partial Order Sampling (POS, Yuan et al.): assigns random priorities and
 /// reassigns them for threads whose pending operations race with the chosen
-/// operation. Threads always start first, which does not matter to others.
+/// operation.
 ///
 /// Mirrors <c>org.pastalab.fray.core.scheduler.POSScheduler</c>. Deviation:
-/// there, threads that have waited also go on first. Nobody could then be
-/// faster, for example take what they have waited for, or interrupt them.
+/// there, threads that start or have waited always go on first. Nobody can then
+/// be faster, for example take what they have waited for, or interrupt them.
 /// </summary>
 public sealed class PosScheduler : IScheduler
 {
     public IRandomness Rand { get; }
 
-    [JsonIgnore] private readonly Dictionary<ThreadContext, double> _threadPriority = new();
+    /// <summary>Those of the pending operations. The one with the lowest value comes first.</summary>
+    [JsonIgnore] private readonly Dictionary<ThreadContext, double> _priorities = new();
 
     public PosScheduler() : this(new ControlledRandom()) { }
 
@@ -176,40 +177,34 @@ public sealed class PosScheduler : IScheduler
     {
         if (threads.Count == 1)
         {
+            _priorities.Remove(threads[0]);
             return threads[0];
         }
-        foreach (var thread in _threadPriority.Keys.Where(t => t.State == FrayThreadState.Completed).ToList())
-        {
-            _threadPriority.Remove(thread);
-        }
-        var starting = new List<ThreadContext>();
         foreach (var thread in threads)
         {
-            if (!_threadPriority.ContainsKey(thread))
+            if (!_priorities.ContainsKey(thread))
             {
-                _threadPriority[thread] = Rand.NextDouble(0.0, 1.0);
-            }
-            if (thread.PendingOperation is ThreadStartOperation { StartsTask: false })
-            {
-                starting.Add(thread);
+                _priorities[thread] = DrawPriority(thread.PendingOperation);
             }
         }
-        if (starting.Count > 0)
+        var next = threads.MinBy(thread => _priorities[thread])!;
+        _priorities.Remove(next);
+        foreach (var thread in threads)
         {
-            return starting.MinBy(t => _threadPriority[t])!;
-        }
-        var next = threads.MinBy(t => _threadPriority[t])!;
-        foreach (var thread in _threadPriority.Keys.ToList())
-        {
-            var remove = thread == next ||
-                         (threads.Contains(thread) && IsRacing(thread.PendingOperation, next.PendingOperation));
-            if (remove)
+            if (IsRacing(thread.PendingOperation, next.PendingOperation))
             {
-                _threadPriority.Remove(thread);
+                _priorities.Remove(thread);
             }
         }
         return next;
     }
+
+    /// <summary>
+    /// Every second thread starts before anything else happens. Usually, this does not matter to the others,
+    /// and its first operation is not late then. But it can also do something before that one which Fray does
+    /// not see, such as disposing of an object.
+    /// </summary>
+    private double DrawPriority(Operation pending) => Rand.NextDouble(pending is ThreadStartOperation ? -1.0 : 0.0, 1.0);
 
     private static bool IsRacing(Operation pending, Operation chosen) =>
         (pending is RacingOperation racing && racing.IsRacing(chosen)) ||

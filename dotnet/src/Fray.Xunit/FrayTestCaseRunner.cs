@@ -7,12 +7,12 @@ namespace Fray.Xunit;
 internal sealed class FrayTestCaseRunner : XunitTestCaseRunner
 {
     private readonly FrayConfiguration _configuration;
-    private readonly Func<object?[]>? _getRow;
+    private readonly DataRowSource? _getRow;
 
     public FrayTestCaseRunner(IXunitTestCase testCase, string displayName, string? skipReason,
         object[] constructorArguments, object[] testMethodArguments, IMessageBus messageBus,
         ExceptionAggregator aggregator, CancellationTokenSource cancellationTokenSource,
-        FrayConfiguration configuration, Func<object?[]>? getRow)
+        FrayConfiguration configuration, DataRowSource? getRow)
         : base(testCase, displayName, skipReason, constructorArguments, testMethodArguments, messageBus,
             aggregator, cancellationTokenSource)
     {
@@ -32,6 +32,7 @@ internal sealed class FrayTestCaseRunner : XunitTestCaseRunner
 internal sealed class FrayTheoryTestCaseRunner : XunitTheoryTestCaseRunner
 {
     private readonly FrayTestOptions _options;
+    private readonly HashSet<object> _values = new(ReferenceEqualityComparer.Instance);
     private int _rowNumber;
 
     public FrayTheoryTestCaseRunner(IXunitTestCase testCase, string displayName, string? skipReason,
@@ -48,11 +49,12 @@ internal sealed class FrayTheoryTestCaseRunner : XunitTheoryTestCaseRunner
         CancellationTokenSource cancellationTokenSource)
     {
         _rowNumber++;
+        _values.UnionWith(testMethodArguments.Where(value => value != null));
         return new FrayXunitTestRunner(test, messageBus, testClass, constructorArguments, testMethod, testMethodArguments,
             skipReason ?? _options.GetSkipReason(TestCase.TestMethod, _rowNumber), beforeAfterAttributes,
             new ExceptionAggregator(aggregator), cancellationTokenSource, _options.CreateConfiguration(TestCase, _rowNumber),
             testMethodArguments.All(DataRow.IsImmutable)
                 ? null
-                : DataRow.GetAgain(TestCase.TestMethod, _rowNumber, DiagnosticMessageSink));
+                : DataRow.GetAgain(TestCase.TestMethod, _rowNumber, _values, DiagnosticMessageSink));
     }
 }
