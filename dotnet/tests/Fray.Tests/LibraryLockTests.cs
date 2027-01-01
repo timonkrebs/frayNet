@@ -257,6 +257,25 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
         Assert.Equal(new[] { ThreadState.Running, ThreadState.WaitSleepJoin }, StatesDuring(() => Thread.Sleep(400)));
     }
 
+    /// <summary>Whoever waits without a lock could also just wait for something that takes a moment, such as a file.</summary>
+    [Fact]
+    public void OnlyTheFirstWaitTakesLong()
+    {
+        const int Iterations = 200;
+        var target = Target<Action<string, Action, Action, Action>>("OneThreadWaitsForAnother");
+
+        var result = Explore(() =>
+        {
+            using var signal = new AutoResetEvent(false);
+            target("LazyValue", () => signal.WaitOne(), () => signal.Set(), () => { });
+        }, SchedulerKind.Fifo, Iterations);
+
+        Assert.True(result.BugFound == null, result.ErrorReport);
+        Assert.Equal(Iterations, result.Iterations);
+        // If it was never less than the first time, they would take twice as long.
+        Assert.InRange(result.ElapsedMilliseconds, 0, 10_000);
+    }
+
     /// <summary>Even if the thread does not do anything yet that others notice.</summary>
     [Theory]
     [InlineData("LazyValue")]
@@ -590,8 +609,10 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
     }
 
     /// <summary>For example, because the library has cached something.</summary>
-    [Fact]
-    public void ALibraryCanDoSomethingElseInAReplay()
+    [Theory]
+    [InlineData(SchedulerKind.Random)]
+    [InlineData(SchedulerKind.Fifo)]
+    public void ALibraryCanDoSomethingElseInAReplay(SchedulerKind scheduler)
     {
         var target = Target<Action<Action>>("SomebodyLooksDuringACall");
         var asksFray = Target<Func<bool>>("AsksFray");
@@ -603,7 +624,7 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
                 asksFray();
             }
             Thread.Sleep(isLessWork ? 0 : 150);
-        }), "Somebody was busy.", prepare: isReplay => isLessWork = isReplay);
+        }), "Somebody was busy.", scheduler, prepare: isReplay => isLessWork = isReplay);
     }
 
     [Fact]
