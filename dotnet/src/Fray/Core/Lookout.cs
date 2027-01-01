@@ -155,11 +155,19 @@ internal sealed class Lookout
         }
     }
 
-    /// <summary>Waits for the thread that executes the test. Returns whether it has ended in time.</summary>
-    public bool WaitForEnd(Thread thread, RunContext execution)
+    /// <summary>
+    /// The time for an execution begins. Has to be called before its thread starts, because that may ask at once how much is
+    /// left.
+    /// </summary>
+    public void Begin()
     {
         _latestLook = _start = Stopwatch.GetTimestamp();
         _thread = null;
+    }
+
+    /// <summary>Waits for the thread that executes the test. Returns whether it has ended in time.</summary>
+    public bool WaitForEnd(Thread thread, RunContext execution)
+    {
         while (!HasEnded(thread))
         {
             if (_timeoutMs != Timeout.Infinite && Stopwatch.GetElapsedTime(_start).TotalMilliseconds >= _timeoutMs)

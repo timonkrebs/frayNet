@@ -172,7 +172,7 @@ public sealed class RunContext
         Observers = observers;
         var elsewhere = new Elsewhere();
         Absences = new Absences(this, lookout, elsewhere);
-        ForeignTasks = new ForeignTasks(this, patience, elsewhere);
+        ForeignTasks = new ForeignTasks(this, patience, lookout, elsewhere);
         ForeignTimeouts = new ForeignTimeouts(this);
         var limits = patience.LimitsFor(randomness);
         _fairness = new Fairness(limits, randomness);
@@ -293,10 +293,15 @@ public sealed class RunContext
                 report.Append("Fray does not notice signals from elsewhere, such as a callback of the operating " +
                               "system. If anything above waits for one, this is a false alarm.\n");
             }
-            if (ForeignTasks.FindOverdue() is { Count: > 0 } overdue)
+            if (ForeignTasks.FindOverdue(waitsForTest: false) is { Count: > 0 } overdue)
             {
                 report.Append($"Fray does not control {string.Join(", ", overdue)}, but the test waits for it. If this " +
                               $"only takes longer than {ForeignTasks.LongWaitMs / 1000} seconds, it is a false alarm.\n");
+            }
+            if (ForeignTasks.FindOverdue(waitsForTest: true) is { Count: > 0 } heldUp)
+            {
+                report.Append($"The test and {string.Join(", ", heldUp)} wait for each other. If a library gives up after " +
+                              $"more than {ForeignTasks.LongWaitMs / 1000} seconds, this is a false alarm.\n");
             }
             if (Absences.HasAny)
             {

@@ -208,12 +208,27 @@ public class LibraryTaskTests : IClassFixture<RewrittenAssemblyFixture>
     }
 
     /// <summary>Only the library knows how long it waits for something that the test does not do.</summary>
-    [Fact]
-    public void LibrariesCanGiveUp()
+    [Theory]
+    [InlineData(50, 5)]
+    [InlineData(1500, 1)]
+    public void LibrariesCanGiveUp(int milliseconds, int iterations)
     {
-        static async Task<bool> WaitFor(Task task) => await Task.WhenAny(task, Task.Delay(50)) == task;
+        async Task<bool> WaitFor(Task task) => await Task.WhenAny(task, Task.Delay(milliseconds)) == task;
         var waits = Target<Action<Func<Task, Task<bool>>>>("ALibraryGivesUp");
-        BehavesLikeInDotNet(() => waits(WaitFor), iterations: 5);
+        BehavesLikeInDotNet(() => waits(WaitFor), iterations);
+    }
+
+    /// <summary>Whoever waits right at the beginning has as much time as everybody else.</summary>
+    [Fact]
+    public void LibrariesCanTakeTheirTimeAtTheBeginning()
+    {
+        static async Task<bool> WaitFor(Task task) => await Task.WhenAny(task, Task.Delay(1)) == task;
+        var waits = Target<Action<Func<Task, Task<bool>>>>("ALibraryGivesUp");
+        for (var i = 0; i < 300; i++)
+        {
+            var result = Explore(() => waits(WaitFor), iterations: 1);
+            Assert.True(result.BugFound == null, result.ErrorReport);
+        }
     }
 
     /// <summary>This does not mean that code of the test runs there.</summary>
@@ -514,17 +529,36 @@ public class LibraryTaskTests : IClassFixture<RewrittenAssemblyFixture>
     {
         var result = Explore(Target(method), iterations: 1);
         Assert.IsType<DeadlockException>(result.BugFound);
-        var name = method switch
+        static string DoesNotControl(string name) =>
+            $"Fray does not control {name}, but the test waits for it. If this only takes longer than 5 seconds, it is a false alarm.";
+        // Since .NET 11, its async methods do not have a state machine.
+        var hasNames = Environment.Version.Major < 11;
+        var hint = method switch
         {
-            "NobodyConnects" => Environment.Version.Major >= 11 ? "a Task<TcpClient>" : "TcpListener.AcceptTcpClientAsync",
-            "NobodyWrites" => "a value task of Mailbox",
-            "NobodyWritesAnyLetters" => "Inbox.TakeAllAsync",
+            "NobodyAnswers" => $"The test and {(hasNames ? "HttpClient.GetStringAsyncCore" : "a Task<string>")} wait for each other. If " +
+                               "a library gives up after more than 5 seconds, this is a false alarm.",
+            "NobodyConnects" => DoesNotControl(hasNames ? "TcpListener.AcceptTcpClientAsync" : "a Task<TcpClient>"),
+            "NobodyWrites" => DoesNotControl("a value task of Mailbox"),
+            "NobodyWritesAnyLetters" => DoesNotControl("Inbox.TakeAllAsync"),
             // Only the threads of the test can do it, or nobody.
             _ => null,
         };
-        Assert.Equal(name == null
-            ? null
-            : $"Fray does not control {name}, but the test waits for it. If this only takes longer than 5 seconds, it is a false alarm.",
-            result.ErrorReport!.Split('\n').FirstOrDefault(line => line.StartsWith("Fray does not control")));
+        Assert.Equal(hint, result.ErrorReport!.Split('\n').SingleOrDefault(line => line.Contains("5 seconds")));
+    }
+
+    /// <summary>Nobody would learn who waits for what if the execution just ran out of time.</summary>
+    [Theory]
+    [InlineData("NobodyAnswers")]
+    [InlineData("NobodyConnects")]
+    public void ReportsDeadlocksInTime(string method)
+    {
+        var result = FrayTestRunner.Run(Target(method), new FrayConfiguration
+        {
+            Iterations = 1,
+            Seed = 42,
+            IterationTimeoutMs = 3_000,
+            AllowUncontrolledThreads = true,
+        });
+        Assert.IsType<DeadlockException>(result.BugFound);
     }
 }

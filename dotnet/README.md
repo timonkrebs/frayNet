@@ -238,7 +238,8 @@ as well.
   with a deadlock whose report names the task.
 - If a library passes a token on to your code that it cancels after some time, as an
   `HttpClient` does because of its `Timeout`, that happens in Fray's time. Timeouts that you
-  cannot see take real time.
+  cannot see take real time. While a library with such a timeout waits for your code,
+  every timeout of the test elapses first, no matter how long it is.
 
 Some things to keep in mind:
 

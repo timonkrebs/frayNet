@@ -243,6 +243,7 @@ public static class FrayTestRunner
             // Not left to the thread itself: if it got to run only after the
             // timeout, it would replace the context of a later run.
             FrayRuntime.Install(context);
+            lookout.Begin();
             iterationThread.Start();
             executedIterations = iteration + 1;
 
