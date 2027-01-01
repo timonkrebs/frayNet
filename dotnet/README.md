@@ -164,8 +164,8 @@ They appear as warnings of the build:
 
 | Warning | Meaning |
 | ------- | ------- |
-| `FRAY001` | Blocks for real or runs code on other threads, such as `AsParallel`, `BackgroundWorker` or `Dispatcher.Invoke`. Tests that use it can hang, fail for no reason or miss bugs. |
-| `FRAY002` | Works, but Fray does not switch threads there, such as `IAsyncResult.IsCompleted`. Bugs around it can be missed, and a loop that waits for a change can hang. |
+| `FRAY001` | Blocks for real or runs code on other threads, such as `AsParallel`, `BackgroundWorker` or `Dispatcher.Invoke`. Tests that use it can take long, fail for no reason or miss bugs. |
+| `FRAY002` | Works, but Fray does not switch threads there, such as `IAsyncResult.IsCompleted`. Bugs around it can be missed, and a loop that waits for a change can take long. |
 | `FRAY003` | One of your assemblies is used but has not been rewritten. This only happens if you name single assemblies instead of a directory. |
 
 To turn one off, add it to `NoWarn` in the test project. To let it fail the build,
@@ -183,25 +183,46 @@ Fray does not notice signals from such threads, for example when a callback of a
 library sets an event or cancels a `CancellationTokenSource`. A test that waits for one
 fails with a deadlock, and a wait with a timeout gives up at once. Every report of a bug
 therefore names the APIs of `FRAY001` that the test has used before: the bug may be a
-false alarm. Waiting for the *tasks* of a library works (see [below](#tasks-of-libraries)).
-
-A test can hang if a library calls your code while it holds a lock, like a dependency
-injection container that creates a singleton: Fray does not know that lock, and the
-other threads that need it block for real. Rewriting the library as well helps:
-
-```xml
-<Exec Command="dotnet fray-rewrite --in-place . Microsoft.Extensions.DependencyInjection.dll" WorkingDirectory="$(OutDir)" />
-```
+false alarm. Waiting for the *locks* and the *tasks* of a library works, see below.
 
 One mistake stays unnoticed: if the test only starts `FrayThread`s and
 `fray-rewrite` never runs, Fray cannot tell that the tested library uses plain
 locks. It then treats every call into the library as a single step, and the test
 passes although the library may contain bugs.
 
+### Locks of libraries
+
+Packages do not have to be rewritten if they use locks. A dependency injection container,
+for example, holds one while it calls your code to create a singleton. If another thread
+asks for that singleton meanwhile, it really has to wait, and Fray cannot know for what. But
+it notices that this thread does not get on, and lets the others go on without it. As soon
+as the thread gets on, it waits for its next turn.
+
+The same goes for everything else that a thread waits for in code that Fray does not
+control, such as an event or a static constructor of a library, or a `ReaderWriterLock`
+in your own code.
+
+- This takes some milliseconds every time, or up to half a second if the library waits in a
+  loop without a pause. The test is faster if you rewrite the library as well, and then it
+  also finds bugs in there:
+
+  ```xml
+  <Exec Command="dotnet fray-rewrite --in-place . Microsoft.Extensions.DependencyInjection.dll" WorkingDirectory="$(OutDir)" />
+  ```
+
+- If nobody gets on anymore, the test fails with a deadlock. That takes up to 15 seconds if it
+  looks like a lock. Otherwise, the library may only be slow, so Fray waits until the time
+  for the iteration is almost over (`IterationTimeoutMs`, a minute by default).
+- Timeouts in the library take as long as in reality. Before one of the test elapses, Fray
+  really waits up to ten times as long for threads like these, but not for more than
+  5 seconds in one iteration, and less if that has been in vain before.
+- A replay lets the others go on at the same places, no matter whether the library is
+  faster or slower.
+
 ### Tasks of libraries
 
 Packages and .NET itself do not have to be rewritten for a test to wait for their
-tasks: `HttpClient`, `File`, streams, sockets, `JsonSerializer` or
+tasks, either: `HttpClient`, `File`, streams, sockets, `JsonSerializer` or
 `await Assert.ThrowsAsync(...)`, for example. Value tasks, async streams and awaiters work
 as well.
 
@@ -605,7 +626,8 @@ seeded runs are deterministic.
 
 Tests do not wait for timeouts: while threads have something to do, time stands
 still, and then it jumps to the next one. Only what a library does elsewhere, such as
-reading a file, [takes real time](#tasks-of-libraries).
+reading a file, [takes real time](#tasks-of-libraries), and what a thread waits for [in a
+library](#locks-of-libraries).
 
 - Timeouts that are up to half a second apart elapse in any order, because threads
   are not punctual in reality either. So Fray finds tests that rely on `Sleep(50)`
@@ -730,7 +752,8 @@ With `ReportDirectory` set, the first failing iteration writes:
 - `random.json` — all random values drawn, by the scheduler as well as by the
   engine itself (spurious wakeups, signal choice, [random numbers](#random-numbers) of the
   test), whether the [tasks of libraries](#tasks-of-libraries) had completed whenever
-  that mattered, and what the [clocks](#clocks) showed at the beginning
+  that mattered, when threads [waited in a library](#locks-of-libraries), and what the
+  [clocks](#clocks) showed at the beginning
 - `schedule.json` — the scheduler and its state
 - `error.txt` — the failure. For a deadlock, it lists the threads that are blocked, and the
   async methods that wait for something

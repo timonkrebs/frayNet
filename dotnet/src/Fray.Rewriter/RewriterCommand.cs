@@ -184,9 +184,9 @@ public static class RewriterCommand
     private static string Describe(string input, UncontrolledApi api)
     {
         var (code, problem, consequence) = api.Kind == UncontrolledApiKind.Unsupported
-            ? ("FRAY001", "is not controlled by Fray", "Tests that use it can hang, fail for no reason or miss bugs.")
+            ? ("FRAY001", "is not controlled by Fray", "Tests that use it can take long, fail for no reason or miss bugs.")
             : ("FRAY002", "works, but Fray does not switch threads there",
-                "Bugs around it can be missed, and a loop that waits for a change can hang.");
+                "Bugs around it can be missed, and a loop that waits for a change can take long.");
         var members = string.Join(", ", api.Members.Take(MaxMembers));
         if (api.Members.Count > MaxMembers)
         {
