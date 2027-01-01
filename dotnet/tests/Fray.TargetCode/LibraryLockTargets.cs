@@ -841,17 +841,19 @@ public static class LibraryLockTargets
     }
 
     /// <summary>The first thing that a thread does after its wait is none of the business of the others.</summary>
+    /// <param name="first">What it looks at then.</param>
     /// <param name="wait">Really waits.</param>
     /// <param name="signal">Ends this, but still does something afterwards.</param>
     /// <param name="goOn">What it does then.</param>
-    public static void OneThreadWaitsForAnother(Action wait, Action signal, Action goOn)
+    public static void OneThreadWaitsForAnother(string first, Action wait, Action signal, Action goOn)
     {
         var value = new Lazy<int>(1);
+        var countsTimers = first == "Timers";
         Run(() =>
         {
-            var (ownValue, waitForIt, next) = (value, wait, goOn);
+            var (ownValue, counts, waitForIt, next) = (value, countsTimers, wait, goOn);
             waitForIt();
-            _ = ownValue.IsValueCreated;
+            _ = counts ? Timer.ActiveCount > 0 : ownValue.IsValueCreated;
             next();
         }, signal.Invoke);
     }

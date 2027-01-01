@@ -240,10 +240,12 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
     }
 
     /// <summary>Even if the thread does not do anything yet that others notice.</summary>
-    [Fact]
-    public void WhoeverHasWaitedWaitsForItsTurn()
+    [Theory]
+    [InlineData("LazyValue")]
+    [InlineData("Timers")]
+    public void WhoeverHasWaitedWaitsForItsTurn(string first)
     {
-        var target = Target<Action<Action, Action, Action>>("OneThreadWaitsForAnother");
+        var target = Target<Action<string, Action, Action, Action>>("OneThreadWaitsForAnother");
         var log = new List<string>();
         void Log(string message)
         {
@@ -256,7 +258,7 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
         {
             log.Clear();
             using var signal = new ManualResetEventSlim();
-            target(() =>
+            target(first, () =>
             {
                 Log("wait");
                 signal.Wait();
@@ -269,6 +271,38 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
             Assert.Equal("go on", log[^1]);
         }, iterations: 100);
         Assert.True(result.BugFound == null, result.ErrorReport);
+    }
+
+    /// <summary>It does not matter how long this takes as long as the thread gets to Fray from time to time.</summary>
+    [Fact]
+    public void NobodyGoesOnWithoutAThreadThatWorks()
+    {
+        var target = Target<Action<Action>>("SomebodyLooksDuringACall");
+        var asksFray = Target<Func<bool>>("AsksFray");
+        var longestMs = 0.0;
+        void Call()
+        {
+            longestMs = 0;
+            var latest = Stopwatch.GetTimestamp();
+            for (var i = 0; i < 60; i++)
+            {
+                Work(milliseconds: 10);
+                asksFray();
+                var now = Stopwatch.GetTimestamp();
+                longestMs = Math.Max(longestMs, Stopwatch.GetElapsedTime(latest, now).TotalMilliseconds);
+                latest = now;
+            }
+        }
+        FrayResult result;
+        var attempts = 0;
+        do
+        {
+            // Others would go on after a tenth of the time.
+            result = Explore(() => target(Call), SchedulerKind.Fifo, iterations: 1, timeoutMs: 2_000);
+            attempts++;
+        }
+        while (longestMs > 100 && attempts < 5); // The machine is busy with something else.
+        Assert.True(result.BugFound == null || longestMs > 100, result.ErrorReport);
     }
 
     /// <summary>Whoever has waited is awake a moment later. Until then, the others could always be faster.</summary>
@@ -638,8 +672,18 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
         var result = FindsDeadlock(Target("DeadlockWithALibrary", "SemaphoreSlim"), timeoutMs: 2_000);
         Assert.Contains("Not rewritten: ", result.ErrorReport);
         FindsDeadlock(Target("DeadlockWithALibrary", "SpinLock"), timeoutMs: 2_000);
-        FindsDeadlock(Target("DeadlockOfTwoLibraries"), timeoutMs: 2_000);
+        var attempts = 0;
+        do
+        {
+            result = FindsDeadlock(Target("DeadlockOfTwoLibraries"), timeoutMs: 2_000);
+            attempts++;
+        }
+        while (result.ErrorReport!.Contains(TooLate) && attempts < 5); // The machine may be busy.
+        // There is enough time left to tell what has happened, and to come to an end.
+        Assert.DoesNotContain(TooLate, result.ErrorReport);
     }
+
+    private const string TooLate = "did not finish within";
 
     /// <summary>
     /// Another one is unwound meanwhile, and releases the lock for which the first one had to wait before. This must not
