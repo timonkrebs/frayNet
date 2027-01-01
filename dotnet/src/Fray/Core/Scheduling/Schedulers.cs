@@ -155,9 +155,11 @@ public sealed class PctScheduler : IScheduler
 /// <summary>
 /// Partial Order Sampling (POS, Yuan et al.): assigns random priorities and
 /// reassigns them for threads whose pending operations race with the chosen
-/// operation. Non-racing operations are always scheduled first.
+/// operation. Threads always start first, which does not matter to others.
 ///
-/// Mirrors <c>org.pastalab.fray.core.scheduler.POSScheduler</c>.
+/// Mirrors <c>org.pastalab.fray.core.scheduler.POSScheduler</c>. Deviation:
+/// there, threads that have waited also go on first. Nobody could then be
+/// faster, for example take what they have waited for, or interrupt them.
 /// </summary>
 public sealed class PosScheduler : IScheduler
 {
@@ -180,29 +182,27 @@ public sealed class PosScheduler : IScheduler
         {
             _threadPriority.Remove(thread);
         }
-        var nonRacing = new List<ThreadContext>();
+        var starting = new List<ThreadContext>();
         foreach (var thread in threads)
         {
             if (!_threadPriority.ContainsKey(thread))
             {
                 _threadPriority[thread] = Rand.NextDouble(0.0, 1.0);
             }
-            if (thread.PendingOperation is NonRacingOperation and not ThreadStartOperation { StartsTask: true })
+            if (thread.PendingOperation is ThreadStartOperation { StartsTask: false })
             {
-                nonRacing.Add(thread);
+                starting.Add(thread);
             }
         }
-        if (nonRacing.Count > 0)
+        if (starting.Count > 0)
         {
-            return nonRacing.MinBy(t => _threadPriority[t])!;
+            return starting.MinBy(t => _threadPriority[t])!;
         }
         var next = threads.MinBy(t => _threadPriority[t])!;
         foreach (var thread in _threadPriority.Keys.ToList())
         {
             var remove = thread == next ||
-                         (thread.PendingOperation is RacingOperation racing &&
-                          threads.Contains(thread) &&
-                          racing.IsRacing(next.PendingOperation));
+                         (threads.Contains(thread) && IsRacing(thread.PendingOperation, next.PendingOperation));
             if (remove)
             {
                 _threadPriority.Remove(thread);
@@ -210,6 +210,10 @@ public sealed class PosScheduler : IScheduler
         }
         return next;
     }
+
+    private static bool IsRacing(Operation pending, Operation chosen) =>
+        (pending is RacingOperation racing && racing.IsRacing(chosen)) ||
+        (pending.Lock != null && pending.Lock == chosen.Lock);
 
     public IScheduler NextIteration(IRandomness randomness) => new PosScheduler(randomness);
 }

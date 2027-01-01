@@ -14,7 +14,7 @@ public enum SchedulerKind
     /// <summary>Probabilistic Concurrency Testing (random priorities + switch points).</summary>
     Pct,
 
-    /// <summary>Partial Order Sampling (prioritizes racing operations).</summary>
+    /// <summary>Partial Order Sampling (random priorities, which change when operations race).</summary>
     Pos,
 
     /// <summary>Selectively Uniform Random Walk (uniform sampling of racing-operation interleavings).</summary>
@@ -31,7 +31,10 @@ public sealed class FrayConfiguration
     /// <summary>Maximum number of schedules to explore, at least 1.</summary>
     public int Iterations { get; set; } = 100;
 
-    public SchedulerKind Scheduler { get; set; } = SchedulerKind.Random;
+    /// <summary>
+    /// How to choose the thread that goes on. The default needs the fewest iterations to find most bugs.
+    /// </summary>
+    public SchedulerKind Scheduler { get; set; } = SchedulerKind.Pos;
 
     /// <summary>Overrides <see cref="Scheduler"/> with a custom scheduler.</summary>
     public Func<IRandomness, IScheduler>? SchedulerFactory { get; set; }

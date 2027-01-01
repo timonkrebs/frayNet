@@ -11,6 +11,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Fray.Rewriter" />
+    <InternalsVisibleTo Include="Fray.Xunit" />
   </ItemGroup>
 
 </Project>

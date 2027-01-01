@@ -109,7 +109,31 @@ public static class FrayTestRunner
 
     public static FrayResult Run(Action body) => Run(body, new FrayConfiguration());
 
-    public static FrayResult Run(Action body, FrayConfiguration config)
+    public static FrayResult Run(Action body, FrayConfiguration config) => Run(body, Enumerable.Empty<Action>(), config);
+
+    /// <summary>For an async test. Every iteration waits until the task has completed.</summary>
+    public static FrayResult Run(Func<Task> body) => Run(body, new FrayConfiguration());
+
+    /// <inheritdoc cref="Run(Func{Task})"/>
+    public static FrayResult Run(Func<Task> body, FrayConfiguration config) => Run(() => Wait(body()), config);
+
+    /// <summary>Like <c>await</c>, for code that was not rewritten.</summary>
+    internal static void Wait(Task? task)
+    {
+        if (task != null)
+        {
+            var awaiter = ControlledTask.GetAwaiter(task);
+            ControlledAwaiter.GetResult(ref awaiter);
+        }
+    }
+
+    /// <param name="body">The test.</param>
+    /// <param name="cleanUp">
+    /// What has to be done afterwards, even if the test has failed: one after the other, even if one of them fails. Only
+    /// the first exception counts. It is enumerated anew in every iteration, when the test is over.
+    /// </param>
+    /// <param name="config">How to explore.</param>
+    internal static FrayResult Run(Action body, IEnumerable<Action> cleanUp, FrayConfiguration config)
     {
         if (!config.IsReplay)
         {
@@ -128,7 +152,7 @@ public static class FrayTestRunner
             // stack hashes just like timeline coverage does.
             Core.Operations.RacingOperation.ResolveStackTraceHashes =
                 config.TrackTimelineCoverage || config.Scheduler == SchedulerKind.Surw;
-            return RunInternal(body, config);
+            return RunInternal(body, cleanUp, config);
         }
         finally
         {
@@ -137,7 +161,7 @@ public static class FrayTestRunner
         }
     }
 
-    private static FrayResult RunInternal(Action body, FrayConfiguration config)
+    private static FrayResult RunInternal(Action body, IEnumerable<Action> cleanUp, FrayConfiguration config)
     {
         var stopwatch = Stopwatch.StartNew();
         var seed = config.Seed ?? Random.Shared.Next();
@@ -210,13 +234,11 @@ public static class FrayTestRunner
                 {
                     context.Start();
                     uncontrolled.Watch();
-                    try
+                    Try(body, context);
+                    foreach (var action in cleanUp)
                     {
-                        body();
-                    }
-                    catch (Exception e)
-                    {
-                        context.ReportUnhandled(e);
+                        context.BeginCleanUp();
+                        Try(action, context);
                     }
                     context.WaitForAllThreadsToFinish();
                     context.MainExit();
@@ -339,6 +361,18 @@ public static class FrayTestRunner
             ReplayDivergence = replayDivergence,
             CoveredTimelines = coverage?.Coverage,
         };
+    }
+
+    private static void Try(Action code, RunContext context)
+    {
+        try
+        {
+            code();
+        }
+        catch (Exception e)
+        {
+            context.ReportFailure(e);
+        }
     }
 
     /// <summary>The threads of an iteration that has not ended may never do so. The process has to end all the same.</summary>

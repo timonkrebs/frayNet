@@ -79,14 +79,15 @@ public sealed class ReentrantLockContext : LockContext
     /// <summary>
     /// During wind-down (bug found / main exited), a thread that terminated
     /// while holding this lock will never release it; treat it as released so
-    /// the remaining threads can be drained. During normal execution a leaked
-    /// lock must stay held to surface as an honest deadlock.
+    /// the remaining threads can be drained, and the main thread can clean up.
+    /// During normal execution a leaked lock must stay held to surface as an
+    /// honest deadlock.
     /// </summary>
     private void ReleaseStaleHolder(ThreadContext requester)
     {
         if (_lockHolder != null &&
             _lockHolder.State == FrayThreadState.Completed &&
-            requester.RunContext.IsWindingDown)
+            (requester.RunContext.IsWindingDown || _lockHolder.IsAborted))
         {
             _lockTimes.Remove(_lockHolder.Index);
             _lockHolder = null;
@@ -154,7 +155,7 @@ public sealed class ReentrantLockContext : LockContext
             {
                 if (waiter.Thread.State != FrayThreadState.Completed)
                 {
-                    waiter.Thread.PendingOperation = new ThreadResumeOperation(true);
+                    waiter.Thread.PendingOperation = new ThreadResumeOperation(true, this);
                     waiter.Thread.State = FrayThreadState.Runnable;
                 }
             }
@@ -177,7 +178,7 @@ public sealed class ReentrantLockContext : LockContext
             type == InterruptionType.Force ||
             type == InterruptionType.Timeout)
         {
-            waiter.Thread.PendingOperation = new ThreadResumeOperation(type != InterruptionType.Timeout);
+            waiter.Thread.PendingOperation = new ThreadResumeOperation(type != InterruptionType.Timeout, this);
             waiter.Thread.State = FrayThreadState.Runnable;
             _lockWaiters.Remove(thread.Index);
         }

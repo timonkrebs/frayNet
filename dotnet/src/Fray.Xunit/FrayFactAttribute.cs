@@ -5,13 +5,16 @@ namespace Fray.Xunit;
 
 /// <summary>
 /// Marks a test that runs under Fray's controlled concurrency exploration:
-/// the test body is executed once per iteration with a different schedule
-/// until a bug is found or the iteration budget is exhausted. On failure the
-/// thrown <see cref="FrayBugFoundException"/> carries the engine's report and
-/// the seed that finds the same bug again.
+/// it is executed once per iteration with a different schedule until a bug is
+/// found or the iteration budget is exhausted. On failure the thrown
+/// <see cref="FrayBugFoundException"/> carries the engine's report and the seed
+/// that finds the same bug again.
 ///
-/// The method must be synchronous and return void. It may start controlled
-/// async work and wait for it.
+/// The method may return void, a <see cref="Task"/> or a <see cref="ValueTask"/>.
+/// Every iteration has its own instance of the test class. Creating it and
+/// everything else that xUnit does before and after a test is a part of the
+/// iteration, such as <see cref="IAsyncLifetime"/> and <see cref="IDisposable.Dispose"/>.
+/// Fixtures are shared. For a test with parameters, see <see cref="FrayTheoryAttribute"/>.
 ///
 /// The xUnit counterpart of the JVM implementation's
 /// <c>@ConcurrencyTest</c> (fray-junit).
@@ -29,14 +32,16 @@ public class FrayFactAttribute : FactAttribute
     /// <summary>Seed for reproducible exploration; random when left unset.</summary>
     public int Seed { get; set; } = NoSeed;
 
-    public SchedulerKind Scheduler { get; set; } = SchedulerKind.Random;
+    /// <summary>How to choose which thread runs next.</summary>
+    public SchedulerKind Scheduler { get; set; } = SchedulerKind.Pos;
 
     /// <summary>
     /// Cuts an iteration off after this many scheduling steps; 0 disables the
-    /// limit. With the Random scheduler this fails the test as a possible endless
-    /// loop. With another one, or while a thread waits for a timeout, the test only
-    /// fails if no iteration finished, and otherwise its output says how many were
-    /// cut off.
+    /// limit. This fails the test as a possible endless loop. With
+    /// <see cref="SchedulerKind.Pct"/>, <see cref="SchedulerKind.Surw"/> and
+    /// <see cref="SchedulerKind.Fifo"/>, or while a thread waits for a timeout, the
+    /// test only fails if no iteration finished, and otherwise its output says how
+    /// many were cut off.
     /// </summary>
     public int MaxScheduledSteps { get; set; } = 100_000;
 
