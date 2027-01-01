@@ -93,8 +93,9 @@ public class TransferTests : IAsyncLifetime
 }
 ```
 
-Every iteration does everything that xUnit does for a test, so none of them sees what an
-earlier one has left behind. Fray controls all of it, and also finds the bugs in there:
+Every iteration does everything that xUnit does for a test. So none of them sees what an
+earlier one has done to the fields of the class, and Fray also finds the bugs that a
+constructor or `Dispose` has:
 
 - The iteration has its own instance of the test class. The constructor, `IAsyncLifetime`,
   every `BeforeAfterTestAttribute` and `Dispose` run each time, also after a failure.
@@ -115,7 +116,7 @@ things are different from xUnit:
   the test is running, as in an application. xUnit v2 has one.
 - xUnit waits for `async void` methods that the test has called. Fray cuts them off at the end.
 
-With other test frameworks, such as NUnit and MSTest, let a normal test call Fray:
+With other test frameworks, such as NUnit, MSTest and xUnit v3, let a normal test call Fray:
 
 ```csharp
 [Test]
