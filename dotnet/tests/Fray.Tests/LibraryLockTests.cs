@@ -373,6 +373,24 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
         Assert.InRange(result.ElapsedMilliseconds, 0, 3_000);
     }
 
+    /// <summary>So Fray does not wait for the task before.</summary>
+    [Fact]
+    public void WhoeverComesBackCanCompleteATask()
+    {
+        var target = Target<Action<Func<Task>, Action, Action>>("SomebodyCompletesATaskAfterACall");
+        void Test()
+        {
+            var source = new TaskCompletionSource();
+            target(() => source.Task, () => Thread.Sleep(300), source.SetResult);
+        }
+
+        var result = Explore(Test, iterations: 10);
+
+        Assert.True(result.BugFound == null, result.ErrorReport);
+        Assert.InRange(result.ElapsedMilliseconds, 0, 4_000);
+        WithoutFray.Run(Test);
+    }
+
     [Fact]
     public void AStaticConstructorCanKeepOthersOut()
     {
@@ -546,10 +564,20 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
     public void AReplayOfSomethingElseGoesOnAsUsual(string method)
     {
         var target = Target<Action<Action>>("SomebodyLooksDuringACall");
+        var anySteps = Target("OneThreadAlone");
+        void Test()
+        {
+            // The replay has not come to the end of the notes yet when it has to wait.
+            for (var i = 0; i < 50; i++)
+            {
+                anySteps();
+            }
+            target(() => Thread.Sleep(150));
+        }
         var reports = Directory.CreateTempSubdirectory("fray-");
         try
         {
-            var exploration = Find(() => target(() => Thread.Sleep(150)), "Somebody was busy.", SchedulerKind.Random, reports);
+            var exploration = Find(Test, "Somebody was busy.", SchedulerKind.Random, reports);
             var replay = FrayTestRunner.Run(Target(method), FrayConfiguration.Replay(exploration.ReportPath!));
             Assert.True(replay.BugFound == null, replay.ErrorReport);
             Assert.NotNull(replay.ReplayDivergence);
@@ -805,12 +833,10 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
     /// Somebody waits for a lock right before. Until .NET 10, it takes some time to find that out if many threads have come to
     /// an end recently.
     /// </summary>
-    [Theory]
-    [InlineData(0)]
-    [InlineData(3000)]
-    public void ASlowCallUnderALockIsNoDeadlock(int formerThreads)
+    [Fact]
+    public void ASlowCallUnderALockIsNoDeadlock()
     {
-        var former = Enumerable.Range(0, formerThreads).Select(_ =>
+        var former = Enumerable.Range(0, 10_000).Select(_ =>
         {
             var thread = new Thread(() => { }, maxStackSize: 256 * 1024);
             thread.Start();
@@ -818,21 +844,37 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
             return thread;
         }).ToList();
         var target = Target<Action<Action>>("ASlowCallUnderALock");
-        var before = Monitor.LockContentionCount;
-        var hasAnybodyWaited = false;
-        var result = FrayTestRunner.Run(() => target(() =>
+        FrayResult result;
+        var hasAnybodyElseWaited = false;
+        var attempts = 0;
+        do
         {
-            hasAnybodyWaited = Monitor.LockContentionCount > before;
-            Thread.Sleep(3_000);
-        }), new FrayConfiguration
-        {
-            Iterations = 1,
-            Scheduler = SchedulerKind.Fifo,
-            IterationTimeoutMs = 8_000,
-        });
+            var before = Monitor.LockContentionCount;
+            var hasAnybodyWaited = false;
+            result = FrayTestRunner.Run(() => target(() =>
+            {
+                var beforeCall = Monitor.LockContentionCount;
+                hasAnybodyWaited = beforeCall > before;
+                try
+                {
+                    Thread.Sleep(3_000);
+                }
+                finally
+                {
+                    hasAnybodyElseWaited = Monitor.LockContentionCount > beforeCall;
+                }
+            }), new FrayConfiguration
+            {
+                Iterations = 1,
+                Scheduler = SchedulerKind.Fifo,
+                IterationTimeoutMs = 8_000,
+            });
+            Assert.True(hasAnybodyWaited);
+            attempts++;
+        }
+        while (result.BugFound != null && hasAnybodyElseWaited && attempts < 5); // For example, another test.
         GC.KeepAlive(former);
         Assert.True(result.BugFound == null, result.ErrorReport);
-        Assert.True(hasAnybodyWaited);
     }
 
     /// <summary>

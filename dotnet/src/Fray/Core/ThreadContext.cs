@@ -14,9 +14,7 @@ namespace Fray.Core;
 /// </summary>
 public sealed class ThreadContext
 {
-    // Counting handoff signal: an Unblock may arrive just before the thread
-    // parks itself, so a plain event is not enough (mirrors core's Sync).
-    private readonly SemaphoreSlim _signal = new(0);
+    private readonly ThreadSignal _signal = new();
 
     /// <summary>How often it was the turn of the thread since it was parked.</summary>
     private int _turns;
@@ -307,15 +305,16 @@ public sealed class ThreadContext
         using var engineScope = FrayRuntime.EnterEngine();
         while (true)
         {
+            Interlocked.Exchange(ref _request, null)?.Invoke();
+            // Its turn may have come before it got here.
+            if (Volatile.Read(ref _turns) > 0)
+            {
+                Interlocked.Decrement(ref _turns);
+                return;
+            }
             try
             {
                 _signal.Wait();
-                Interlocked.Exchange(ref _request, null)?.Invoke();
-                if (Volatile.Read(ref _turns) > 0)
-                {
-                    Interlocked.Decrement(ref _turns);
-                    return;
-                }
             }
             catch (ThreadInterruptedException)
             {
@@ -329,7 +328,7 @@ public sealed class ThreadContext
     public void Unblock()
     {
         Interlocked.Increment(ref _turns);
-        _signal.Release();
+        _signal.Give();
     }
 
     /// <summary>
@@ -338,7 +337,7 @@ public sealed class ThreadContext
     internal void RunWhileParked(Action request)
     {
         Volatile.Write(ref _request, request);
-        _signal.Release();
+        _signal.Give();
     }
 
     /// <summary>

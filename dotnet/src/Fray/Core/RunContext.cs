@@ -437,12 +437,12 @@ public sealed class RunContext
     /// Entry point of a controlled child thread: registers itself on its own OS
     /// thread, signals the parent, and parks until the scheduler picks it.
     /// </summary>
-    public void ThreadRun(ThreadContext context, ManualResetEventSlim started)
+    internal void ThreadRun(ThreadContext context, ThreadSignal started)
     {
         FrayRuntime.CurrentThreadContext = context;
         UncontrolledCode.ExcludeCurrentThread();
         context.State = FrayThreadState.Runnable;
-        started.Set();
+        started.Give();
         context.Block();
     }
 

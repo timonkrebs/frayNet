@@ -18,7 +18,7 @@ public static class ControlledThread
     {
         public RunContext? RunContext;
         public ThreadContext? Context;
-        public readonly ManualResetEventSlim Started = new(false);
+        public readonly ThreadSignal Started = new();
         public volatile bool Completed;
     }
 

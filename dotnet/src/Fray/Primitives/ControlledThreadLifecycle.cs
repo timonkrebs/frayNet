@@ -33,10 +33,10 @@ internal static class ControlledThreadLifecycle
         : Interrupts.None;
 
     /// <summary>To be called right after a thread was started. It registers itself, and waits for its turn.</summary>
-    internal static void WaitForStart(ManualResetEventSlim started)
+    internal static void WaitForStart(ThreadSignal started)
     {
         RealWait.Uninterrupted(started.Wait);
-        // .NET uses locks to start a thread, for which one of the two sometimes has to wait.
+        // .NET may also use locks to start a thread, for which one of the two has to wait.
         FrayRuntime.CurrentThreadContext!.Presence.CountContentions();
     }
 
@@ -47,7 +47,7 @@ internal static class ControlledThreadLifecycle
     /// Called when the thread is about to end; null if nobody can wait for that.
     /// </param>
     internal static void RunControlledBody(RunContext runContext, ThreadContext context,
-        ManualResetEventSlim started, Action<Action> body, Action? completed)
+        ThreadSignal started, Action<Action> body, Action? completed)
     {
         byte local = 0;
         OwnStack.StartsBelow(ref local);
@@ -102,7 +102,7 @@ internal static class ControlledThreadLifecycle
     }
 
     internal static void RunControlledBody(RunContext runContext, ThreadContext context,
-        ManualResetEventSlim started, Action body, Action? completed) =>
+        ThreadSignal started, Action body, Action? completed) =>
         RunControlledBody(runContext, context, started, waitForItsTurn =>
         {
             waitForItsTurn();

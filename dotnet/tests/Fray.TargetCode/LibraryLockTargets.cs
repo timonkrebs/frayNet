@@ -295,6 +295,17 @@ public static class LibraryLockTargets
         Expect(count == 2, $"The count is {count}.");
     }
 
+    /// <param name="call">Takes some time in reality.</param>
+    public static void SomebodyCompletesATaskAfterACall(Func<Task> getTask, Action call, Action complete)
+    {
+        var task = getTask();
+        Run(() =>
+        {
+            call();
+            complete();
+        }, () => task.Wait());
+    }
+
     /// <summary>There is nobody else who could go on.</summary>
     public static void OneThreadAlone()
     {

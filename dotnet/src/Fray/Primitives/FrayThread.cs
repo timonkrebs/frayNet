@@ -13,7 +13,7 @@ public sealed class FrayThread
 
     private readonly Action _body;
     private readonly Thread _thread;
-    private readonly ManualResetEventSlim _started = new(false);
+    private readonly ThreadSignal _started = new();
     private RunContext? _runContext;
     private ThreadContext? _context;
     private volatile bool _completed;
