@@ -368,11 +368,12 @@ internal class FrayFactTargets
     [FrayFact(Iterations = 1, AllowUncontrolledThreads = true)]
     public void AllowedPlainThread() => PlainThread();
 
+    // If it were already over when it returns, there would be nothing to wait for.
     [FrayFact(Iterations = 1)]
-    public async Task PlainAsyncCode() => await Task.Delay(1);
+    public async Task PlainAsyncCode() => await Task.Delay(Timeout.Infinite);
 
     [FrayFact(Iterations = 1, AllowUncontrolledThreads = true)]
-    public Task AllowedPlainAsyncCode() => PlainAsyncCode();
+    public async Task AllowedPlainAsyncCode() => await Task.Delay(1);
 
     [FrayFact(Iterations = 100, Seed = 1)]
     public void CollectionRace()

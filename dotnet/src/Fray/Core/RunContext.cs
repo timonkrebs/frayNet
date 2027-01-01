@@ -1461,7 +1461,7 @@ public sealed class RunContext
             var e = new DeadlockException();
             ReportError(e);
             cleanUp();
-            throw e;
+            throw Abort(_registeredThreads[_currentThreadIndex], e);
         }
     }
 
@@ -1639,6 +1639,11 @@ public sealed class RunContext
                 ForceUnblockAllBlockedThreads();
                 return ChooseNextThread(currentThread, isAway);
             }
+            if (!isAway && !currentThread.IsEnding)
+            {
+                // This unwinds the thread, like the others.
+                currentThread.IsAborted = true;
+            }
             throw deadlock;
         }
 
@@ -1720,7 +1725,7 @@ public sealed class RunContext
     {
         // Nothing may depend on whether a static constructor has already run before.
         var steps = currentThread.StaticConstructorDepth > 0 ? ++_stepsOfStaticConstructors : ++Step;
-        if (steps > _maxSteps && !currentThread.IsExiting && currentThread.State != FrayThreadState.MainExiting)
+        if (steps > _maxSteps && !currentThread.IsEnding)
         {
             throw Abort(currentThread, CutOff());
         }
@@ -1751,7 +1756,7 @@ public sealed class RunContext
 
     private static void GoOnUnwinding(ThreadContext thread)
     {
-        if (thread is { Unwinding: { } reason, IsExiting: false, State: not FrayThreadState.MainExiting })
+        if (thread is { Unwinding: { } reason, IsEnding: false })
         {
             thread.Unwinding = null;
             throw Abort(thread, reason);

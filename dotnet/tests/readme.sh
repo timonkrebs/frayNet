@@ -131,7 +131,7 @@ EOF
 echo "Without rewriting, Fray says so."
 run dotnet test Shop.Tests
 expect "StockTests.NeverSellsTooMuch [FAIL]" "Not rewritten: Shop.dll, Shop.Tests.dll" \
-  "TransferTests.NoMoneyGetsLost(amount: 10) [FAIL]" "the assembly Shop was not rewritten with fray-rewrite"
+  "TransferTests.NoMoneyGetsLost(amount: 10) [FAIL]" "Fray cannot check this test."
 
 add_to_tests "$(snippet '<Target Name="RewriteForFray"')"
 
