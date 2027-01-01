@@ -6,26 +6,39 @@ namespace Fray.Core;
 /// </summary>
 internal sealed class LearnedPatience
 {
-    private readonly double _minMs;
+    /// <summary>After it has been worth it again and again, it takes more than one exception until it is less.</summary>
+    private const double Reserve = 32;
 
-    public LearnedPatience(double maxMs, double minMs)
+    private readonly double _minMs;
+    private readonly double _factor;
+    private double _milliseconds;
+
+    /// <param name="factor">How much one case counts.</param>
+    public LearnedPatience(double maxMs, double minMs, double factor = 4)
     {
-        MaxMilliseconds = Milliseconds = maxMs;
+        MaxMilliseconds = _milliseconds = maxMs;
         _minMs = minMs;
+        _factor = factor;
     }
 
     public double MaxMilliseconds { get; }
 
-    public double Milliseconds { get; private set; }
+    public double Milliseconds => Math.Min(MaxMilliseconds, _milliseconds);
 
     /// <summary>Whether the latest time was in vain.</summary>
-    public bool HasLost => Milliseconds < MaxMilliseconds;
+    public bool HasLost => _milliseconds < MaxMilliseconds;
 
-    public void Lose() => Milliseconds = Math.Max(_minMs, Milliseconds / 4);
+    public void Lose() => _milliseconds = Math.Max(_minMs, _milliseconds / _factor);
 
-    public void Renew() => Milliseconds = MaxMilliseconds;
+    /// <summary>
+    /// It was worth it, or at least it looked like that. In contrast to <see cref="Renew()"/>, this is not more than one case
+    /// among others.
+    /// </summary>
+    public void Win() => _milliseconds = Math.Min(Reserve * MaxMilliseconds, _milliseconds * _factor);
+
+    public void Renew() => _milliseconds = MaxMilliseconds;
 
     /// <summary>The same if it only takes so long.</summary>
     public void Renew(double milliseconds) =>
-        Milliseconds = Math.Min(MaxMilliseconds, Math.Max(Milliseconds, 4 * milliseconds));
+        _milliseconds = Math.Min(MaxMilliseconds, Math.Max(Milliseconds, 4 * milliseconds));
 }

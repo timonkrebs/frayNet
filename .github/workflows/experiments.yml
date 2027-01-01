@@ -90,6 +90,10 @@ jobs:
         if: always()
         shell: bash
         run: VERSIONS="8 10 11" experiments/suite.sh dotnet Release 12 1 "FullyQualifiedName~LibraryLockTests"
+      - name: What Fray learns from slow calls
+        if: always()
+        shell: bash
+        run: VERSIONS="8 10 11" experiments/patience.sh 5
   # Do real packages work that use locks of their own?
   packages:
     if: contains(github.event.head_commit.message, 'the packages experiment')

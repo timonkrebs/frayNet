@@ -97,7 +97,7 @@ internal sealed class Lookout
 
         WithWork = new(maxMs: LimitTo(5000), minMs: LimitTo(500));
         WithSpinning = new(maxMs: LimitTo(500), minMs: LimitTo(100));
-        WithTime = new(maxMs: LimitTo(5000), minMs: 1);
+        WithTime = new(maxMs: LimitTo(5000), minMs: 1, factor: 2);
         WithDeadlocks = new(maxMs: LimitTo(15_000, PartForDeadlock), minMs: LimitTo(500, PartForDeadlock));
     }
 
@@ -121,12 +121,13 @@ internal sealed class Lookout
 
     /// <summary>
     /// For all threads together that others have gone on without while there is nothing left to do but wait for them, or for
-    /// time to pass.
+    /// time to pass. If this is too short, timeouts of the test elapse although nobody is late. And nobody can tell for sure
+    /// why somebody has come back, above all on a machine that is busy. So one case does not count that much.
     /// </summary>
     public LearnedPatience WithTime { get; }
 
     /// <summary>The same if they probably wait for a lock that one of the others has.</summary>
-    public LearnedPatience WithLocks { get; } = new(maxMs: 50, minMs: 1);
+    public LearnedPatience WithLocks { get; } = new(maxMs: 50, minMs: 1, factor: 2);
 
     /// <summary>If they do not come back within that time, this is a deadlock.</summary>
     public LearnedPatience WithDeadlocks { get; }

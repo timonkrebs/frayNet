@@ -30,6 +30,14 @@ internal sealed class Absences
     private const double MaxTimeToArriveMs = 2;
 
     /// <summary>
+    /// The same for somebody who wakes up by itself while the machine is busy. On Windows, the next one does so 15.6 ms later.
+    /// </summary>
+    private const double MaxDelayMs = 10;
+
+    /// <summary>It is not worth more than this part of the time for which the others have waited before.</summary>
+    private const double PartForDelay = 0.2;
+
+    /// <summary>
     /// If somebody waits for something that is none of the business of the others, it takes at most so many times as much
     /// time as it should. No timeout elapses before that.
     /// </summary>
@@ -331,32 +339,40 @@ internal sealed class Absences
             return;
         }
         var start = Stopwatch.GetTimestamp();
-        var limitMs = Math.Min(milliseconds, patienceLeftMs);
-        if (_elsewhere.Wait(() => AnyIsBack, limitMs) || ArrivesAtTheSameTime(limitMs))
+        var isBack = _elsewhere.Wait(() => AnyIsBack, Math.Min(milliseconds, patienceLeftMs)) || ArrivesAtTheSameTime(start);
+        var time = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        if (isBack)
         {
-            patience.Renew();
+            // At the beginning, the latest step of the others may have helped.
+            if (time > MaxTimeToArriveMs)
+            {
+                patience.Win();
+            }
             return;
         }
-        _all.ForEach(absence => absence.InVain = patience);
-        patienceLeftMs -= Stopwatch.GetElapsedTime(start).TotalMilliseconds;
-        if (patienceLeftMs <= 0)
+        patienceLeftMs -= time;
+        var isOver = patienceLeftMs <= 0;
+        if (isOver)
         {
             patience.Lose();
         }
+        // It only counts once.
+        _all.ForEach(absence => absence.InVain = isOver ? null : patience);
     }
 
     /// <summary>
     /// Whoever only waits for time to pass often wakes up at the same moment as the one that has just waited in vain, above
     /// all on Windows. Otherwise, it would look as if the next step of the others had helped.
     /// </summary>
-    private bool ArrivesAtTheSameTime(double milliseconds)
+    /// <param name="start">When the wait has begun.</param>
+    private bool ArrivesAtTheSameTime(long start)
     {
-        var start = Stopwatch.GetTimestamp();
-        var limitMs = Math.Min(MaxTimeToArriveMs, milliseconds / 5);
+        var end = Stopwatch.GetTimestamp();
+        var limitMs = Math.Min(MaxDelayMs, PartForDelay * Stopwatch.GetElapsedTime(start, end).TotalMilliseconds);
         var spinner = new SpinWait();
         while (!AnyIsBack)
         {
-            if (Stopwatch.GetElapsedTime(start).TotalMilliseconds > limitMs)
+            if (Stopwatch.GetElapsedTime(end).TotalMilliseconds > limitMs)
             {
                 return false;
             }

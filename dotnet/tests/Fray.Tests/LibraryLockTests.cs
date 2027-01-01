@@ -364,6 +364,36 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
         WithoutFray.RunWithTimeouts(() => target(() => Thread.Sleep(20), how));
     }
 
+    /// <summary>
+    /// If a call comes to its end right after somebody else has done something, this can be the reason for it. Then it would
+    /// have been in vain to wait for it. But on a machine that is busy, it often only looks like that.
+    /// </summary>
+    /// <param name="slowCalls">How often it does not look like that before.</param>
+    [Theory]
+    [InlineData(0, 3)]
+    [InlineData(8, 4)]
+    public void SomeCoincidencesDoNotMatter(int slowCalls, int coincidences)
+    {
+        var target = Target<Action<Action, Action>>("TimePassesDuringACall");
+        FrayResult result;
+        var attempts = 0;
+        do
+        {
+            var iteration = 0;
+            result = Explore(() =>
+            {
+                using var signal = new SemaphoreSlim(0);
+                var isCoincidence = iteration >= slowCalls && iteration < slowCalls + coincidences;
+                Action call = isCoincidence ? signal.Wait : () => Thread.Sleep(iteration < slowCalls ? 150 : 500);
+                target(call, () => signal.Release());
+                iteration++;
+            }, iterations: slowCalls + coincidences + 1);
+            attempts++;
+        }
+        while (result.BugFound != null && attempts < 3); // There can be more of them than that.
+        Assert.True(result.BugFound == null, result.ErrorReport);
+    }
+
     /// <summary>The loop only takes more steps than it gets.</summary>
     [Fact]
     public void ALoopThatWaitsForALibraryIsNoLivelock()
@@ -691,7 +721,7 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
             {
                 LetSomebodyWaitForALock();
                 // Even if the machine is busy, Fray has a look at the thread before it begins to wait.
-                Work(milliseconds: 500);
+                Work(milliseconds: 250);
                 Thread.Sleep(3_000);
             }, "Callback"), new FrayConfiguration
             {

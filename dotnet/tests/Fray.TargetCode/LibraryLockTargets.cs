@@ -467,11 +467,14 @@ public static class LibraryLockTargets
     public static void ALibraryPutsOffAnInterrupt(Action call)
     {
         // On Windows, Thread.Sleep of .NET 11.0.1 can miss an interrupt.
-        using var never = new ManualResetEvent(false);
+        var never = new object();
         var thread = new Thread(() =>
         {
             call();
-            Throws<ThreadInterruptedException>(() => never.WaitOne());
+            lock (never)
+            {
+                Throws<ThreadInterruptedException>(() => Monitor.Wait(never));
+            }
             Thread.Sleep(1);
         });
         thread.Start();
@@ -698,6 +701,26 @@ public static class LibraryLockTargets
         }
         thread.Join();
         Expect(!isLate, "The timer was faster.");
+    }
+
+    /// <param name="call">Takes some time in reality, or needs something that <paramref name="report"/> does.</param>
+    /// <param name="report">Is called again and again until the call has to be over.</param>
+    public static void TimePassesDuringACall(Action call, Action report)
+    {
+        var isDone = false;
+        var thread = new Thread(() =>
+        {
+            call();
+            Volatile.Write(ref isDone, true);
+        });
+        thread.Start();
+        for (var i = 0; i < 100; i++)
+        {
+            Thread.Sleep(10);
+            report();
+        }
+        Expect(Volatile.Read(ref isDone), "The call took too long.");
+        thread.Join();
     }
 
     // -----------------------------------------------------------------
