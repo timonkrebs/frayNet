@@ -1,3 +1,4 @@
+using System.Threading.Channels;
 using static Fray.TargetCode.Check;
 
 namespace Fray.TargetCode;
@@ -86,6 +87,101 @@ public static class AwaiterTargets
 
         Run().ConfigureAwait(ConfigureAwaitOptions.ForceYielding).GetAwaiter().GetResult();
         Expect(steps == 3, $"Only took {steps} steps.");
+    }
+
+    /// <summary>Nobody else would get anywhere if these loops did not let them.</summary>
+    public static void AsksEveryKindOfAwaiter()
+    {
+        var done = 0;
+        void Finish() => done++;
+        int Get() => ++done;
+
+        var task = CompleteLater(Finish).GetAwaiter();
+        while (!task.IsCompleted)
+        {
+        }
+        var configuredTask = CompleteLater(Finish).ConfigureAwait(false).GetAwaiter();
+        while (!configuredTask.IsCompleted)
+        {
+        }
+        var taskWithResult = ReturnLater(Get).GetAwaiter();
+        while (!taskWithResult.IsCompleted)
+        {
+        }
+        var configuredTaskWithResult = ReturnLater(Get).ConfigureAwait(false).GetAwaiter();
+        while (!configuredTaskWithResult.IsCompleted)
+        {
+        }
+        var valueTask = CompleteValueLater(Finish).GetAwaiter();
+        while (!valueTask.IsCompleted)
+        {
+        }
+        var configuredValueTask = CompleteValueLater(Finish).ConfigureAwait(false).GetAwaiter();
+        while (!configuredValueTask.IsCompleted)
+        {
+        }
+        var valueTaskWithResult = ReturnValueLater(Get).GetAwaiter();
+        while (!valueTaskWithResult.IsCompleted)
+        {
+        }
+        var configuredValueTaskWithResult = ReturnValueLater(Get).ConfigureAwait(false).GetAwaiter();
+        while (!configuredValueTaskWithResult.IsCompleted)
+        {
+        }
+        Expect(done == 8, $"Only {done} of them are done.");
+    }
+
+    /// <summary>The same for a value task without a task, for two awaiters at once, and for a clock.</summary>
+    public static void AsksSeveralAwaiters()
+    {
+        var channel = Channel.CreateUnbounded<int>();
+        var item = channel.Reader.ReadAsync().GetAwaiter();
+        var writer = Task.Run(() => channel.Writer.TryWrite(1)).GetAwaiter();
+        while (!item.IsCompleted || !writer.IsCompleted)
+        {
+        }
+        Expect(item.GetResult() == 1 && writer.GetResult(), "It is another item.");
+
+        var start = Environment.TickCount64;
+        var delay = Task.Delay(50).GetAwaiter();
+        while (!delay.IsCompleted)
+        {
+        }
+        Expect(Environment.TickCount64 - start >= 30, "It was too early.");
+    }
+
+    private static int _steps;
+
+    /// <summary>The answer is always the same.</summary>
+    public static void AsksAnAwaiter(string how)
+    {
+        var task = new TaskCompletionSource().Task;
+        var awaiter = task.GetAwaiter();
+        var other = new ValueTask(new TaskCompletionSource().Task).GetAwaiter();
+        static async Task Await(Task task) => await task;
+
+        switch (how)
+        {
+            case "once":
+                _ = awaiter.IsCompleted;
+                break;
+            case "twice":
+                _ = awaiter.IsCompleted;
+                _ = awaiter.IsCompleted;
+                break;
+            case "two of them":
+                _ = awaiter.IsCompleted;
+                _ = other.IsCompleted;
+                break;
+            case "before and after a step":
+                _ = awaiter.IsCompleted;
+                Interlocked.Increment(ref _steps);
+                _ = awaiter.IsCompleted;
+                break;
+            case "with await":
+                _ = Await(task);
+                break;
+        }
     }
 
     public static void AnInterruptEndsTheWait()

@@ -35,6 +35,8 @@ public class UncontrolledApiTests : IClassFixture<RewrittenAssemblyFixture>
             "Unsupported System.Threading.WaitHandle: SafeWaitHandle, WaitOne()",
             "Unsupported [MethodImpl(MethodImplOptions.Synchronized)]: UncontrolledTargets.LocksTheType",
             "Unsupported class derived from System.Threading.EventWaitHandle: CountingEvent",
+            "NoSchedulingPoint GetAwaiter().IsCompleted: AwaiterTargets.AsksAnAwaiter, " +
+                "AwaiterTargets.AsksEveryKindOfAwaiter, AwaiterTargets.AsksSeveralAwaiters",
             "NoSchedulingPoint System.Threading.CancellationToken: ThrowIfCancellationRequested()",
 #if NET11_0_OR_GREATER
             "NoSchedulingPoint System.Threading.Interlocked: Or(ref T, T)",

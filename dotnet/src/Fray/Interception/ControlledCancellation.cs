@@ -121,9 +121,9 @@ public static class ControlledCancellationTokenSource
 
     public static bool GetIsCancellationRequested(CancellationTokenSource source)
     {
+        using var call = RunContext.BeginCall();
         if (!source.IsCancellationRequested && FrayRuntime.ControlledContext() is { } runContext)
         {
-            using var call = RunContext.BeginCall();
             runContext.ForeignTimeouts.LookAt(source);
             runContext.BeforeObjectOperation(source, MemoryOpType.MemoryRead);
             if (!runContext.Polled(source.IsCancellationRequested))
@@ -339,11 +339,11 @@ public static class ControlledCancellationToken
 {
     public static bool GetIsCancellationRequested(ref CancellationToken token)
     {
+        using var call = RunContext.BeginCall();
         // Also for a token that is never canceled: a loop that asks for it lets
         // the others go on.
         if (!token.IsCancellationRequested && FrayRuntime.ControlledContext() is { } runContext)
         {
-            using var call = RunContext.BeginCall();
             runContext.ForeignTimeouts.LookAt(token);
             var source = CancellationCallbacks.SourceOf(token);
             runContext.BeforeObjectOperation(source, MemoryOpType.MemoryRead);
@@ -492,6 +492,7 @@ internal static class CancellationCallbacks
     public static CancellationTokenRegistration Register(CancellationToken token,
         Func<Action<Action>, CancellationTokenRegistration> register)
     {
+        using var call = RunContext.BeginCall();
         if (FrayRuntime.ControlledContext() is { } runContext)
         {
             runContext.ForeignTimeouts.LookAt(token);

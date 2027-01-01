@@ -23,6 +23,7 @@ public static class ControlledLazyInitializer
 
     public static T EnsureInitialized<T>(ref T? target, Func<T> valueFactory) where T : class
     {
+        using var call = RunContext.BeginCall();
         ControlledInterlocked.Hook();
         return LazyInitializer.EnsureInitialized(ref target, Observable(valueFactory));
     }
@@ -41,25 +42,36 @@ public static class ControlledLazyInitializer
 
     public static T EnsureInitialized<T>(ref T target, ref bool initialized, ref object? syncLock)
     {
-        ControlledInterlocked.Hook();
-        using var modelLock = new ModelLock(Volatile.Read(ref initialized), ref syncLock);
+        using var modelLock = LockUnless(ref initialized, ref syncLock);
         return LazyInitializer.EnsureInitialized(ref target!, ref initialized, ref syncLock);
     }
 
     public static T EnsureInitialized<T>(ref T target, ref bool initialized, ref object? syncLock,
         Func<T> valueFactory)
     {
-        ControlledInterlocked.Hook();
-        using var modelLock = new ModelLock(Volatile.Read(ref initialized), ref syncLock);
+        using var modelLock = LockUnless(ref initialized, ref syncLock);
         return LazyInitializer.EnsureInitialized(ref target!, ref initialized, ref syncLock,
             Observable(valueFactory));
     }
 
     public static T EnsureInitialized<T>(ref T? target, ref object? syncLock, Func<T> valueFactory) where T : class
     {
-        ControlledInterlocked.Hook();
-        using var modelLock = new ModelLock(Volatile.Read(ref target) != null, ref syncLock);
+        using var modelLock = LockUnlessSet(ref target, ref syncLock);
         return LazyInitializer.EnsureInitialized(ref target, ref syncLock, Observable(valueFactory));
+    }
+
+    private static ModelLock LockUnless(ref bool isInitialized, ref object? syncLock)
+    {
+        using var call = RunContext.BeginCall();
+        ControlledInterlocked.Hook();
+        return new ModelLock(Volatile.Read(ref isInitialized), ref syncLock);
+    }
+
+    private static ModelLock LockUnlessSet<T>(ref T? target, ref object? syncLock) where T : class
+    {
+        using var call = RunContext.BeginCall();
+        ControlledInterlocked.Hook();
+        return new ModelLock(Volatile.Read(ref target) != null, ref syncLock);
     }
 
     /// <summary>If the target is not initialized yet, .NET takes the lock and creates it if necessary.</summary>

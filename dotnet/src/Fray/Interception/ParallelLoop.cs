@@ -416,6 +416,7 @@ internal static class ParallelLoop
     /// <summary>If all threads only failed because of the cancellation, the caller gets one of their exceptions.</summary>
     private static void Throw(AggregateException exception, CancellationToken token)
     {
+        using var call = RunContext.BeginCall();
         var isCanceled = token.IsCancellationRequested && exception.InnerExceptions.All(inner =>
             inner is OperationCanceledException canceled && canceled.CancellationToken == token);
         ExceptionDispatchInfo.Throw(isCanceled ? exception.InnerExceptions[0] : exception);

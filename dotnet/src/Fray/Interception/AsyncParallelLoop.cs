@@ -101,6 +101,7 @@ internal sealed class AsyncParallelLoop<TItem>
     /// <summary>A scheduling point.</summary>
     private bool HasToEnd()
     {
+        using var call = RunContext.BeginCall();
         _runContext.BeforeObjectOperation(_cancellation, MemoryOpType.MemoryRead);
         return _cancellation.IsCancellationRequested;
     }
@@ -198,8 +199,13 @@ internal sealed class AsyncParallelLoop<TItem>
 
     private void Complete()
     {
-        ControlledTask.BeforeCompletion(_end.Task);
-        if (_token.IsCancellationRequested)
+        bool isCanceled;
+        using (RunContext.BeginCall())
+        {
+            ControlledTask.BeforeCompletion(_end.Task);
+            isCanceled = _token.IsCancellationRequested;
+        }
+        if (isCanceled)
         {
             _end.SetCanceled(_token);
         }

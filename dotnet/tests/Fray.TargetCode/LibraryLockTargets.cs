@@ -650,9 +650,8 @@ public static class LibraryLockTargets
         var isOver = false;
         var worker = new Thread(() =>
         {
-            for (var i = 0; i < 200; i++)
+            for (var i = 0; i < 200 && !Volatile.Read(ref isOver); i++)
             {
-                Thread.MemoryBarrier(); // Others can go first.
                 release();
             }
             Volatile.Write(ref isOver, true);

@@ -384,7 +384,7 @@ public static class ControlledBlockingCollection
     public static IEnumerable<T> GetConsumingEnumerable<T>(BlockingCollection<T> collection,
         CancellationToken cancellationToken)
     {
-        if (collection.IsCompleted)
+        if (IsCompletedAlready(collection))
         {
             yield break;
         }
@@ -392,6 +392,12 @@ public static class ControlledBlockingCollection
         {
             yield return item;
         }
+    }
+
+    private static bool IsCompletedAlready<T>(BlockingCollection<T> collection)
+    {
+        using var call = RunContext.BeginCall();
+        return collection.IsCompleted;
     }
 
     // -----------------------------------------------------------------
