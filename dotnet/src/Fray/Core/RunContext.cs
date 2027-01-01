@@ -1010,7 +1010,7 @@ public sealed class RunContext
             signalContext.UnblockThread(context, InterruptionType.Force);
             var locked = lockContext.Lock(context, shouldBlock: false, lockBecauseOfWait: true, canInterrupt: false);
             VerifyOrReport(locked, "Lock must be available after forced wakeup.");
-            context.PendingOperation = new ThreadResumeOperation(true);
+            context.PendingOperation = new ThreadResumeOperation(true, lockContext);
             context.State = FrayThreadState.Running;
         });
 
@@ -1725,10 +1725,10 @@ public sealed class RunContext
         switch (nextThread.PendingOperation)
         {
             case ObjectWakeBlocked wake:
-                nextThread.PendingOperation = new ThreadResumeOperation(wake.NoTimeout);
+                nextThread.PendingOperation = new ThreadResumeOperation(wake.NoTimeout, wake.ObjectContext.LockContext);
                 break;
             case ConditionWakeBlocked wake:
-                nextThread.PendingOperation = new ThreadResumeOperation(wake.NoTimeout);
+                nextThread.PendingOperation = new ThreadResumeOperation(wake.NoTimeout, wake.ConditionContext.LockContext);
                 break;
         }
     }

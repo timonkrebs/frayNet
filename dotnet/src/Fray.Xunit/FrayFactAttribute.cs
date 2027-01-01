@@ -29,14 +29,14 @@ public class FrayFactAttribute : FactAttribute
     /// <summary>Seed for reproducible exploration; random when left unset.</summary>
     public int Seed { get; set; } = NoSeed;
 
-    public SchedulerKind Scheduler { get; set; } = SchedulerKind.Random;
+    public SchedulerKind Scheduler { get; set; } = SchedulerKind.Pos;
 
     /// <summary>
     /// Cuts an iteration off after this many scheduling steps; 0 disables the
-    /// limit. With the Random scheduler this fails the test as a possible endless
-    /// loop. With another one, or while a thread waits for a timeout, the test only
-    /// fails if no iteration finished, and otherwise its output says how many were
-    /// cut off.
+    /// limit. With the Pos and Random schedulers this fails the test as a possible
+    /// endless loop. With another one, or while a thread waits for a timeout, the
+    /// test only fails if no iteration finished, and otherwise its output says how
+    /// many were cut off.
     /// </summary>
     public int MaxScheduledSteps { get; set; } = 100_000;
 

@@ -15,6 +15,9 @@ namespace Fray.Core.Operations;
 /// </summary>
 public abstract class Operation
 {
+    /// <summary>The lock that the thread is about to take, if it is free.</summary>
+    internal virtual int? Lock => null;
+
     public override string ToString() => GetType().Name;
 }
 
@@ -86,12 +89,6 @@ public sealed class ThreadStartOperation : NonRacingOperation
 {
     public int ParentIndex { get; }
 
-    /// <summary>
-    /// Whether the thread starts with a task. This matters to others, in contrast
-    /// to the start of a thread: they can cancel the task until then.
-    /// </summary>
-    public bool StartsTask { get; internal set; }
-
     public ThreadStartOperation(int parentIndex) => ParentIndex = parentIndex;
 }
 
@@ -100,7 +97,12 @@ public sealed class ThreadResumeOperation : NonRacingOperation
 {
     public bool NoTimeout { get; }
 
+    internal override int? Lock { get; }
+
     public ThreadResumeOperation(bool noTimeout) => NoTimeout = noTimeout;
+
+    /// <summary>The thread has waited for this lock, or has to take it back.</summary>
+    internal ThreadResumeOperation(bool noTimeout, LockContext @lock) : this(noTimeout) => Lock = @lock.ResourceInfo.Id;
 }
 
 /// <summary>A read or write to controlled shared memory.</summary>
@@ -319,6 +321,8 @@ public sealed class LockLockOperation : RacingOperation
         Name = lockObject.GetType().Name;
     }
 
+    internal override int? Lock => Resource;
+
     public override bool IsRacing(Operation op) =>
         op is LockLockOperation other && other.Resource == Resource;
 
@@ -458,6 +462,8 @@ public sealed class ObjectWakeBlocked : BlockedOperation
 
     internal override bool IsForLock => true;
 
+    internal override int? Lock => ObjectContext.LockContext.ResourceInfo.Id;
+
     public ObjectWakeBlocked(ObjectNotifyContext objectContext, bool noTimeout)
         : base(new ResourceInfo(objectContext.LockContext.ResourceInfo.Id, ResourceType.Condition), NotTimed)
     {
@@ -472,7 +478,7 @@ public sealed class ObjectWakeBlocked : BlockedOperation
         if (type == InterruptionType.Force)
         {
             ObjectContext.LockContext.WakingThreads.Remove(thread.Index);
-            thread.PendingOperation = new ThreadResumeOperation(NoTimeout);
+            thread.PendingOperation = new ThreadResumeOperation(NoTimeout, ObjectContext.LockContext);
             thread.State = FrayThreadState.Runnable;
         }
     }
@@ -503,6 +509,8 @@ public sealed class ConditionWakeBlocked : BlockedOperation
 
     internal override bool IsForLock => true;
 
+    internal override int? Lock => ConditionContext.LockContext.ResourceInfo.Id;
+
     public ConditionWakeBlocked(ConditionSignalContext conditionContext, bool noTimeout)
         : base(new ResourceInfo(conditionContext.ResourceId, ResourceType.Condition), NotTimed)
     {
@@ -515,7 +523,7 @@ public sealed class ConditionWakeBlocked : BlockedOperation
         if (type == InterruptionType.Force)
         {
             ConditionContext.LockContext.WakingThreads.Remove(thread.Index);
-            thread.PendingOperation = new ThreadResumeOperation(NoTimeout);
+            thread.PendingOperation = new ThreadResumeOperation(NoTimeout, ConditionContext.LockContext);
             thread.State = FrayThreadState.Runnable;
         }
     }

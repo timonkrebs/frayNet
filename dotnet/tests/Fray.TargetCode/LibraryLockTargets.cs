@@ -485,7 +485,13 @@ public static class LibraryLockTargets
             call();
             lock (never)
             {
-                Throws<ThreadInterruptedException>(() => Monitor.Wait(never));
+                Throws<ThreadInterruptedException>(() =>
+                {
+                    while (true)
+                    {
+                        Monitor.Wait(never);
+                    }
+                });
             }
             Thread.Sleep(1);
         });

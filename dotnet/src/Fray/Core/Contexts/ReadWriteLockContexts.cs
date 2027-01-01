@@ -96,7 +96,7 @@ public sealed class ReadLockContext : LockContext
         if ((waiter.CanInterrupt && type == InterruptionType.Interrupt) ||
             type is InterruptionType.Force or InterruptionType.ResourceAvailable or InterruptionType.Timeout)
         {
-            waiter.Thread.PendingOperation = new ThreadResumeOperation(type != InterruptionType.Timeout);
+            waiter.Thread.PendingOperation = new ThreadResumeOperation(type != InterruptionType.Timeout, this);
             waiter.Thread.State = FrayThreadState.Runnable;
             _lockWaiters.Remove(thread.Index);
         }
@@ -201,7 +201,7 @@ public sealed class WriteLockContext : LockContext
         if ((waiter.CanInterrupt && type == InterruptionType.Interrupt) ||
             type is InterruptionType.Force or InterruptionType.ResourceAvailable or InterruptionType.Timeout)
         {
-            waiter.Thread.PendingOperation = new ThreadResumeOperation(type != InterruptionType.Timeout);
+            waiter.Thread.PendingOperation = new ThreadResumeOperation(type != InterruptionType.Timeout, this);
             waiter.Thread.State = FrayThreadState.Runnable;
             _lockWaiters.Remove(thread.Index);
         }
@@ -219,7 +219,7 @@ public sealed class WriteLockContext : LockContext
         // Waking threads are write waiters as well.
         foreach (var thread in WakingThreads.Values)
         {
-            thread.PendingOperation = new ThreadResumeOperation(true);
+            thread.PendingOperation = new ThreadResumeOperation(true, this);
             thread.State = FrayThreadState.Runnable;
         }
     }

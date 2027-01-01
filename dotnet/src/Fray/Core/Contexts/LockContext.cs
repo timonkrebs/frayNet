@@ -154,7 +154,7 @@ public sealed class ReentrantLockContext : LockContext
             {
                 if (waiter.Thread.State != FrayThreadState.Completed)
                 {
-                    waiter.Thread.PendingOperation = new ThreadResumeOperation(true);
+                    waiter.Thread.PendingOperation = new ThreadResumeOperation(true, this);
                     waiter.Thread.State = FrayThreadState.Runnable;
                 }
             }
@@ -177,7 +177,7 @@ public sealed class ReentrantLockContext : LockContext
             type == InterruptionType.Force ||
             type == InterruptionType.Timeout)
         {
-            waiter.Thread.PendingOperation = new ThreadResumeOperation(type != InterruptionType.Timeout);
+            waiter.Thread.PendingOperation = new ThreadResumeOperation(type != InterruptionType.Timeout, this);
             waiter.Thread.State = FrayThreadState.Runnable;
             _lockWaiters.Remove(thread.Index);
         }

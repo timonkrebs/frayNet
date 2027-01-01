@@ -15,7 +15,7 @@ public class RendezvousTests : IClassFixture<RewrittenAssemblyFixture>
     private T Target<T>(string method) where T : Delegate =>
         _fixture.Assembly.GetType("Fray.TargetCode.RendezvousTargets")!.GetMethod(method)!.CreateDelegate<T>();
 
-    private static FrayResult Explore(Action target, int iterations = 300, SchedulerKind scheduler = SchedulerKind.Random) =>
+    private static FrayResult Explore(Action target, int iterations = 300, SchedulerKind scheduler = SchedulerKind.Pos) =>
         FrayTestRunner.Run(target, new FrayConfiguration { Iterations = iterations, Seed = 42, Scheduler = scheduler });
 
     [Theory]

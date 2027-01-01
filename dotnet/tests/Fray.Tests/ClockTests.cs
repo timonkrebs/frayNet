@@ -13,7 +13,7 @@ public class ClockTests : IClassFixture<RewrittenAssemblyFixture>
     private Action Target(string method) =>
         _fixture.Assembly.GetType("Fray.TargetCode.ClockTargets")!.GetMethod(method)!.CreateDelegate<Action>();
 
-    private static FrayResult Explore(Action target, SchedulerKind scheduler = SchedulerKind.Random) =>
+    private static FrayResult Explore(Action target, SchedulerKind scheduler = SchedulerKind.Pos) =>
         FrayTestRunner.Run(target, new FrayConfiguration { Iterations = 300, Seed = 42, Scheduler = scheduler });
 
     [Theory]

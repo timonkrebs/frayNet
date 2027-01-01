@@ -820,7 +820,8 @@ public static class LibraryTaskTargets
     });
 
     /// <param name="start">What it returns decides where the code goes on.</param>
-    public static void CountsAfterAwaiting(Func<Awaitable> start)
+    /// <param name="goesOnHere">Whether that is the same thread.</param>
+    public static void CountsAfterAwaiting(Func<Awaitable> start, bool goesOnHere)
     {
         var count = 0;
         async Task Count()
@@ -829,7 +830,7 @@ public static class LibraryTaskTargets
             count++;
         }
         var counts = new[] { Count(), Count() };
-        Expect(counts.All(task => task.IsCompleted) == (count == 2), "The code goes on elsewhere.");
+        Expect(!goesOnHere || counts.All(task => task.IsCompleted), "The code goes on elsewhere.");
         Task.WaitAll(counts);
         Expect(count == 2, "Both have waited.");
     }

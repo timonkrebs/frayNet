@@ -26,7 +26,7 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
         return () => target(kind);
     }
 
-    private static FrayResult Explore(Action target, SchedulerKind scheduler = SchedulerKind.Random, int iterations = 200,
+    private static FrayResult Explore(Action target, SchedulerKind scheduler = SchedulerKind.Pos, int iterations = 200,
         int timeoutMs = 60_000) => FrayTestRunner.Run(target, new FrayConfiguration
         {
             Iterations = iterations,
@@ -783,7 +783,7 @@ public class LibraryLockTests : IClassFixture<RewrittenAssemblyFixture>
         return result;
     }
 
-    private static void FindsAndReplays(Action target, string message, SchedulerKind scheduler = SchedulerKind.Random,
+    private static void FindsAndReplays(Action target, string message, SchedulerKind scheduler = SchedulerKind.Pos,
         Action<bool>? prepare = null)
     {
         var reports = Directory.CreateTempSubdirectory("fray-");

@@ -16,7 +16,7 @@ public class TimeTests : IClassFixture<RewrittenAssemblyFixture>
     private TDelegate Target<TDelegate>(string method) where TDelegate : Delegate =>
         _fixture.Assembly.GetType("Fray.TargetCode.TimeTargets")!.GetMethod(method)!.CreateDelegate<TDelegate>();
 
-    private static FrayResult Explore(Action target, SchedulerKind scheduler = SchedulerKind.Random, int iterations = 100) =>
+    private static FrayResult Explore(Action target, SchedulerKind scheduler = SchedulerKind.Pos, int iterations = 100) =>
         FrayTestRunner.Run(target, new FrayConfiguration
         {
             // This one takes several times as long.
@@ -214,7 +214,7 @@ public class TimeTests : IClassFixture<RewrittenAssemblyFixture>
         var target = Target<Action<Action<string, bool, Type?>>>("LooksAtTheClockInManyWays");
         var looks = new List<(string Way, bool HasSwitched, string? Caller)>();
         var result = Explore(() => target((way, hasSwitched, caller) => looks.Add((way, hasSwitched, caller?.Name))),
-            iterations: iterations);
+            SchedulerKind.Random, iterations);
         AssertPasses(result, SchedulerKind.Random);
 
         var ways = looks.GroupBy(look => look.Way).ToList();
@@ -234,7 +234,8 @@ public class TimeTests : IClassFixture<RewrittenAssemblyFixture>
     {
         var target = Target<Action<bool, Action<bool>>>("LooksAtTheClockVeryOften");
         var switches = 0;
-        var result = Explore(() => target(isUnderALock, hasSwitched => switches += hasSwitched ? 1 : 0), iterations: 1);
+        var result = Explore(() => target(isUnderALock, hasSwitched => switches += hasSwitched ? 1 : 0),
+            SchedulerKind.Random, iterations: 1);
         AssertPasses(result, SchedulerKind.Random);
         Assert.InRange(switches, minSwitches, isUnderALock ? 0 : 500);
     }
@@ -327,10 +328,10 @@ public class TimeTests : IClassFixture<RewrittenAssemblyFixture>
         try
         {
             var failure = FrayTestRunner.Run(Fail, new FrayConfiguration { ReportDirectory = directory.FullName });
-            AssertPasses(Explore(Sleep), SchedulerKind.Random);
+            AssertPasses(Explore(Sleep), SchedulerKind.Pos);
             var replay = FrayTestRunner.Run(Fail, FrayConfiguration.Replay(failure.ReportPath!));
             Assert.Equal(failure.BugFound!.Message, replay.BugFound?.Message);
-            AssertPasses(Explore(Sleep), SchedulerKind.Random);
+            AssertPasses(Explore(Sleep), SchedulerKind.Pos);
         }
         finally
         {
@@ -352,7 +353,7 @@ public class TimeTests : IClassFixture<RewrittenAssemblyFixture>
             Assert.InRange((latest - start).TotalMilliseconds, 1_000, 1_001);
         });
 
-        AssertPasses(result, SchedulerKind.Random);
+        AssertPasses(result, SchedulerKind.Pos);
     }
 
     [Fact]

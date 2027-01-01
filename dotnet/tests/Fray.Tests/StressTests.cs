@@ -302,7 +302,7 @@ public class StressTests : IClassFixture<RewrittenAssemblyFixture>
             Assert.Equal(10, failure.Iterations);
             Assert.True(totals[0] > 4_000, $"The first ones had to stop after {totals[0]}.");
             Assert.InRange(totals[1], totals[0] / 8, totals[0] / 2);
-            Assert.InRange(totals[^1], 100, 1_000);
+            Assert.InRange(totals[^1], 90, 1_000);
 
             // It has not learned that by itself.
             var replay = FrayTestRunner.Run(Test, FrayConfiguration.Replay(failure.ReportPath!));

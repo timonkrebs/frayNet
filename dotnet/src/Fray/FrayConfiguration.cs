@@ -14,7 +14,7 @@ public enum SchedulerKind
     /// <summary>Probabilistic Concurrency Testing (random priorities + switch points).</summary>
     Pct,
 
-    /// <summary>Partial Order Sampling (prioritizes racing operations).</summary>
+    /// <summary>Partial Order Sampling (random priorities, which change when operations race).</summary>
     Pos,
 
     /// <summary>Selectively Uniform Random Walk (uniform sampling of racing-operation interleavings).</summary>
@@ -31,7 +31,10 @@ public sealed class FrayConfiguration
     /// <summary>Maximum number of schedules to explore, at least 1.</summary>
     public int Iterations { get; set; } = 100;
 
-    public SchedulerKind Scheduler { get; set; } = SchedulerKind.Random;
+    /// <summary>
+    /// How to choose the thread that goes on. The default needs the fewest iterations to find most bugs.
+    /// </summary>
+    public SchedulerKind Scheduler { get; set; } = SchedulerKind.Pos;
 
     /// <summary>Overrides <see cref="Scheduler"/> with a custom scheduler.</summary>
     public Func<IRandomness, IScheduler>? SchedulerFactory { get; set; }
@@ -49,8 +52,9 @@ public sealed class FrayConfiguration
     /// <summary>
     /// Report an iteration that exceeds <see cref="MaxScheduledSteps"/> as a bug,
     /// unless a thread waits for a timeout that could still end it. Most conclusive
-    /// with <see cref="SchedulerKind.Random"/>: with the others, the very thread that a
-    /// correct spin-wait is waiting for may have to wait for thousands of steps itself.
+    /// with <see cref="SchedulerKind.Pos"/> and <see cref="SchedulerKind.Random"/>: with the
+    /// others, the very thread that a correct spin-wait is waiting for may have to wait for
+    /// thousands of steps itself.
     /// </summary>
     public bool ReportLivelocks { get; set; }
 

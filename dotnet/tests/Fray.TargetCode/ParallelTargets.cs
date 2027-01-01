@@ -1294,13 +1294,20 @@ public static class ParallelTargets
     public static void ChangesASetItGoesThrough()
     {
         var numbers = new HashSet<int> { 1, 2, 3 };
-        Parallel.ForEach(numbers, i =>
+        try
         {
-            lock (numbers)
+            Parallel.ForEach(numbers, i =>
             {
-                numbers.Add(-i);
-            }
-        });
+                lock (numbers)
+                {
+                    numbers.Add(-i);
+                }
+            });
+        }
+        catch (AggregateException e) when (e.InnerException is InvalidOperationException)
+        {
+            // It also notices some changes that do not happen at the same time.
+        }
     }
 
     public static void HoldsTheLockOfTheBody()

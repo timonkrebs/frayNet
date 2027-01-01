@@ -251,9 +251,10 @@ public class LibraryTaskTests : IClassFixture<RewrittenAssemblyFixture>
     [Fact]
     public void LibrariesCanHaveAwaiters()
     {
-        var counts = Target<Action<Func<Awaitable>>>("CountsAfterAwaiting");
-        void GoOnElsewhere() => counts(() => new Awaitable(continuation => ThreadPool.QueueUserWorkItem(_ => continuation())));
-        BehavesLikeInDotNet(() => counts(() => new Awaitable()));
+        var counts = Target<Action<Func<Awaitable>, bool>>("CountsAfterAwaiting");
+        void GoOnElsewhere() =>
+            counts(() => new Awaitable(continuation => ThreadPool.QueueUserWorkItem(_ => continuation())), false);
+        BehavesLikeInDotNet(() => counts(() => new Awaitable(), true));
         Assert.Equal("Both have waited.", Explore(GoOnElsewhere).BugFound?.Message);
     }
 

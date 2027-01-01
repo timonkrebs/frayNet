@@ -97,7 +97,7 @@ public class FrayTestCase : XunitTestCase
         Seed = _seed == FrayFactAttribute.NoSeed ? null : _seed,
         Scheduler = _scheduler,
         MaxScheduledSteps = _maxScheduledSteps,
-        ReportLivelocks = _scheduler == SchedulerKind.Random,
+        ReportLivelocks = _scheduler is SchedulerKind.Pos or SchedulerKind.Random,
         AllowUncontrolledThreads = _allowUncontrolledThreads,
         AllowCollectionRaces = _allowCollectionRaces,
         RealClocks = _realClocks,

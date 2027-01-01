@@ -41,6 +41,18 @@ public static class CollectionTargets
         Run(first, second);
     }
 
+    /// <summary>For a call that fails if the other one is already over.</summary>
+    private static void InAnyOrder(Action call)
+    {
+        try
+        {
+            call();
+        }
+        catch (Exception e) when (e is InvalidOperationException or ArgumentOutOfRangeException)
+        {
+        }
+    }
+
     private static (Action, Action)? CallsOfLists(string calls)
     {
         var list = new List<int> { 1, 2 };
@@ -63,9 +75,10 @@ public static class CollectionTargets
             "List<int>.Add and List<int>.Add" => (() => list.Add(3), () => list.Add(4)),
             "List<int>.Add and List<int>.Contains" => (() => list.Add(3), () => list.Contains(2)),
             "List<int>.Insert and List<int>.get_Item" => (() => list.Insert(0, 3), () => _ = list[0]),
-            "List<int>.Clear and List<int>.set_Item" => (list.Clear, () => list[0] = 3),
+            "List<int>.Clear and List<int>.set_Item" => (list.Clear, () => InAnyOrder(() => list[0] = 3)),
             "List<int>.Sort and List<int>.GetEnumerator" => (list.Sort, () => list.GetEnumerator()),
-            "List<int>.Reverse and List<int>.Enumerator.MoveNext" => (list.Reverse, () => enumerator.MoveNext()),
+            "List<int>.Reverse and List<int>.Enumerator.MoveNext" =>
+                (list.Reverse, () => InAnyOrder(() => enumerator.MoveNext())),
             "List<int>.Add and List<int>.Add (through an interface)" =>
                 (() => ((IList<int>)list).Add(3), () => ((IList)list).Add(4)),
             "List<string>.Add and List<string>.Add (in a generic method)" =>

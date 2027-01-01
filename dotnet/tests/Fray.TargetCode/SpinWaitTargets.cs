@@ -320,6 +320,27 @@ public static class SpinWaitTargets
         Expect(numbers.TryAdd(new SlowKey(), 1) && numbers.TryAdd(new SlowKey(), 2), "They are the same.");
     }
 
+    /// <summary>Nobody gives way to the thread that works. It takes about 2,000 steps.</summary>
+    public static void WaitForAFieldDuringALotOfWork()
+    {
+        var done = 0;
+        var isDone = false;
+        var waiters = Enumerable.Range(0, 3).Select(_ => new Thread(() =>
+        {
+            while (!Volatile.Read(ref isDone))
+            {
+            }
+            Expect(done == 2_000, "They go on too early.");
+        })).ToList();
+        waiters.ForEach(thread => thread.Start());
+        for (var i = 0; i < 2_000; i++)
+        {
+            Interlocked.Increment(ref done);
+        }
+        Volatile.Write(ref isDone, true);
+        waiters.ForEach(thread => thread.Join());
+    }
+
     // -----------------------------------------------------------------
     // Threads that take turns
     // -----------------------------------------------------------------
