@@ -89,17 +89,58 @@ EOF
   snippet NeverSellsTooMuch | sed 's/NeverSellsTooMuch/SellsTooMuch/; s/TakeOne()/TakeOneOfTheLast()/'
   echo "}"
 } > Shop.Tests/StockTests.cs
+cat > Shop/Bank.cs <<'EOF'
+namespace Shop;
+
+public class Bank
+{
+    private readonly Dictionary<string, int> _accounts = new();
+    private readonly SemaphoreSlim _gate = new(1);
+
+    public int Total => _accounts.Values.Sum();
+
+    public async Task OpenAccountsAsync(params string[] owners)
+    {
+        await Task.Yield();
+        foreach (var owner in owners) _accounts.Add(owner, 1_000);
+    }
+
+    public Task CloseAsync() => _gate.WaitAsync();
+
+    public async Task TransferAsync(string from, string to, int amount)
+    {
+        await _gate.WaitAsync();
+        await TransferHastilyAsync(from, to, amount);
+        _gate.Release();
+    }
+
+    public async Task TransferHastilyAsync(string from, string to, int amount)
+    {
+        var (first, second) = (_accounts[from], _accounts[to]);
+        await Task.Yield();
+        (_accounts[from], _accounts[to]) = (first - amount, second + amount);
+    }
+}
+EOF
+{
+  echo "using Fray.Xunit; using Shop;"
+  snippet NoMoneyGetsLost
+  snippet NoMoneyGetsLost | sed 's/TransferTests/HastyTransferTests/; s/NoMoneyGetsLost/LosesMoney/; s/TransferAsync/TransferHastilyAsync/'
+} > Shop.Tests/TransferTests.cs
 
 echo "Without rewriting, Fray says so."
 run dotnet test Shop.Tests
-expect "StockTests.NeverSellsTooMuch [FAIL]" "Not rewritten: Shop.dll, Shop.Tests.dll"
+expect "StockTests.NeverSellsTooMuch [FAIL]" "Not rewritten: Shop.dll, Shop.Tests.dll" \
+  "TransferTests.NoMoneyGetsLost(amount: 10) [FAIL]" "Fray cannot check this test."
 
 add_to_tests "$(snippet '<Target Name="RewriteForFray"')"
 
 for build in "The build rewrites both assemblies." "Another build without a change does not break them."; do
   echo "$build"
   run dotnet test Shop.Tests
-  expect "StockTests.SellsTooMuch [FAIL]" "Fray found" "Expected: 0" "Failed:     1, Passed:     1"
+  expect "StockTests.SellsTooMuch [FAIL]" "Fray found" "Expected: 0" \
+    "HastyTransferTests.LosesMoney(amount: 10) [FAIL]" "HastyTransferTests.LosesMoney(amount: 100) [FAIL]" \
+    "Failed:     3, Passed:     3"
 done
 
 echo "Warnings name the right file, whatever it is called."

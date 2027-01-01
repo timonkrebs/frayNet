@@ -29,11 +29,11 @@ Or, with the xUnit integration (`Fray.Xunit`, the counterpart of the JVM
 implementation's `fray-junit`):
 
 ```csharp
-[FrayFact(Iterations = 500, Seed = 42, Scheduler = SchedulerKind.Pos)]
+[FrayFact(Iterations = 500, Seed = 42)]
 public void CounterHasNoLostUpdate()
 {
     var counter = new FrayShared<int>(0);
-    // ... create state inside the body: it runs once per explored schedule
+    // ... this runs once per explored schedule
 }
 ```
 
@@ -41,10 +41,10 @@ These examples use Fray's own primitives. Code with plain threads, locks, tasks 
 fields has to be [rewritten](#testing-plain-code-with-the-il-rewriter) first, which
 the build can do, so that Fray gets to see them.
 
-The method has to be synchronous and return `void`; it may start controlled
-async work and wait for it. When the method returns, Fray cuts off the threads and async
-methods that are still running, so it finds no bugs in the rest of them. With
-`FrayTestRunner.Run`, `AbortThreadsAfterMainExit = false` lets them run to their end.
+The test can also be an `async` method, or an `async` lambda for `FrayTestRunner.Run`. When it
+is over, Fray cuts off the threads and async methods that are still running, so it finds no
+bugs in the rest of them. With `FrayTestRunner.Run`, `AbortThreadsAfterMainExit = false` lets
+them run to their end.
 
 A found bug fails the test with
 `FrayBugFoundException`, carrying the engine's report, the failing schedule and
@@ -58,12 +58,74 @@ come to an end is cut off, see [Endless loops](#endless-loops). The result
 carries the failing schedule; `FrayConfiguration.Replay(path)` re-runs
 it deterministically for debugging.
 
-The scheduler decides which thread goes on. The default one, `Random`, picks any of them
-at every step, so they all get on at about the same speed. That is good for short tests.
-But if a thread starts a hundred steps after another one, it hardly ever catches up
-with it, and Fray misses the bugs that need this. `Pos` and `Pct` keep threads waiting for
-longer. So long tests should use one of them, and more than the default of 100 iterations:
-`[FrayFact(Iterations = 1000, Scheduler = SchedulerKind.Pos)]`.
+The scheduler decides which thread goes on. The default one, `Pos`, draws a random priority
+for the next step of every thread, and a new one whenever somebody else uses the same object
+before. So now and then, a thread has to wait for a long time while the others go ahead,
+which is what many bugs need. `Random` picks any of the threads at every step instead, so
+they all get on at about the same speed: if a thread starts a hundred steps after another
+one, it hardly ever catches up with it. Long tests also need more than the default of 100
+iterations: `[FrayFact(Iterations = 1000)]`.
+
+## Tests with xUnit
+
+`[FrayFact]` and `[FrayTheory]` take the place of `[Fact]` and `[Theory]` of xUnit v2:
+
+```csharp
+public class TransferTests : IAsyncLifetime
+{
+    private readonly Bank _bank = new(); // your class, with plain locks and tasks
+
+    public Task InitializeAsync() => _bank.OpenAccountsAsync("Anna", "Ben");
+
+    public Task DisposeAsync() => _bank.CloseAsync();
+
+    [FrayTheory(Iterations = 500)]
+    [InlineData(10)]
+    [InlineData(100)]
+    public async Task NoMoneyGetsLost(int amount)
+    {
+        var total = _bank.Total;
+        await Task.WhenAll(
+            _bank.TransferAsync("Anna", "Ben", amount),
+            _bank.TransferAsync("Ben", "Anna", amount));
+        Assert.Equal(total, _bank.Total);
+    }
+}
+```
+
+Every iteration does everything that xUnit does for a test. So none of them sees what an
+earlier one has done to the fields of the class, and Fray also finds the bugs that a
+constructor or `Dispose` has:
+
+- The iteration has its own instance of the test class. The constructor, `IAsyncLifetime`,
+  every `BeforeAfterTestAttribute` and `Dispose` run each time, also after a failure.
+  If a thread that was cut off still holds something that the clean-up needs, Fray gives up
+  this step and goes on with the next one.
+- It also has its own arguments. Fray copies what xUnit can serialize, and gets everything
+  else from the `[MemberData]` or `[ClassData]` once more. They have to create new objects for
+  that: those of a static field stay the same.
+- Fixtures and static fields are the same for all iterations. What the test changes there
+  has to be put back, or the next iteration begins with something else.
+
+A test can return `void`, a `Task` or a `ValueTask`, but it cannot be `async void`. Some
+things are different from xUnit:
+
+- `Timeout` limits the real time of a single iteration, which is a minute by default.
+- The output of a test is that of its last iteration, which is the one that has failed.
+- There is no `SynchronizationContext`, so code can go on after an `await` while other code of
+  the test is running, as in an application. xUnit v2 has one.
+- xUnit waits for `async void` methods that the test has called. Fray cuts them off at the end.
+
+With other test frameworks, such as NUnit, MSTest and xUnit v3, let a normal test call Fray:
+
+```csharp
+[Test]
+public void NoMoneyGetsLost() => FrayTestRunner.Run(async () =>
+{
+    var bank = new Bank();
+    // ...
+}).ThrowIfBugFound();
+```
 
 ## Layout
 
@@ -78,8 +140,9 @@ dotnet/
     Interception/         shims targeted by the IL rewriter (ControlledMonitor, ...)
     FrayTestRunner.cs     iteration loop, report saving, replay
   src/Fray.Rewriter/      Mono.Cecil IL rewriter + `fray-rewrite` CLI
-  src/Fray.Xunit/         [FrayFact] attribute: xUnit tests run under exploration
+  src/Fray.Xunit/         [FrayFact] and [FrayTheory]: xUnit tests run under exploration
   tests/Fray.TargetCode/  plain multithreaded code (no Fray reference) for rewriter tests
+  tests/Fray.XunitTargets/ xUnit tests that have to do the same with and without Fray
   tests/Fray.Tests/       xUnit suite: known bugs found, correct code passes
 ```
 
@@ -96,7 +159,7 @@ dotnet/
 | `observers/ScheduleRecorder` / `ScheduleVerifier`| `Fray.Core.Observers.*`                   |
 | `TestRunner` / `Configuration`                   | `FrayTestRunner` / `FrayConfiguration`    |
 | `org.pastalab.fray.runtime.Runtime` delegates    | `FrayRuntime` (ambient context + passthrough) |
-| JUnit `@ConcurrencyTest` (fray-junit)            | `[FrayFact]` (Fray.Xunit)                 |
+| JUnit `@ConcurrencyTest` (fray-junit)            | `[FrayFact]`, `[FrayTheory]` (Fray.Xunit) |
 
 ### Controlled primitives
 
@@ -266,8 +329,8 @@ Some things to keep in mind:
 - The `TestServer` of ASP.NET Core calls the handlers of requests like that as well, but
   Fray cannot notice it. It then finds bugs in them only by chance, and cannot replay them.
   So add `Microsoft.AspNetCore.TestHost.dll` to the command above. These tests are long, so
-  they also need `SchedulerKind.Pos` and more iterations. A `WebApplicationFactory` starts
-  your program on one more thread, so tests that use it fail as described above.
+  they also need more iterations. A `WebApplicationFactory` starts your program on one more
+  thread, so tests that use it fail as described above.
 - An `IValueTaskSource`, an awaiter or an async method of an assembly of *yours* that was
   not rewritten fails with a `NotSupportedException`: Fray would miss the bugs in there.
 
@@ -573,8 +636,8 @@ native code.
 
 `dotnet pack` produces three packages (CI uploads them as artifacts):
 `FrayNet` (engine + primitives + interception shims), `FrayNet.Rewriter`
-(the `fray-rewrite` dotnet tool), and `FrayNet.Xunit` (`[FrayFact]`). To use them,
-add the directory with the packages as a package source:
+(the `fray-rewrite` dotnet tool), and `FrayNet.Xunit` (`[FrayFact]` and `[FrayTheory]`).
+To use them, add the directory with the packages as a package source:
 
 ```bash
 dotnet pack -c Release -o "$HOME/fray-packages"
@@ -741,9 +804,9 @@ does:
 An iteration that takes more than `MaxScheduledSteps` steps (100,000 by
 default) is cut off, because it is probably stuck in an endless loop:
 
-- `[FrayFact]` with the default `Random` scheduler fails and shows where the
-  loop is. `Random` lets every thread run again and again, so a correct
-  spin-wait ends long before the limit.
+- `[FrayFact]` with the default `Pos` scheduler, or with `Random`, fails and shows where
+  the loop is. Both let every thread run again and again, so a correct spin-wait ends
+  long before the limit.
 - With the other schedulers, it ends as well, but maybe not that early. If a thread only
   looks for something in vain, others go first, whatever the scheduler prefers. But if it
   waits by reading a field, Fray does not know that, and the others get their turn
@@ -778,9 +841,9 @@ step is compared with the recording; if the execution takes a different path or
 ends early, `FrayResult.ReplayDivergence` says where. Without a `schedule.json`,
 a `ReplayScheduler` follows the recording instead.
 
-`[FrayFact]` has the properties `ReportDirectory`, below which every test gets
-its own folder, and `Replay`. A replay that diverges fails the test, because it
-cannot tell whether the bug is gone.
+`[FrayFact]` and `[FrayTheory]` have the properties `ReportDirectory`, below which every
+test and every row of its data gets its own folder, and `Replay`, which skips the other
+rows. A replay that diverges fails the test, because it cannot tell whether the bug is gone.
 
 To see how a bug comes about, replay it in a debugger. A breakpoint can stop the test for
 as long as you like. If a property of rewritten code uses a field or a lock, the debugger
